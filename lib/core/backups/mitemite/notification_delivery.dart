@@ -44,6 +44,7 @@ final class SyncNotificationDelivery {
     required bool Function() current,
     required Future<bool> Function({bool requestIfDenied}) requestPermission,
     required Future<bool> Function(SyncNotice) show,
+    bool requestPermissionIfNeeded = true,
     bool Function(SyncNotice)? allowed,
     bool Function(SyncNotice)? select,
     Future<void> Function(SyncNotice)? acknowledge,
@@ -55,6 +56,7 @@ final class SyncNotificationDelivery {
     if (pending.isEmpty || !enabled() || !current()) return;
     var permitted = await requestPermission(requestIfDenied: false);
     if (!permitted &&
+        requestPermissionIfNeeded &&
         !events.notificationPermissionRequested &&
         enabled() &&
         current()) {

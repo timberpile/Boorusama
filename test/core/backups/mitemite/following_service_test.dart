@@ -1,3 +1,4 @@
+import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/boorus/engine/providers.dart';
 import 'package:boorusama/core/search/search/src/pages/search_page.dart';
 import 'package:boorusama/core/content/anonymous_access_provider.dart';
@@ -31,6 +32,7 @@ import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:boorusama/core/backups/mitemite/bookmark_buckets.dart';
 import 'package:boorusama/core/backups/mitemite/catalog.dart';
 import 'package:boorusama/core/backups/mitemite/local_events.dart';
 import 'package:boorusama/core/backups/mitemite/identity_file.dart';
@@ -45,6 +47,7 @@ import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_hive_object.dart
 import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_group_repository.dart';
 import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_repository.dart';
 import 'package:boorusama/core/bookmarks/src/services/bookmark_storage_migration.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark.dart';
 import 'package:boorusama/core/cache/misc_data_store.dart';
 import 'package:boorusama/core/groups/folder_tree.dart';
 import 'package:boorusama/core/hive/hive_adapters.dart';
@@ -1251,6 +1254,241 @@ void main() {
       expect(a.service.outgoingFailure, isNull);
     },
   );
+
+  test(
+    'daily sync applies signed changes and queues the usual notification',
+    () async {
+      await publishAndReceive();
+      expect(b.service.dailyBackgroundSync, isFalse);
+      await b.service.setDailyBackgroundSync(true);
+      b.service.dispose();
+      b.recreateService();
+      expect(b.service.backgroundSyncEnabled, isTrue);
+      b.service.setForeground(false);
+
+      await a.following.create(
+        profileId: aProfile.id,
+        query: 'dog',
+        name: 'Dogs',
+        id: futureId,
+      );
+      await a.following.replaceOrganization(
+        TopicOrganization(
+          folders: [
+            TopicFolder(id: rootId, name: 'Artists', feedEnabled: true),
+          ],
+          placements: const [
+            FolderPlacement(itemId: topicId, folderId: rootId),
+            FolderPlacement(itemId: futureId, folderId: rootId, position: 1),
+          ],
+        ),
+      );
+      await a.service.synchronize(trigger: SyncTrigger.localChange);
+
+      expect((await b.following.readMirrorSnapshot()).topics, hasLength(1));
+      await b.service.synchronize(
+        trigger: SyncTrigger.background,
+        backgroundCurrent: () => true,
+      );
+      expect((await b.following.readMirrorSnapshot()).topics, hasLength(2));
+      expect(
+        b.service.events.pendingNotifications
+            .where((notice) => notice.kind == SyncNoticeKind.topics)
+            .single
+            .postCount,
+        1,
+      );
+    },
+  );
+
+  test(
+    'daily sync cancels and retries an incremental Bookmark bucket',
+    () async {
+      Future<void> addBookmark(int postId) async {
+        final id = (await a.bookmarks.reserveIds(1)).single;
+        final url = 'https://media.example/$postId.jpg';
+        final addedAt = DateTime.utc(2026, 11, 28);
+        await a.bookmarks.upsert(
+          PostBookmark(
+            id: id,
+            booruId: BooruType.danbooru.id,
+            createdAt: addedAt,
+            updatedAt: addedAt,
+            thumbnailUrl: url,
+            sampleUrl: url,
+            originalUrl: url,
+            sourceUrl: aProfile.url,
+            width: 100,
+            height: 100,
+            md5: '',
+            tags: const {'fixture'},
+            realSourceUrl: null,
+            format: 'jpg',
+            imageUrlResolver: const DefaultImageUrlResolver(),
+            postId: postId,
+            metadata: const {},
+          ),
+        );
+        await a.groups.addBookmarks(rootId, {id});
+      }
+
+      await a.groups.createGroup('Published Bookmarks', id: rootId);
+      await a.groups.createGroup('Independent Subscription', id: futureId);
+      await addBookmark(1);
+      await a.service.publishRoots({rootId, futureId});
+      await b.service.synchronize();
+      await b.service.approve(b.service.devices.single);
+      await b.service.subscribe(a.identity.id, {rootId, futureId});
+      final before = await b.bookmarks.readMirrorState();
+      final localId = before.localIdFor(a.identity.id, rootId)!;
+      final prior = before.owners[localId]!;
+      expect(prior.bookmarkBucketManifest, isNotNull);
+
+      final shared = DirectoryMiteMiteStorage('${directory.path}/shared');
+      final transport = _CountingStorage(shared);
+      b.service.dispose();
+      b.recreateService(storageFor: (_) async => transport);
+      await b.service.setDailyBackgroundSync(true);
+      b.service.setForeground(false);
+
+      await addBookmark(2);
+      await a.service.synchronize(trigger: SyncTrigger.localChange);
+      final collection = SyncCollectionId(
+        publisher: a.identity.id,
+        kind: 'bookmarks',
+        source: rootId,
+      );
+      final catalog = SyncCatalog.fromJson(
+        (jsonDecode(
+              a.preferences.get(
+                'mitemite.v1.outgoing.${a.identity.id}.catalog_intent',
+              )!,
+            ) as Map<String, dynamic>)['catalog']
+            as Map<String, dynamic>,
+      );
+      final next = catalog.entries
+          .singleWhere((entry) => entry.id == collection)
+          .revision!;
+      expect(next.bookmarkManifest, isTrue);
+      expect(next.revision, greaterThan(prior.revision));
+      final manifest = (await SyncBookmarkManifest.read(shared, next))!;
+      final changedChunk = manifest.chunks.single.path(collection);
+
+      Future<void> daily() => b.service.synchronize(
+        trigger: SyncTrigger.background,
+        backgroundCurrent: () => true,
+      );
+
+      transport.pauseNextRead = changedChunk;
+      final cancellation = expectLater(
+        daily(),
+        throwsA(isA<SyncBackgroundCancelled>()),
+      );
+      await transport.entered.future;
+      try {
+        final progress = b.service.syncProgress.value;
+        expect(progress?.phase, MiteMiteSyncPhase.receivingBookmarks);
+        expect(progress?.bookmarkProgress?.total, greaterThan(0));
+        await b.service.setDailyBackgroundSync(false);
+        transport.release.complete();
+        await cancellation;
+      } finally {
+        if (!transport.release.isCompleted) transport.release.complete();
+      }
+      expect(b.service.syncProgress.value, isNull);
+      expect(b.service.failure, isNull);
+      expect(b.service.deviceFailures, isEmpty);
+      expect(await b.bookmarks.readMirrorState(), before);
+      expect((await b.groups.getGroup(localId))!.bookmarkIds, hasLength(1));
+
+      await b.service.setDailyBackgroundSync(true);
+      await daily();
+      expect(b.service.syncProgress.value, isNull);
+      final applied = await b.bookmarks.readMirrorState();
+      expect(applied.owners[localId]!.revision, next.revision);
+      expect((await b.groups.getGroup(localId))!.bookmarkIds, hasLength(2));
+      expect(transport.reads[changedChunk], 2);
+      expect(
+        b.service.events.pendingNotifications
+            .where((notice) => notice.kind == SyncNoticeKind.posts)
+            .single
+            .postCount,
+        1,
+      );
+    },
+  );
+
+  test('opting out during SAF reads aborts the daily receive pass without a failure', () async {
+    await publishAndReceive();
+    final transport = _CountingStorage(
+      DirectoryMiteMiteStorage('${directory.path}/shared'),
+    );
+    b.service.dispose();
+    b.recreateService(storageFor: (_) async => transport);
+    await b.service.setDailyBackgroundSync(true);
+    b.service.setForeground(false);
+
+    await a.groups.renameGroup(rootId, 'New published name');
+    await a.service.synchronize(trigger: SyncTrigger.localChange);
+    transport.pauseNextDevices = true;
+    final background = b.service.synchronize(
+      trigger: SyncTrigger.background,
+      backgroundCurrent: () => true,
+    );
+    final cancellation = expectLater(
+      background,
+      throwsA(isA<SyncBackgroundCancelled>()),
+    );
+    await transport.entered.future;
+    try {
+      await b.service.setDailyBackgroundSync(false);
+      transport.release.complete();
+      await cancellation;
+    } finally {
+      if (!transport.release.isCompleted) transport.release.complete();
+    }
+    expect(b.service.failure, isNull);
+    expect(
+      (await b.groups.getGroups()).map((group) => group.name),
+      isNot(contains('New published name')),
+    );
+
+    await b.service.synchronize();
+    expect(
+      (await b.groups.getGroups()).map((group) => group.name),
+      contains('New published name'),
+    );
+  });
+
+  test('foreground resume takes over the same daily reconciliation', () async {
+    await publishAndReceive();
+    final transport = _CountingStorage(
+      DirectoryMiteMiteStorage('${directory.path}/shared'),
+    );
+    b.service.dispose();
+    b.recreateService(storageFor: (_) async => transport);
+    await b.service.setDailyBackgroundSync(true);
+    b.service.setForeground(false);
+    transport.pauseNextDevices = true;
+
+    final background = b.service.synchronize(
+      trigger: SyncTrigger.background,
+      backgroundCurrent: () => true,
+    );
+    await transport.entered.future;
+    try {
+      b.service.setForeground(true);
+      final resumed = b.service.synchronize(trigger: SyncTrigger.resume);
+      expect(resumed, same(background));
+      await b.service.setDailyBackgroundSync(false);
+      transport.release.complete();
+      await resumed;
+      expect(b.service.failure, isNull);
+      expect(b.service.lastSuccess, isNotNull);
+    } finally {
+      if (!transport.release.isCompleted) transport.release.complete();
+    }
+  });
 
   test(
     'resume during a lightweight check retains source reconciliation',
@@ -2753,6 +2991,7 @@ class _CountingStorage implements MiteMiteStorage {
   final writes = <String>[];
   final deleted = <String>[];
   var pauseNextDevices = false;
+  String? pauseNextRead;
   var failDirectoryDelete = false;
   final entered = Completer<void>();
   final release = Completer<void>();
@@ -2775,8 +3014,16 @@ class _CountingStorage implements MiteMiteStorage {
   }
 
   @override
-  Future<Uint8List?> read(String path, {int maxBytes = miteMiteMaxBytes}) {
+  Future<Uint8List?> read(
+    String path, {
+    int maxBytes = miteMiteMaxBytes,
+  }) async {
     reads.update(path, (n) => n + 1, ifAbsent: () => 1);
+    if (path == pauseNextRead) {
+      pauseNextRead = null;
+      entered.complete();
+      await release.future;
+    }
     return delegate.read(path, maxBytes: maxBytes);
   }
 

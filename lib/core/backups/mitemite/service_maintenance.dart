@@ -21,20 +21,26 @@ extension MiteMiteMaintenance on MiteMiteService {
   Future<VerifiedSyncCatalog> _verifyCatalog(
     String publisher,
     int sequence,
-    Uint8List bytes,
-  ) async {
+    Uint8List bytes, {
+    void Function()? check,
+  }) async {
+    check?.call();
     final cached = _verifiedCatalogs[publisher];
     if (cached != null &&
         cached.ticket.sequence == sequence &&
         listEquals(cached.bytes, bytes)) {
       // A signature cache never grants authority: recheck current pinned trust,
       // OBSERVED and any failed cached-write barrier before using its ticket.
-      return gate.withCurrentCatalog(cached.ticket, () async => cached.ticket);
+      return gate.withCurrentCatalog(cached.ticket, () async {
+        check?.call();
+        return cached.ticket;
+      });
     }
     final ticket = await gate.verifyAndCheckpoint(
       publisher: publisher,
       expectedSequence: sequence,
       bytes: bytes,
+      check: check,
     );
     _verifiedCatalogs[publisher] = (
       bytes: Uint8List.fromList(bytes),

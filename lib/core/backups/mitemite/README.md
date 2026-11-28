@@ -44,8 +44,15 @@ file-replication acceptance are pending.
   management UI. Opening the page alone does not activate transport. Selecting a
   **Storage Location** enables startup/resume and foreground reconciliation,
   one-minute polling, and coalescing of local changes. A filesystem watcher is used
-  where supported; Android SAF relies on polling. A terminated app does not
-  perform ongoing discovery or send instant remote-change notifications.
+  where supported; Android SAF relies on polling. Android's optional **Daily
+  Check** schedules a signed update at a local **Check Time**, including when
+  the app is closed. It is off by default and starts with a target time of 08:00.
+  WorkManager and device conditions can delay execution. Background SAF listings and
+  buffered reads have a 30-second deadline. Android can ask a
+  DocumentsProvider to cancel a read, but a provider may retain its own
+  blocked operation. Streamed payload copies use the background reader and
+  finish verification or clean up staging before returning. Signed writes
+  already underway are left to finish and use normal journal recovery.
 - Android uses a persisted SAF document-tree grant; desktop uses an accessible
   local or mounted directory. Syncthing or SMB may propagate files externally;
   Boorusama does **not** implement either transport. Changing Storage Location
@@ -203,8 +210,8 @@ The repository and mutation boundaries enforce these rules beyond the UI.
 - Before trust, notifications reveal no collection labels or media data.
   Permission denial or unavailable delivery leaves in-app discovery and Activity
   accessible. Warm/cold taps wait for navigation readiness, without granting trust,
-  subscribing or consuming Post/Topic read state. Discovery requires a running
-  application scan; there is no terminated-app push service.
+  subscribing or consuming Post/Topic read state. Android can deliver the same
+  notices after an enabled daily sync using existing notification permissions.
 - `local_events.dart` maintains bounded, durable Activity and delivery
   receipts; failures remain visible with retry paths. Notification reporting
   does not replace authoritative, committed source/mirror state.

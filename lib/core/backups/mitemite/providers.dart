@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:equatable/equatable.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../foundation/data_mutation_coordinator.dart';
@@ -102,6 +103,7 @@ final miteMiteServiceProvider = FutureProvider<MiteMiteService>((
     fs: fs,
     identity: identity,
     mutations: mutations,
+    supportsDailyBackgroundSync: android,
     followingStore: () async {
       final repository = await ref.read(
         followingTopicRepositoryProvider.future,
@@ -141,7 +143,8 @@ final miteMiteServiceProvider = FutureProvider<MiteMiteService>((
           mirrors,
         ),
     onDomainsApplied: (domains) async {
-      if (domains.contains(SyncDomain.bookmarks)) {
+      if (domains.contains(SyncDomain.bookmarks) &&
+          ref.exists(bookmarkProvider)) {
         await ref.read(bookmarkProvider.notifier).refreshWithProgress();
       }
       if (domains.contains(SyncDomain.following) &&
@@ -284,6 +287,8 @@ final miteMiteManagementViewProvider = Provider.autoDispose
         service.cleanupPending,
         service.name,
         service.discoveryNotifications,
+        service.dailyBackgroundSync,
+        service.dailyBackgroundSyncMinute,
         service.publishedRoots,
         service.publishedFollowingRoots,
         service.devices,
@@ -341,6 +346,8 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
   MiteMiteService? _syncingService;
   var _requested = false;
   var _dirtySource = false;
+  ({int? minuteOfDay})? _scheduledBackground;
+  Future<void> _scheduleTail = Future.value();
 
   // Widget rebuilds lag provider disposal. Scheduled callbacks must recheck the
   // source generation even while the previous instance is still attached here.
@@ -372,6 +379,9 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
     _service = service;
     service?.setForeground(_foreground);
     service?.addListener(_changed);
+    if (service != null && service.supportsDailyBackgroundSync) {
+      _scheduleBackground(service.scheduledBackgroundSyncMinute);
+    }
     if (service != null && _foreground) {
       _updatePoll();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -400,6 +410,10 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
   }
 
   void _changed() {
+    final service = _currentService;
+    if (service != null && service.supportsDailyBackgroundSync) {
+      _scheduleBackground(service.scheduledBackgroundSyncMinute);
+    }
     _updatePoll();
     _watchDirectory();
     if ((_currentService?.enabled ?? false) &&
@@ -408,6 +422,28 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
         !(_currentService?.busy ?? true)) {
       _debounce(SyncTrigger.watcher);
     }
+  }
+
+  void _scheduleBackground(int? minuteOfDay, {bool refresh = false}) {
+    final schedule = (minuteOfDay: minuteOfDay);
+    if (_scheduledBackground == schedule && (!refresh || minuteOfDay == null)) {
+      return;
+    }
+    _scheduledBackground = schedule;
+    _scheduleTail = _scheduleTail.then((_) async {
+      if (!mounted || _scheduledBackground != schedule) return;
+      try {
+        await const MethodChannel('boorusama/mitemite_background')
+            .invokeMethod<void>('schedule', {
+              'enabled': minuteOfDay != null,
+              'minuteOfDay': ?minuteOfDay,
+            });
+      } on PlatformException {
+        if (_scheduledBackground == schedule) _scheduledBackground = null;
+      } on MissingPluginException {
+        // The native scheduler is only available in the Android application.
+      }
+    });
   }
 
   void _debounce([SyncTrigger trigger = SyncTrigger.localChange]) {
@@ -436,7 +472,15 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
     if (!service.enabled && !service.cleanupPending) return;
     if (identical(_syncingService, service) || service.isReconciling) {
       if (trigger == SyncTrigger.resume || trigger == SyncTrigger.startup) {
-        unawaited(service.synchronize(trigger: trigger));
+        try {
+          await service.synchronize(trigger: trigger);
+        } on SyncBackgroundCancelled {
+          if (mounted && _foreground && identical(service, _currentService)) {
+            _debounce(SyncTrigger.watcher);
+          }
+        } catch (_) {
+          /* Localized service state remains visible. */
+        }
       }
       return;
     }
@@ -517,6 +561,13 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
     _dirty?.cancel();
     _stopWatcher();
     if (_foreground && _currentService != null) {
+      final service = _currentService!;
+      if (service.supportsDailyBackgroundSync) {
+        _scheduleBackground(
+          service.scheduledBackgroundSyncMinute,
+          refresh: true,
+        );
+      }
       _updatePoll();
       _watchDirectory();
       unawaited(_sync(SyncTrigger.resume));
@@ -563,6 +614,7 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
       });
     } else {
       _attach(null);
+      if (_scheduledBackground?.minuteOfDay != null) _scheduleBackground(null);
     }
     return widget.child;
   }

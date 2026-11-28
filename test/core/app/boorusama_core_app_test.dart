@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // Package imports:
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -65,6 +67,52 @@ void main() {
         await container.read(currentConnectivityProvider.future),
         [ConnectivityResult.none],
       );
+    },
+  );
+
+  testWidgets(
+    'Android adopts the headless container and closes it before reboot',
+    (
+      tester,
+    ) async {
+      final runtime = createTestBoorusamaRuntime(platform: AppPlatform.android);
+      final retired = Completer<ProviderContainer>();
+      final release = Completer<void>();
+      final owner = BoorusamaRuntimeScope(
+        runtime,
+        beforeRetire: (container) async {
+          retired.complete(container);
+          await release.future;
+        },
+      );
+      final background = owner.active!;
+      await tester.pumpWidget(
+        BoorusamaAppScope(
+          runtime: runtime,
+          runtimeScope: owner,
+          child: const _RestartProbe(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final probe = tester.element(find.byType(_RestartProbe));
+      expect(ProviderScope.containerOf(probe), same(background));
+
+      await tester.tap(find.byType(ElevatedButton));
+      await tester.pumpAndSettle();
+      expect(await retired.future, same(background));
+      expect(owner.active, isNull);
+      expect(find.byType(_RestartProbe), findsNothing);
+
+      release.complete();
+      await tester.pumpAndSettle();
+      final replacement = owner.active!;
+      expect(replacement, isNot(same(background)));
+      expect(
+        ProviderScope.containerOf(tester.element(find.byType(_RestartProbe))),
+        same(replacement),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      replacement.dispose();
     },
   );
 

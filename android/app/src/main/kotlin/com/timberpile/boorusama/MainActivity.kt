@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -14,57 +15,45 @@ class MainActivity: FlutterFragmentActivity() {
     private var gifBackgroundChannel: GifBackgroundChannel? = null
     private var localMediaChannel: LocalMediaChannel? = null
     private var autoBackupChannel: AutoBackupChannel? = null
-    private var miteMiteChannel: MiteMiteChannel? = null
+    private var runtimeActivityId: Int? = null
     private var exportSaveChannel: ExportSaveChannel? = null
-    private var receivedExportChannel: ReceivedExportChannel? = null
     private var searchRefreshEnvironmentChannel: SearchRefreshEnvironmentChannel? = null
     private var performanceDiagnosticsChannel: PerformanceDiagnosticsChannel? = null
     private var githubApkInstallChannel: GitHubApkInstallChannel? = null
-    private var sharedTextDeliveryChannel: MethodChannel? = null
-    private val pendingSharedTextIntents = PendingSharedTextIntents<Intent> {
-        super.onNewIntent(it)
+    private var cacheDocumentsChannel: CacheDocumentsChannel? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // FragmentManager can restore the cached-engine fragment during super.onCreate.
+        AndroidAppRuntime.get(applicationContext, initialFlutterRoute(), fromActivity = true)
+        super.onCreate(savedInstanceState)
     }
 
+    override fun getCachedEngineId(): String = AndroidAppRuntime.ENGINE_ID
+
+    override fun shouldDestroyEngineWithHost(): Boolean = false
+
+    private fun initialFlutterRoute(): String? =
+        getInitialRoute() ?: if (shouldHandleDeeplinking()) intent?.dataString else null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
-        sharedTextDeliveryChannel = MethodChannel(
-            messenger,
-            "com.timberpile.boorusama/shared_text_delivery",
-        ).also { channel ->
-            channel.setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "resume" -> {
-                        pendingSharedTextIntents.resume()
-                        result.success(null)
-                    }
-                    "pause" -> {
-                        pendingSharedTextIntents.pause()
-                        result.success(null)
-                    }
-                    else -> result.notImplemented()
-                }
-            }
-        }
         searchRefreshEnvironmentChannel = SearchRefreshEnvironmentChannel(applicationContext, messenger)
         performanceDiagnosticsChannel = PerformanceDiagnosticsChannel(applicationContext, messenger)
         githubApkInstallChannel = GitHubApkInstallChannel(this, messenger)
         MediaScannerChannel(applicationContext, messenger).register()
         registerExportClipboardChannel(messenger)
         ImageClipboardChannel(applicationContext, messenger)
-        CacheDocumentsChannel(this, messenger).register()
+        cacheDocumentsChannel = CacheDocumentsChannel(this, messenger).also { it.register() }
         WebViewCookieChannel(messenger).register()
         GifMetadataChannel(applicationContext, messenger)
         gifSaveChannel = GifSaveChannel(this, messenger)
         gifBackgroundChannel = GifBackgroundChannel(applicationContext, messenger)
         localMediaChannel = LocalMediaChannel(this, messenger)
         autoBackupChannel = AutoBackupChannel(this, messenger)
-        miteMiteChannel = MiteMiteChannel(applicationContext, messenger)
         exportSaveChannel = ExportSaveChannel(applicationContext, messenger)
-        receivedExportChannel = ReceivedExportChannel(applicationContext, messenger).also {
-            it.register()
-            it.receive(intent)
-        }
+        val runtime = AndroidAppRuntime.get(applicationContext)
+        runtime.receivedExports.receive(intent)
+        runtimeActivityId = runtime.attachActivity(initialFlutterRoute())
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -81,19 +70,18 @@ class MainActivity: FlutterFragmentActivity() {
         val textShare = intent.action == Intent.ACTION_SEND &&
             intent.type?.startsWith("text/") == true &&
             intent.hasExtra(Intent.EXTRA_TEXT)
-        if (!textShare || !pendingSharedTextIntents.enqueueIfWaiting(intent)) {
+        val runtime = AndroidAppRuntime.get(applicationContext)
+        if (!textShare || !runtime.pendingSharedTextIntents.enqueueIfWaiting(intent)) {
             super.onNewIntent(intent)
         }
-        receivedExportChannel?.receive(intent)
+        runtime.receivedExports.receive(intent)
     }
 
     override fun onDestroy() {
-        sharedTextDeliveryChannel?.setMethodCallHandler(null)
-        pendingSharedTextIntents.clear()
-        receivedExportChannel?.close()
+        cacheDocumentsChannel?.close()
         localMediaChannel?.close()
         autoBackupChannel?.close()
-        miteMiteChannel?.close()
+        runtimeActivityId?.let { AndroidAppRuntime.get(applicationContext).detachActivity(it) }
         exportSaveChannel?.close()
         gifSaveChannel?.close()
         gifBackgroundChannel?.close()
@@ -104,7 +92,8 @@ class MainActivity: FlutterFragmentActivity() {
     }
 
     private fun registerExportClipboardChannel(messenger: io.flutter.plugin.common.BinaryMessenger) {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val context = applicationContext
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         MethodChannel(messenger, EXPORT_CLIPBOARD_CHANNEL).setMethodCallHandler { call, result ->
             val mimeType = call.argument<String>("mimeType")
             when (call.method) {
@@ -138,7 +127,7 @@ class MainActivity: FlutterFragmentActivity() {
                             ReceivedExportChannel.EXPORT_MIME_TYPE,
                         ) == true
                     val value = if (hasExport && clipboard.primaryClip?.itemCount != 0) {
-                        clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                        clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
                     } else {
                         null
                     }

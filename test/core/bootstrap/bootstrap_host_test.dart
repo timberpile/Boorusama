@@ -7,10 +7,13 @@ import 'package:kurumi/material.dart';
 
 // Project imports:
 import 'package:boorusama/core/app.dart';
+import 'package:boorusama/core/app_scope.dart';
 import 'package:boorusama/core/bootstrap/boorusama_bootstrap.dart';
 import 'package:boorusama/core/bootstrap/boorusama_runtime.dart';
 import 'package:boorusama/core/bootstrap/bootstrap_host.dart';
+import 'package:boorusama/core/bootstrap/production_boorusama_bootstrap.dart';
 import 'package:boorusama/foundation/boot/crash_report_writer.dart';
+import 'package:boorusama/foundation/filesystem.dart';
 
 import '../../support/boorusama_test_runtime.dart';
 
@@ -48,6 +51,45 @@ void main() {
 
       expect(find.text('Loading test'), findsOneWidget);
       completer.complete(createTestBoorusamaRuntime());
+      await tester.pumpAndSettle();
+
+      expect(find.byType(BoorusamaCoreApp), findsOneWidget);
+    },
+  );
+
+  _testWidgetsRestoringErrorBuilder(
+    'Android UI waits for startup cache clearing and opens if the cache is unavailable',
+    (tester) async {
+      final state = createTestBoorusamaRuntime().initialState;
+      final runtime = createTestBoorusamaRuntime(
+        initialState: BoorusamaInitialState(
+          initialConfig: state.initialConfig,
+          configs: state.configs,
+          settings: state.settings.copyWith(clearImageCacheOnStartup: true),
+          developerOptions: state.developerOptions,
+          logOptions: state.logOptions,
+        ),
+      );
+      final fileSystem = _StartupCacheFileSystem();
+      final bootstrap = ProductionBoorusamaBootstrap(
+        fileSystem: fileSystem,
+        iapFactory: runtime.dependencies.iapFactory,
+      );
+      final scope = BoorusamaRuntimeScope(runtime, beforeRetire: (_) async {});
+      addTearDown(() => scope.active?.dispose());
+      const loadingKey = ValueKey('waiting-for-startup-cache');
+      await tester.pumpWidget(
+        BoorusamaBootstrapHost(
+          bootstrap: bootstrap,
+          runtimeScope: bootstrap.prepareAndroidUi(runtime).then((_) => scope),
+          loading: const SizedBox(key: loadingKey),
+        ),
+      );
+
+      expect(find.byKey(loadingKey), findsOneWidget);
+      expect(find.byType(BoorusamaCoreApp), findsNothing);
+
+      fileSystem.temporaryPath.complete(null);
       await tester.pumpAndSettle();
 
       expect(find.byType(BoorusamaCoreApp), findsOneWidget);
@@ -131,4 +173,11 @@ final class _RecordingCrashReportWriter implements CrashReportWriter {
     savedData = data;
     return Future.value();
   }
+}
+
+final class _StartupCacheFileSystem extends Fake implements AppFileSystem {
+  final temporaryPath = Completer<String?>();
+
+  @override
+  Future<String?> getTemporaryPath() => temporaryPath.future;
 }

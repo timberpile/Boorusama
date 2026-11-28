@@ -1,4 +1,5 @@
 import 'retention.dart';
+import 'android_storage.dart';
 import 'collection_aliases.dart';
 import 'seen_state.dart';
 import 'failure.dart';
@@ -46,9 +47,42 @@ part 'service_following.dart';
 part 'service_aliases.dart';
 part 'service_maintenance.dart';
 
-enum SyncTrigger { manual, poll, localChange, watcher, startup, resume, audit }
+enum SyncTrigger {
+  manual,
+  poll,
+  localChange,
+  watcher,
+  startup,
+  resume,
+  audit,
+  background,
+}
+
+final class SyncBackgroundCancelled implements Exception {
+  const SyncBackgroundCancelled();
+}
 
 enum SyncDomain { bookmarks, following }
+
+enum MiteMiteSyncPhase {
+  starting,
+  checkingStorage,
+  cleaningUp,
+  publishing,
+  finalizingPublication,
+  findingDevices,
+  checkingDevice,
+  receivingBookmarks,
+  receivingFollowing,
+  finishing,
+}
+
+typedef MiteMiteSyncProgress = ({
+  MiteMiteSyncPhase phase,
+  int completed,
+  int? total,
+  ImportProgressValue? bookmarkProgress,
+});
 
 /// Untrusted discovery never grants approval or applies a package.
 final class DiscoveredSyncDevice {
@@ -77,6 +111,7 @@ final class MiteMiteService extends ChangeNotifier {
     required this.storageFor,
     required this.identity,
     required this.mutations,
+    this.supportsDailyBackgroundSync = false,
     this.onApplied,
     this.onDomainsApplied,
     this.onBookmarkSeenApplied,
@@ -112,10 +147,16 @@ final class MiteMiteService extends ChangeNotifier {
         ((data['followingRoots'] as List?) ?? const []).map(syncUuid),
       );
       discoveryNotifications = data['discoveryNotifications'] as bool? ?? true;
+      dailyBackgroundSync = data['dailyBackgroundSync'] as bool? ?? false;
+      if (data['dailyBackgroundSyncMinute'] case final int minute
+          when minute >= 0 && minute < 24 * 60) {
+        _dailyBackgroundSyncMinute = minute;
+      }
     }
   }
   static const _settingsKey = 'mitemite.v1.settings';
   static const _completedPublicationsKey = 'mitemite.v1.completed_publications';
+  static const _defaultDailyBackgroundSyncMinute = 8 * 60;
   final MiscDataStore preferences;
   final UnifiedBookmarkStore store;
   final BookmarkGroupRepository groups;
@@ -124,6 +165,7 @@ final class MiteMiteService extends ChangeNotifier {
   final SyncStorageFactory storageFor;
   final SyncSigningIdentity identity;
   final DataMutationCoordinator mutations;
+  final bool supportsDailyBackgroundSync;
   final Future<void> Function()? onApplied;
   final Future<void> Function(Set<SyncDomain>)? onDomainsApplied;
   final Future<void> Function(
@@ -150,6 +192,13 @@ final class MiteMiteService extends ChangeNotifier {
   bool get cleanupPending => _cleanupPending;
   var name = 'Boorusama';
   var discoveryNotifications = true;
+  var dailyBackgroundSync = false;
+  var _dailyBackgroundSyncMinute = _defaultDailyBackgroundSyncMinute;
+  int get dailyBackgroundSyncMinute => _dailyBackgroundSyncMinute;
+  bool get backgroundSyncEnabled =>
+      enabled && configured && dailyBackgroundSync;
+  int? get scheduledBackgroundSyncMinute =>
+      backgroundSyncEnabled ? dailyBackgroundSyncMinute : null;
   Set<String> publishedRoots = const {};
   Set<String> publishedFollowingRoots = const {};
   List<DiscoveredSyncDevice> devices = const [];
@@ -162,6 +211,7 @@ final class MiteMiteService extends ChangeNotifier {
       _bookmarkImports;
 
   Future<void>? _updateRequest;
+  var _foregroundJoinedUpdate = false;
   var _sourceRequested = true;
   var _sourcePass = false;
   var _storageGeneration = 0;
@@ -185,6 +235,8 @@ final class MiteMiteService extends ChangeNotifier {
 
   Future<void>? _reconciliation;
   bool get isReconciling => _updateRequest != null || _reconciliation != null;
+  final _syncProgress = ValueNotifier<MiteMiteSyncProgress?>(null);
+  ValueListenable<MiteMiteSyncProgress?> get syncProgress => _syncProgress;
   bool get hasPendingActions => _pendingActions.isNotEmpty;
   Set<String> get pendingActionKeys => Set.unmodifiable(_pendingActions.keys);
   bool get folderAccessFailed =>
@@ -278,6 +330,8 @@ final class MiteMiteService extends ChangeNotifier {
     Set<String> roots, {
     Set<String>? followingRoots,
     bool? notifications,
+    bool? backgroundSync,
+    int? backgroundSyncMinute,
     bool? enabled,
     bool? cleanupPending,
   }) => mutations.runExclusive(() async {
@@ -286,6 +340,9 @@ final class MiteMiteService extends ChangeNotifier {
       followingRoots ?? publishedFollowingRoots,
     );
     final nextNotifications = notifications ?? discoveryNotifications;
+    final nextBackgroundSync = backgroundSync ?? dailyBackgroundSync;
+    final nextBackgroundSyncMinute =
+        backgroundSyncMinute ?? dailyBackgroundSyncMinute;
     final nextEnabled = enabled ?? _enabled;
     final nextCleanupPending = cleanupPending ?? _cleanupPending;
     await preferences.put(
@@ -298,6 +355,9 @@ final class MiteMiteService extends ChangeNotifier {
         'cleanupPending': nextCleanupPending,
         'name': nextName,
         'discoveryNotifications': nextNotifications,
+        if (nextBackgroundSync) 'dailyBackgroundSync': true,
+        if (nextBackgroundSyncMinute != _defaultDailyBackgroundSyncMinute)
+          'dailyBackgroundSyncMinute': nextBackgroundSyncMinute,
         'roots': roots.toList()..sort(),
         'followingRoots': nextFollowingRoots.toList()..sort(),
       }),
@@ -319,26 +379,61 @@ final class MiteMiteService extends ChangeNotifier {
     publishedRoots = Set.unmodifiable(roots);
     publishedFollowingRoots = Set.unmodifiable(nextFollowingRoots);
     discoveryNotifications = nextNotifications;
+    dailyBackgroundSync = nextBackgroundSync;
+    _dailyBackgroundSyncMinute = nextBackgroundSyncMinute;
   });
 
   void _ensureCurrent() {
     if (_disposed) throw StateError('Sync service disposed');
   }
 
-  Future<MiteMiteStorage> _open(String location) async {
-    _ensureCurrent();
+  Future<MiteMiteStorage> _open(
+    String location, {
+    void Function()? check,
+    bool backgroundReads = false,
+  }) async {
+    final current = check ?? _ensureCurrent;
+    current();
     final storage = await storageFor(location);
-    _ensureCurrent();
-    return _CurrentStorage(storage, _ensureCurrent);
+    current();
+    return _CurrentStorage(
+      backgroundReads && storage is AndroidMiteMiteStorage
+          ? storage.forBackgroundReads()
+          : storage,
+      current,
+    );
   }
+
+  void Function() _storageGuard(MiteMiteStorage storage) =>
+      storage is _CurrentStorage ? storage.ensureCurrent : _ensureCurrent;
 
   void _notify() {
     if (!_disposed) notifyListeners();
   }
 
-  Future<T> _run<T>(Future<T> Function() action) =>
+  void _reportSyncProgress(
+    MiteMiteSyncPhase phase, {
+    int completed = 0,
+    int? total,
+    ImportProgressValue? bookmarkProgress,
+  }) {
+    if (_disposed) return;
+    _syncProgress.value = (
+      phase: phase,
+      completed: completed,
+      total: total,
+      bookmarkProgress: bookmarkProgress,
+    );
+  }
+
+  void _clearSyncProgress() {
+    if (!_disposed) _syncProgress.value = null;
+  }
+
+  Future<T> _run<T>(Future<T> Function() action, {void Function()? check}) =>
       _operations.runExclusive(() async {
         if (_disposed) throw StateError('Sync service disposed');
+        check?.call();
         busy = true;
         failure = null;
         _notify();
@@ -350,6 +445,8 @@ final class MiteMiteService extends ChangeNotifier {
           } finally {
             await _flushActivity();
           }
+        } on SyncBackgroundCancelled {
+          rethrow;
         } catch (error) {
           failure = error;
           if (!_disposed) {
@@ -550,6 +647,22 @@ final class MiteMiteService extends ChangeNotifier {
         await _save(location, name, publishedRoots, notifications: enabled);
       }, local: true);
 
+  Future<void> setDailyBackgroundSync(bool enabled) =>
+      _action('backgroundSync', () {
+        return _save(location, name, publishedRoots, backgroundSync: enabled);
+      }, local: true);
+
+  Future<void> setDailyBackgroundSyncMinute(int minute) =>
+      _action('backgroundSync', () {
+        RangeError.checkValueInInterval(minute, 0, 24 * 60 - 1, 'minute');
+        return _save(
+          location,
+          name,
+          publishedRoots,
+          backgroundSyncMinute: minute,
+        );
+      }, local: true);
+
   Future<void> publishRoots(Set<String> roots) =>
       _run(() => _setPublishedRoots(roots));
 
@@ -620,34 +733,70 @@ final class MiteMiteService extends ChangeNotifier {
         );
       });
 
-  Future<void> synchronize({SyncTrigger trigger = SyncTrigger.manual}) {
+  Future<void> synchronize({
+    SyncTrigger trigger = SyncTrigger.manual,
+    bool Function()? backgroundCurrent,
+  }) {
+    var cancelled = false;
+    void check() {
+      _ensureCurrent();
+      if (cancelled ||
+          (backgroundCurrent != null &&
+              (!backgroundCurrent() ||
+                  (!_foregroundJoinedUpdate && !backgroundSyncEnabled)))) {
+        cancelled = true;
+        throw const SyncBackgroundCancelled();
+      }
+    }
+
     if (const {
       SyncTrigger.startup,
       SyncTrigger.resume,
       SyncTrigger.localChange,
       SyncTrigger.audit,
+      SyncTrigger.background,
     }.contains(trigger)) {
       _sourceRequested = true;
     }
     final active = _updateRequest;
-    if (active != null) return active;
+    if (active != null) {
+      if (trigger != SyncTrigger.background) _foregroundJoinedUpdate = true;
+      return active;
+    }
+    _foregroundJoinedUpdate = false;
     late final Future<void> request;
     request =
         () async {
           do {
+            check();
             _sourcePass = _sourceRequested;
             _sourceRequested = false;
             await _run(() async {
+              check();
               if (!enabled) {
-                await _finishCleanup();
+                if (cleanupPending) {
+                  _reportSyncProgress(MiteMiteSyncPhase.cleaningUp);
+                  await _finishCleanup();
+                }
                 return;
               }
               if (location == null) return;
-              await _sync(await _open(location!), reconcileSource: _sourcePass);
-            });
+              _reportSyncProgress(MiteMiteSyncPhase.checkingStorage);
+              await _sync(
+                await _open(
+                  location!,
+                  check: check,
+                  backgroundReads: backgroundCurrent != null,
+                ),
+                reconcileSource: _sourcePass,
+              );
+            }, check: check);
           } while (_sourceRequested && !_disposed);
         }().whenComplete(() {
-          if (identical(_updateRequest, request)) _updateRequest = null;
+          if (identical(_updateRequest, request)) {
+            _updateRequest = null;
+            if (_reconciliation == null) _clearSyncProgress();
+          }
           _notify();
           if (!_disposed) {
             unawaited(
@@ -656,6 +805,9 @@ final class MiteMiteService extends ChangeNotifier {
           }
         });
     _updateRequest = request;
+    if (_syncProgress.value == null) {
+      _reportSyncProgress(MiteMiteSyncPhase.starting);
+    }
     _notify();
     return trigger == SyncTrigger.audit
         ? request.then((_) => _scheduleMaintenance(force: true))
@@ -673,7 +825,7 @@ final class MiteMiteService extends ChangeNotifier {
           codec: codec,
         ),
         now: now,
-        ensureCurrent: _ensureCurrent,
+        ensureCurrent: _storageGuard(storage),
       );
 
   Future<void> _applied(
@@ -1030,6 +1182,7 @@ final class MiteMiteService extends ChangeNotifier {
     VerifiedSyncCatalog ticket, {
     Set<String>? roots,
     BookmarkSubscriptionImport? transfer,
+    ImportProgress? progress,
   }) async {
     final bucketed = SyncCatalog.fromJson(ticket.content).usesBookmarkManifests;
     final epoch = _receiverMirrors?.epoch;
@@ -1048,6 +1201,7 @@ final class MiteMiteService extends ChangeNotifier {
           publisherKey: device.key,
           directRoots: roots,
           transfer: transfer,
+          progress: progress,
         );
         if (transfer?.value.saving ?? false) {
           transfer!.progress.show(ImportProgressPhase.loadingLibrary);
@@ -1114,6 +1268,7 @@ final class MiteMiteService extends ChangeNotifier {
               verifyExisting: verifyExisting,
             )
             .then((_) async {
+              _storageGuard(storage)();
               if (!_aliasesRecovered) {
                 await _pruneCollectionAliases(const {
                   SyncDomain.bookmarks,
@@ -1123,7 +1278,10 @@ final class MiteMiteService extends ChangeNotifier {
               }
             })
             .whenComplete(() {
-              if (identical(_reconciliation, running)) _reconciliation = null;
+              if (identical(_reconciliation, running)) {
+                _reconciliation = null;
+                if (_updateRequest == null) _clearSyncProgress();
+              }
               _notify();
             });
     _reconciliation = running;
@@ -1136,6 +1294,9 @@ final class MiteMiteService extends ChangeNotifier {
     required bool reconcileSource,
     required bool verifyExisting,
   }) async {
+    final check = _storageGuard(storage);
+    check();
+    _reportSyncProgress(MiteMiteSyncPhase.checkingStorage);
     final attempt = now().toUtc();
     lastSync = attempt;
     try {
@@ -1164,6 +1325,7 @@ final class MiteMiteService extends ChangeNotifier {
           retryOutgoing ||
           _repairSources.isNotEmpty ||
           !catalogPresent) {
+        _reportSyncProgress(MiteMiteSyncPhase.publishing);
         await _publish(
           storage,
           verifyExisting:
@@ -1174,18 +1336,35 @@ final class MiteMiteService extends ChangeNotifier {
         );
       }
       await mutations.runExclusive(() async {
-        _ensureCurrent();
+        check();
         await preferences.put(_publishedKey, '$dirty');
       });
+    } on SyncBackgroundCancelled {
+      rethrow;
     } catch (error) {
+      check();
       // A failed outgoing archive must not starve healthy incoming devices.
       outgoingFailure = error;
       failures.addAll(_failureEvents(error, sourceKind: 'outgoing'));
     }
     final found = <DiscoveredSyncDevice>[];
     final errors = <String, Object>{};
-    for (final publisher in await storage.list('devices')) {
-      if (publisher == identity.id) continue;
+    _reportSyncProgress(MiteMiteSyncPhase.findingDevices);
+    final publishers = (await storage.list('devices'))
+        .where((publisher) => publisher != identity.id)
+        .toList();
+    for (final (index, publisher) in publishers.indexed) {
+      check();
+      void report(
+        MiteMiteSyncPhase phase, {
+        ImportProgressValue? bookmarkProgress,
+      }) => _reportSyncProgress(
+        phase,
+        completed: index,
+        total: publishers.length,
+        bookmarkProgress: bookmarkProgress,
+      );
+      report(MiteMiteSyncPhase.checkingDevice);
       try {
         syncUuid(publisher);
         final bytes = await storage.read(
@@ -1231,7 +1410,9 @@ final class MiteMiteService extends ChangeNotifier {
                 publisher,
                 sequence,
                 catalogBytes,
+                check: check,
               )).content;
+        check();
         final previous = devices
             .where(
               (device) =>
@@ -1272,9 +1453,23 @@ final class MiteMiteService extends ChangeNotifier {
             final subscriptions =
                 (await mirrors.readMirrorState()).subscriptions[publisher];
             if (subscriptions?.isNotEmpty ?? false) {
-              await _receive(storage, device, ticket);
+              report(MiteMiteSyncPhase.receivingBookmarks);
+              await _receive(
+                storage,
+                device,
+                ticket,
+                progress: ImportProgress(
+                  (sample) => report(
+                    MiteMiteSyncPhase.receivingBookmarks,
+                    bookmarkProgress: sample,
+                  ),
+                ),
+              );
             }
+          } on SyncBackgroundCancelled {
+            rethrow;
           } catch (error) {
+            check();
             errors[publisher] = error;
             failures.addAll(
               _failureEvents(
@@ -1290,9 +1485,13 @@ final class MiteMiteService extends ChangeNotifier {
                   .readMirrorSnapshot();
               if (following.mirrors.subscriptions[publisher]?.isNotEmpty ??
                   false) {
+                report(MiteMiteSyncPhase.receivingFollowing);
                 await _receiveFollowing(storage, device, ticket);
               }
+            } on SyncBackgroundCancelled {
+              rethrow;
             } catch (error) {
+              check();
               errors[publisher] ??= error;
               failures.addAll(
                 _failureEvents(
@@ -1304,13 +1503,18 @@ final class MiteMiteService extends ChangeNotifier {
             }
           }
         }
+      } on SyncBackgroundCancelled {
+        rethrow;
       } catch (error) {
+        check();
         errors[publisher] = error;
         failures.addAll(
           _failureEvents(error, sourceKind: 'transport', publisher: publisher),
         );
       }
     }
+    check();
+    _reportSyncProgress(MiteMiteSyncPhase.finishing);
     if (retentionFailure != null) {
       failures.addAll(
         _failureEvents(retentionFailure!, sourceKind: 'retention'),
@@ -1329,6 +1533,7 @@ final class MiteMiteService extends ChangeNotifier {
       failures.addAll(_failureEvents(error, sourceKind: 'bookmarks'));
       reloadFailure = error;
     }
+    check();
     final knownErrors = errors.keys.toSet();
     for (final (kind, subscriptions) in [
       ('bookmarks', bookmarkSubscriptions),
@@ -1415,12 +1620,14 @@ final class MiteMiteService extends ChangeNotifier {
     MiteMiteStorage storage, {
     bool verifyExisting = false,
   }) async {
+    final check = _storageGuard(storage);
+    check();
     final writer = SyncPublicationWriter(
       storage: storage,
       sequences: SyncPublicationSequences(
         store: preferences,
         mutations: mutations,
-        ensureCurrent: _ensureCurrent,
+        ensureCurrent: check,
       ),
       identity: identity,
     );
@@ -1456,6 +1663,8 @@ final class MiteMiteService extends ChangeNotifier {
     IndexedBookmarkPublication? indexed, {
     required bool verifyExisting,
   }) async {
+    final check = _storageGuard(storage);
+    check();
     final intent = preferences.get(
       'mitemite.v1.outgoing.${identity.id}.catalog_intent',
     );
@@ -1478,6 +1687,7 @@ final class MiteMiteService extends ChangeNotifier {
       );
     }
     final snapshot = await store.runReadWriteScope(() async {
+      check();
       final organization = indexed == null
           ? await groups.getGroups()
           : await indexed.repository.readLocalPublicationDefinitions();
@@ -1504,7 +1714,7 @@ final class MiteMiteService extends ChangeNotifier {
     final generation = _storageGeneration;
     final sourceFollowing = following;
     Future<void> validateSnapshot() async {
-      _ensureCurrent();
+      check();
       if (!listEquals(
         capturedProfiles,
         profiles?.call() ?? const <BackupProfileReference>[],
@@ -1521,12 +1731,14 @@ final class MiteMiteService extends ChangeNotifier {
           await store.readRevision() != snapshot.revision) {
         throw const SyncConflict();
       }
+      check();
     }
 
     await indexed?.prepare(
       covered,
       snapshotRevision: snapshot.revision,
       validateSnapshot: validateSnapshot,
+      checkCurrent: check,
     );
     final previousBookmarks = {
       for (final entry in prior?.entries ?? const <SyncCatalogEntry>[])
@@ -1544,7 +1756,7 @@ final class MiteMiteService extends ChangeNotifier {
       var count = 0;
       for (final id in group.bookmarkIds) {
         if (count++ % 256 == 0) {
-          _ensureCurrent();
+          check();
           if (generation != _storageGeneration ||
               await store.readRevision() != snapshot.revision) {
             throw const SyncConflict();
@@ -1557,7 +1769,15 @@ final class MiteMiteService extends ChangeNotifier {
     }
 
     final entries = <SyncCatalogEntry>[];
+    final total = covered.length + (following?.scope.covered.length ?? 0);
+    void reportCollections() => _reportSyncProgress(
+      MiteMiteSyncPhase.publishing,
+      completed: entries.length,
+      total: total,
+    );
+    reportCollections();
     for (final id in covered) {
+      check();
       final group = local[id]!;
       final collection = SyncCollectionId(
         publisher: identity.id,
@@ -1594,6 +1814,7 @@ final class MiteMiteService extends ChangeNotifier {
           position: group.position,
         ),
       );
+      reportCollections();
     }
     if (following != null) {
       final publisher = SyncFollowingPublisher(
@@ -1602,6 +1823,7 @@ final class MiteMiteService extends ChangeNotifier {
         workQueue: _preparation,
       );
       for (final source in following.scope.covered) {
+        check();
         final revision = await publisher.publishIfChanged(
           collection: SyncCollectionId(
             publisher: identity.id,
@@ -1642,8 +1864,10 @@ final class MiteMiteService extends ChangeNotifier {
             position: node.position,
           ),
         );
+        reportCollections();
       }
     }
+    _reportSyncProgress(MiteMiteSyncPhase.finalizingPublication);
     final roots = <SyncCollectionId>{
       for (final source in publishedRoots)
         if (local.containsKey(source))
@@ -1735,6 +1959,7 @@ final class MiteMiteService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _syncProgress.dispose();
     for (final operation in _bookmarkImports.values.toList()) {
       if (operation.waitingForProjection) {
         _removeBookmarkImport(operation.collection);
@@ -1777,9 +2002,11 @@ final class _CurrentStorage implements MiteMitePayloadStorage {
   @override
   Future<List<String>> list(String path) async {
     ensureCurrent();
-    final result = await delegate.list(path);
-    ensureCurrent();
-    return result;
+    try {
+      return await delegate.list(path);
+    } finally {
+      ensureCurrent();
+    }
   }
 
   @override
@@ -1788,9 +2015,11 @@ final class _CurrentStorage implements MiteMitePayloadStorage {
     int maxBytes = miteMiteMaxBytes,
   }) async {
     ensureCurrent();
-    final result = await delegate.read(path, maxBytes: maxBytes);
-    ensureCurrent();
-    return result;
+    try {
+      return await delegate.read(path, maxBytes: maxBytes);
+    } finally {
+      ensureCurrent();
+    }
   }
 
   @override
@@ -1808,15 +2037,17 @@ final class _CurrentStorage implements MiteMitePayloadStorage {
     required String sha256,
   }) async {
     ensureCurrent();
-    final result = await copyMiteMitePayloadFromStorage(
-      delegate,
-      path,
-      destination: destination,
-      length: length,
-      sha256: sha256,
-    );
-    ensureCurrent();
-    return result;
+    try {
+      return await copyMiteMitePayloadFromStorage(
+        delegate,
+        path,
+        destination: destination,
+        length: length,
+        sha256: sha256,
+      );
+    } finally {
+      ensureCurrent();
+    }
   }
 
   @override

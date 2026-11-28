@@ -42,6 +42,9 @@ extension LocaleX on Locale {
   String toLanguageTag() => '$languageCode-${countryCode ?? ''}';
 }
 
+Translations get currentTranslations =>
+    LocaleSettings.currentLocale.translations;
+
 Future<void> ensureI18nInitialized(String localeRaw) async {
   final language = GeneratedLanguages.findLanguage(localeRaw);
 

@@ -159,6 +159,31 @@ void main() {
     },
   );
 
+  test(
+    'daily reads use the background queue and writes keep normal routing',
+    () async {
+      final background = storage.forBackgroundReads();
+      response = <String>[];
+      await background.list('devices');
+      response = Uint8List(1);
+      await background.read('devices/$owner/catalog/1.json');
+      response = true;
+      await background.copyPayload(
+        'devices/$owner/collections/bookmarks/22222222-1111-4111-8111-111111111111/1.bsexport',
+        length: 1,
+        sha256: '0' * 64,
+      );
+      await background.writeImmutable(
+        'devices/$owner/catalog/1.json',
+        Uint8List(1),
+      );
+      expect(
+        calls.map((call) => (call.arguments as Map)['backgroundRead']),
+        [true, true, true, null],
+      );
+    },
+  );
+
   test('immutable-write failures and owned retention are explicit', () async {
     response = false;
     await expectLater(

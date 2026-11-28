@@ -20,6 +20,7 @@ import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/search/following_topics/src/providers/following_topics_notifier.dart';
 import 'package:boorusama/core/search/following_topics/types.dart';
 import 'package:boorusama/core/search/following_topics/src/types/following_mirror_state.dart';
+import 'package:boorusama/core/settings/src/pages/settings_page.dart';
 import 'package:boorusama/foundation/platform.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
@@ -711,6 +712,247 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  for (final width in [320.0, 1100.0]) {
+    testWidgets(
+      'MiteMite Settings shows header controls and active progress at ${width.toInt()} px',
+      (tester) async {
+        final size = Size(width, 800);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        addTearDown(tester.view.reset);
+        await library.preferences.put(
+          'mitemite.v1.settings',
+          jsonEncode({
+            'version': 1,
+            'location': library.directory.path,
+            'name': 'Boorusama',
+            'roots': [],
+          }),
+        );
+        final opening = Completer<void>();
+        final open = Completer<void>();
+        final storage = _ProgressStorage(
+          DirectoryMiteMiteStorage(library.directory.path),
+        );
+        addTearDown(() {
+          if (!open.isCompleted) open.complete();
+          if (!storage.resumeRead.isCompleted) storage.resumeRead.complete();
+        });
+        final source = _ServiceSource(
+          library,
+          create: () => library.service(
+            storageFor: (_) async {
+              if (!opening.isCompleted) opening.complete();
+              await open.future;
+              return storage;
+            },
+          ),
+        );
+        await tester.pumpWidget(
+          _testApp(
+            library,
+            [
+              source.override,
+              bookmarkProvider.overrideWith(
+                () => _SnapshotLibrary(_emptyLibrary),
+              ),
+            ],
+            MediaQuery(
+              data: MediaQueryData(
+                size: size,
+                textScaler: const TextScaler.linear(2),
+              ),
+              child: const SettingsPage(initial: 'mitemite'),
+            ),
+          ),
+        );
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MiteMitePage)),
+        );
+        final service = (await tester.runAsync(
+          () => source.complete(container, pump: false),
+        ))!;
+        await tester.pumpAndSettle();
+
+        final toggle = find.descendant(
+          of: find.byTooltip('Enable MiteMite'),
+          matching: find.byType(Switch),
+        );
+        final update = find.widgetWithIcon(IconButton, Icons.sync);
+        final headerY = tester.getCenter(find.text('MiteMite').last).dy;
+        expect(toggle.hitTestable(), findsOneWidget);
+        expect(update.hitTestable(), findsOneWidget);
+        expect(tester.getCenter(toggle).dy, closeTo(headerY, 1));
+        expect(tester.getCenter(update).dy, closeTo(headerY, 1));
+        expect(tester.widget<IconButton>(update).onPressed, isNotNull);
+        final notifications = find.widgetWithText(
+          KurumiSwitchListTile,
+          'Notifications',
+        );
+        expect(
+          tester.widget<KurumiSwitchListTile>(notifications).onChanged,
+          isNotNull,
+        );
+
+        await tester.tap(update);
+        await _pumpUntil(tester, () => opening.isCompleted);
+        expect(find.text('Checking storage…'), findsOneWidget);
+        expect(
+          tester
+              .widget<LinearProgressIndicator>(
+                find.byType(LinearProgressIndicator),
+              )
+              .value,
+          isNull,
+        );
+        open.complete();
+        await _pumpUntil(tester, () => storage.reading.isCompleted);
+        expect(find.text('Checking device updates…'), findsOneWidget);
+        expect(find.text('1 of 2 devices checked'), findsOneWidget);
+        expect(
+          tester
+              .widget<LinearProgressIndicator>(
+                find.byType(LinearProgressIndicator),
+              )
+              .value,
+          0.5,
+        );
+        storage.resumeRead.complete();
+        await _pumpUntil(tester, () => !service.isReconciling);
+        await tester.pumpAndSettle();
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+
+        await tester.tap(toggle);
+        await _pumpUntil(
+          tester,
+          () => !service.enabled && !service.isActionPending('enabled'),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
+        expect(tester.widget<IconButton>(update).onPressed, isNull);
+        expect(
+          tester.widget<KurumiSwitchListTile>(notifications).onChanged,
+          isNull,
+        );
+        final location = find.widgetWithText(ListTile, 'Storage Location');
+        expect(tester.widget<ListTile>(location).onTap, isNotNull);
+        final deviceName = find.ancestor(
+          of: find.byTooltip('Device Name'),
+          matching: find.byType(IconButton),
+        );
+        expect(tester.widget<IconButton>(deviceName).onPressed, isNotNull);
+        final activity = find.widgetWithText(ListTile, 'Activity');
+        await tester.scrollUntilVisible(
+          activity,
+          80,
+          scrollable: find.descendant(
+            of: find.byType(MiteMitePage),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        expect(tester.widget<ListTile>(activity).onTap, isNotNull);
+        expect(tester.getCenter(toggle).dy, closeTo(headerY, 1));
+        expect(tester.getCenter(update).dy, closeTo(headerY, 1));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  testWidgets('Daily Check saves and schedules the chosen local time', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 900);
+    addTearDown(tester.view.reset);
+    final lifecycle =
+        tester.binding.lifecycleState ?? AppLifecycleState.resumed;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    addTearDown(() => tester.binding.handleAppLifecycleStateChanged(lifecycle));
+    const channel = MethodChannel('boorusama/mitemite_background');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final scheduled = <int?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'schedule');
+      final enabled = call.arguments['enabled'] as bool;
+      scheduled.add(enabled ? call.arguments['minuteOfDay'] as int : null);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await library.preferences.put(
+      'mitemite.v1.settings',
+      jsonEncode({
+        'version': 1,
+        'location': library.directory.path,
+        'name': 'Boorusama',
+        'roots': [],
+      }),
+    );
+    final source = _ServiceSource(
+      library,
+      create: () => library.service(supportsDailyBackgroundSync: true),
+    );
+    try {
+      await tester.pumpWidget(
+        _testApp(
+          library,
+          [
+            source.override,
+            miteMiteActivationProvider.overrideWith((_) => true),
+            bookmarkProvider.overrideWith(
+              () => _SnapshotLibrary(_emptyLibrary),
+            ),
+          ],
+          const MiteMiteLifecycle(child: MiteMitePage()),
+        ),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(MiteMitePage)),
+      );
+      await tester.runAsync(
+        () => source.complete(container, pump: false),
+      );
+      await _pumpUntil(tester, () => scheduled.isNotEmpty);
+      expect(scheduled, [null]);
+      final daily = find.widgetWithText(KurumiSwitchListTile, 'Daily Check');
+      expect(tester.widget<KurumiSwitchListTile>(daily).subtitle, isNull);
+      expect(find.text('Check Time'), findsNothing);
+
+      await tester.tap(daily);
+      await _pumpUntil(tester, () => scheduled.last == 8 * 60);
+      final clock = find.widgetWithText(ListTile, 'Check Time');
+      await tester.pump();
+      expect(clock.hitTestable(), findsOneWidget);
+      expect(find.text('8:00 AM'), findsOneWidget);
+      await tester.tap(clock);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Switch to text input mode'));
+      await tester.pumpAndSettle();
+      final fields = find.byType(TextField);
+      await tester.enterText(fields.first, '9');
+      await tester.enterText(fields.last, '35');
+      await tester.tap(find.text('OK'));
+      await _pumpUntil(tester, () => scheduled.last == 9 * 60 + 35);
+      await tester.pumpAndSettle();
+      expect(find.text('9:35 AM'), findsOneWidget);
+
+      await tester.tap(daily);
+      await _pumpUntil(tester, () => scheduled.last == null);
+      await tester.pumpAndSettle();
+      expect(find.text('Check Time'), findsNothing);
+      await tester.tap(daily);
+      await _pumpUntil(tester, () => scheduled.last == 9 * 60 + 35);
+      expect(scheduled, [null, 480, 575, null, 575]);
+      final reopened = library.service();
+      expect(reopened.dailyBackgroundSyncMinute, 575);
+      reopened.dispose();
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(library.close);
+    }
+  });
+
   testWidgets(
     'management shows replacement loading and failure without using previous data',
     (tester) async {
@@ -891,7 +1133,10 @@ class _Library {
     appPlatformProvider.overrideWithValue(AppPlatform.android),
   ];
 
-  MiteMiteService service({SyncStorageFactory? storageFor}) => MiteMiteService(
+  MiteMiteService service({
+    SyncStorageFactory? storageFor,
+    bool supportsDailyBackgroundSync = false,
+  }) => MiteMiteService(
     preferences: preferences,
     store: bookmarks,
     groups: groups,
@@ -899,6 +1144,7 @@ class _Library {
     codec: BookmarkBackupCodec(),
     identity: identity,
     mutations: bookmarks.coordinator,
+    supportsDailyBackgroundSync: supportsDailyBackgroundSync,
     storageFor:
         storageFor ??
         (_) => throw StateError('Inactive sync must not open transport'),
@@ -1055,6 +1301,44 @@ Widget _testApp(_Library library, List<Override> overrides, Widget child) =>
         home: child,
       ),
     );
+
+class _ProgressStorage implements MiteMiteStorage {
+  _ProgressStorage(this.delegate);
+
+  final MiteMiteStorage delegate;
+  final reading = Completer<void>();
+  final resumeRead = Completer<void>();
+
+  @override
+  Future<List<String>> list(String path) async {
+    final entries = await delegate.list(path);
+    return path == 'devices' ? [...entries, _root, _source] : entries;
+  }
+
+  @override
+  Future<Uint8List?> read(
+    String path, {
+    int maxBytes = miteMiteMaxBytes,
+  }) async {
+    if (path == 'devices/$_source/identity.json' && !reading.isCompleted) {
+      reading.complete();
+      await resumeRead.future;
+    }
+    return delegate.read(path, maxBytes: maxBytes);
+  }
+
+  @override
+  Future<void> writeImmutable(String path, Uint8List bytes) =>
+      delegate.writeImmutable(path, bytes);
+
+  @override
+  Future<void> deleteOwnedRevision(String path, {required String owner}) =>
+      delegate.deleteOwnedRevision(path, owner: owner);
+
+  @override
+  Future<void> deleteOwnedDirectory(String path, {required String owner}) =>
+      delegate.deleteOwnedDirectory(path, owner: owner);
+}
 
 // Disposal while opening transport must stop before the first external I/O.
 class _ObsoleteStorage implements MiteMiteStorage {

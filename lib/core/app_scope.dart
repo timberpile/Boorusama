@@ -39,6 +39,7 @@ import 'developer_options/providers.dart';
 import 'downloads/downloader/providers.dart';
 import 'http/cookies/providers.dart';
 import 'search/histories/src/data/providers.dart';
+import 'search/following_topics/src/data/providers.dart';
 import 'settings/providers.dart';
 import 'tags/configs/providers.dart';
 import 'tags/favorites/src/providers/providers.dart';
@@ -49,12 +50,14 @@ class BoorusamaAppScope extends StatelessWidget {
     required this.runtime,
     required this.child,
     this.additionalOverrides = const [],
+    this.runtimeScope,
     super.key,
   });
 
   final BoorusamaRuntime runtime;
   final Widget child;
   final List<Override> additionalOverrides;
+  final BoorusamaRuntimeScope? runtimeScope;
 
   @override
   Widget build(BuildContext context) {
@@ -67,16 +70,95 @@ class BoorusamaAppScope extends StatelessWidget {
         settings: initialState.settings,
       ),
       builder: (context, data, key) => BooruLocalization(
-        child: ProviderScope(
-          key: key,
-          overrides: [
-            ...buildBoorusamaOverrides(runtime, data),
-            ...additionalOverrides,
-          ],
-          child: child,
-        ),
+        child: switch (runtimeScope) {
+          final scope? => FutureBuilder<ProviderContainer>(
+            key: key,
+            future: scope.forUi(data, key),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                Error.throwWithStackTrace(
+                  snapshot.error!,
+                  snapshot.stackTrace!,
+                );
+              }
+              final container = snapshot.data;
+              return container == null
+                  ? const SizedBox.shrink()
+                  : UncontrolledProviderScope(
+                      container: container,
+                      child: child,
+                    );
+            },
+          ),
+          null => ProviderScope(
+            key: key,
+            overrides: [
+              ...buildBoorusamaOverrides(runtime, data),
+              ...additionalOverrides,
+            ],
+            child: child,
+          ),
+        },
       ),
     );
+  }
+}
+
+/// Owns the same provider generation before and after the Android Activity
+/// attaches. Reboot replaces that generation only after its consumers leave.
+final class BoorusamaRuntimeScope {
+  BoorusamaRuntimeScope(this.runtime, {required this.beforeRetire}) {
+    final state = runtime.initialState;
+    final container = _create(
+      RebootData(
+        config: state.initialConfig,
+        configs: state.configs,
+        settings: state.settings,
+      ),
+    );
+    _active = container;
+    _current = Future.value(container);
+  }
+
+  final BoorusamaRuntime runtime;
+  final Future<void> Function(ProviderContainer) beforeRetire;
+  late Future<ProviderContainer> _current;
+  ProviderContainer? _active;
+  Key? _uiKey;
+
+  Future<ProviderContainer> get current => _current;
+  ProviderContainer? get active => _active;
+  bool owns(ProviderContainer container) => identical(_active, container);
+
+  Future<ProviderContainer> forUi(RebootData data, Key key) {
+    final previousKey = _uiKey;
+    _uiKey = key;
+    if (previousKey == null || previousKey == key) return _current;
+    final previous = _current;
+    _active = null;
+    return _current = _replace(previous, data, key);
+  }
+
+  ProviderContainer _create(RebootData data) => ProviderContainer(
+    overrides: buildBoorusamaOverrides(runtime, data),
+  );
+
+  Future<ProviderContainer> _replace(
+    Future<ProviderContainer> previous,
+    RebootData data,
+    Key key,
+  ) async {
+    await WidgetsBinding.instance.endOfFrame;
+    final retired = await previous;
+    await beforeRetire(retired);
+    final following = retired.exists(followingTopicRepositoryProvider)
+        ? retired.read(followingTopicRepositoryProvider.notifier)
+        : null;
+    retired.dispose();
+    await following?.closeFuture;
+    final next = _create(data);
+    if (key == _uiKey) _active = next;
+    return next;
   }
 }
 

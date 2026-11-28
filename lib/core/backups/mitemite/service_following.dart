@@ -27,7 +27,7 @@ extension MiteMiteFollowing on MiteMiteService {
     profiles: () => profiles?.call() ?? const [],
     anonymousPolicy: anonymousPolicy,
     now: now,
-    ensureCurrent: _ensureCurrent,
+    ensureCurrent: _storageGuard(storage),
   );
 
   Future<void> publishFollowing(String source) =>

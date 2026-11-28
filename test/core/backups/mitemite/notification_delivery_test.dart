@@ -35,6 +35,35 @@ void main() {
         notificationMembers: {'member:$i'},
       ),
   ]);
+  test(
+    'a headless check preserves denied notices and the foreground prompt',
+    () async {
+      await events.consume('bookmarks', posts(1));
+      final flags = <bool>[];
+      final delivery = SyncNotificationDelivery();
+      Future<void> send({required bool mayPrompt}) => delivery.deliver(
+        events: events,
+        enabled: () => true,
+        current: () => true,
+        requestPermissionIfNeeded: mayPrompt,
+        requestPermission: ({requestIfDenied = true}) async {
+          flags.add(requestIfDenied);
+          return requestIfDenied;
+        },
+        show: (_) async => true,
+      );
+
+      await send(mayPrompt: false);
+      expect(flags, [false]);
+      expect(events.notificationPermissionRequested, isFalse);
+      expect(events.pendingNotifications, hasLength(1));
+      await send(mayPrompt: true);
+      expect(flags, [false, false, true]);
+      expect(events.notificationPermissionRequested, isTrue);
+      expect(events.pendingNotifications, isEmpty);
+    },
+  );
+
   test('merge during native await retains later changes and a later genuine batch has a new stable ID', () async {
     await events.consume('bookmarks', posts(1));
     final first = events.pendingNotifications.single;

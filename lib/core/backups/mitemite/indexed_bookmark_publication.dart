@@ -71,13 +71,16 @@ final class IndexedBookmarkPublication {
     Set<String> covered, {
     required int snapshotRevision,
     required Future<void> Function() validateSnapshot,
+    void Function()? checkCurrent,
   }) async {
+    checkCurrent?.call();
     final rows = _db.select('SELECT generation, revision FROM source_state');
     final cursor = rows.isEmpty ? null : rows.single;
     final feed = await repository.bookmarkPublicationChanges(
       cursor?['generation'] as String?,
       cursor?['revision'] as int?,
     );
+    checkCurrent?.call();
     if (feed.revision != snapshotRevision) throw const SyncConflict();
     final current = {
       for (final source in _db.select('SELECT source, buckets FROM sources'))
@@ -131,11 +134,15 @@ final class IndexedBookmarkPublication {
                 await repository.read(id) ?? (throw const SyncConflict()),
               );
           _putMember(source, count, key, id, date.toUtc().toIso8601String());
-          if (work.checkpoint() case final pause?) await pause;
+          if (work.checkpoint() case final pause?) {
+            await pause;
+            checkCurrent?.call();
+          }
         }
       }
       for (final entry in editedMemberships.entries) {
         for (final edit in entry.value.entries) {
+          checkCurrent?.call();
           await _replaceMember(
             entry.key,
             current[entry.key]!,
@@ -145,6 +152,7 @@ final class IndexedBookmarkPublication {
         }
       }
       for (final id in recordIds) {
+        checkCurrent?.call();
         final memberships = _db.select(
           '''
           SELECT members.source, sources.buckets, members.added_at

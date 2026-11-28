@@ -85,7 +85,11 @@ final class ProductionBoorusamaBootstrap implements BoorusamaBootstrap {
   final Future<bool> Function()? cronetAvailabilityLoader;
 
   @override
-  Future<BoorusamaRuntime> initialize() async {
+  Future<BoorusamaRuntime> initialize() => initializeRuntime();
+
+  Future<BoorusamaRuntime> initializeRuntime({
+    bool deferUiEffects = false,
+  }) async {
     final appLogger = createAppLogger(initialLevel: LogLevel.debug);
     final logger = appLogger;
 
@@ -98,8 +102,10 @@ final class ProductionBoorusamaBootstrap implements BoorusamaBootstrap {
         // Temporary share cleanup must never prevent application startup.
       }
 
-      logger.debugBoot('Configure display mode');
-      await DisplayModeService().preferHighRefreshRate(logger: logger);
+      if (!deferUiEffects) {
+        logger.debugBoot('Configure display mode');
+        await DisplayModeService().preferHighRefreshRate(logger: logger);
+      }
 
       if (isDesktopPlatform()) {
         await window.initialize();
@@ -245,21 +251,9 @@ final class ProductionBoorusamaBootstrap implements BoorusamaBootstrap {
         return stack;
       };
 
-      if (settings.clearImageCacheOnStartup) {
-        logger.debugBoot('Clear image cache');
-        final imageCacheManager = createDefaultImageCacheManager(
-          fileSystem,
-          maxBytes: settings.imageCacheMaxSize.bytes,
-        );
-        try {
-          await clearImageCache(imageCacheManager);
-        } finally {
-          await imageCacheManager.dispose();
-        }
-      }
-
+      if (!deferUiEffects) await _clearImageCacheIfRequested(settings, logger);
       setupHttpOverrides();
-      unawaited(showSystemStatus());
+      if (!deferUiEffects) unawaited(showSystemStatus());
 
       logger.debugBoot('Initialize Cronet availability');
       final isCronetAvailable = await _loadCronetAvailability();
@@ -354,6 +348,46 @@ final class ProductionBoorusamaBootstrap implements BoorusamaBootstrap {
         stackTrace: stackTrace,
         logs: appLogger.dump(),
       );
+    }
+  }
+
+  Future<void> prepareAndroidUi(BoorusamaRuntime runtime) async {
+    final logger = runtime.dependencies.logger;
+    try {
+      await _clearImageCacheIfRequested(runtime.initialState.settings, logger);
+    } catch (error) {
+      logger.warn(
+        'Boot',
+        'Startup image cache preparation failed (${error.runtimeType})',
+        sensitiveMessage: error.toString(),
+      );
+    }
+  }
+
+  Future<void> activateAndroidUi(BoorusamaRuntime runtime) async {
+    final logger = runtime.dependencies.logger;
+    await DisplayModeService().preferHighRefreshRate(logger: logger);
+    await showSystemStatus();
+  }
+
+  Future<void> _clearImageCacheIfRequested(
+    Settings settings,
+    Logger logger,
+  ) async {
+    if (!settings.clearImageCacheOnStartup) return;
+    logger.debugBoot('Clear image cache');
+    final imageCacheManager = createDefaultImageCacheManager(
+      fileSystem,
+      maxBytes: settings.imageCacheMaxSize.bytes,
+    );
+    final bool cleared;
+    try {
+      cleared = await clearImageCache(imageCacheManager);
+    } finally {
+      await imageCacheManager.dispose();
+    }
+    if (!cleared) {
+      logger.warn('Boot', 'Could not clear the image cache on startup');
     }
   }
 

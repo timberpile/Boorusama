@@ -68,6 +68,7 @@ class SettingEntry {
     required this.icon,
     required this.name,
     this.parentId,
+    this.headerActions = const [],
   });
 
   final String id;
@@ -76,6 +77,7 @@ class SettingEntry {
   final Object icon;
   final String name;
   final String? parentId;
+  final List<Widget> headerActions;
 }
 
 class SettingsPageNavigationScope extends InheritedWidget {

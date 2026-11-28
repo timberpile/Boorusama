@@ -107,6 +107,7 @@ List<SettingEntry> _entries(
     title: context.t.mitemite.title,
     icon: const MiteMiteIcon(),
     content: const MiteMitePage(embedded: true),
+    headerActions: const [MiteMiteHeaderActions()],
   ),
   SettingEntry(
     id: 'search',
@@ -505,6 +506,7 @@ class _SettingsAdaptiveShellState
                   ? BackButton(onPressed: _notifier.back)
                   : null,
               showDivider: wide,
+              actions: entry.headerActions,
               child: entry.content,
             ),
           ),
@@ -717,9 +719,13 @@ class _SettingsPaneHeader extends StatelessWidget {
               style: Kurumi.themeOf(context).textTheme.titleLarge,
             ),
           ),
-          SizedBox(
-            width: 56,
-            child: actions.isEmpty ? null : actions.first,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 56),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: actions,
+            ),
           ),
         ],
       ),

@@ -7,6 +7,7 @@ final class AndroidMiteMiteStorage implements MiteMitePayloadStorage {
   AndroidMiteMiteStorage(
     this.location, {
     this.channel = const MethodChannel('boorusama/mitemite'),
+    this.backgroundReads = false,
   }) {
     final uri = Uri.tryParse(location);
     if (uri == null ||
@@ -33,6 +34,11 @@ final class AndroidMiteMiteStorage implements MiteMitePayloadStorage {
 
   final String location;
   final MethodChannel channel;
+  final bool backgroundReads;
+
+  AndroidMiteMiteStorage forBackgroundReads() =>
+      AndroidMiteMiteStorage(location, channel: channel, backgroundReads: true);
+
   Future<T?> _call<T>(
     String method,
     String path, [
@@ -45,6 +51,9 @@ final class AndroidMiteMiteStorage implements MiteMitePayloadStorage {
       return await channel.invokeMethod<T>(method, {
         'location': location,
         'path': path,
+        if (backgroundReads &&
+            (method == 'list' || method == 'read' || method == 'copyPayload'))
+          'backgroundRead': true,
         ...args,
       });
     } on PlatformException catch (error) {

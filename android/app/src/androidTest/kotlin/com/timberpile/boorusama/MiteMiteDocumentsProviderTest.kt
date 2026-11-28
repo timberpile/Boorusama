@@ -68,7 +68,10 @@ class MiteMiteDocumentsProviderTest {
         resolver.takePersistableUriPermission(tree, rw)
     }
 
-    private fun withChannel(body: (TestMessenger) -> Unit) {
+    private fun withChannel(
+        backgroundReadTimeoutMs: Long = 30_000L,
+        body: (TestMessenger) -> Unit,
+    ) {
         val component = ComponentName(context.packageName, BackupGrantActivity::class.java.name)
         val originalComponent = context.packageManager.getComponentEnabledSetting(component)
         val originalGrant = resolver.persistedUriPermissions.firstOrNull { it.uri == tree }?.let {
@@ -80,7 +83,9 @@ class MiteMiteDocumentsProviderTest {
             context.packageManager.setComponentEnabledSetting(component, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
             fixture()
             val messenger = TestMessenger()
-            instrumentation.runOnMainSync { native = MiteMiteChannel(context, messenger) }
+            instrumentation.runOnMainSync {
+                native = MiteMiteChannel(context, messenger, backgroundReadTimeoutMs)
+            }
             body(messenger)
         } finally {
             instrumentation.runOnMainSync { native?.close() }
@@ -105,6 +110,23 @@ class MiteMiteDocumentsProviderTest {
         assertNull(error.details)
         assertFalse(error.message.orEmpty().contains(tree.toString()))
     }
+
+    @Test fun aTimedOutBackgroundReadDoesNotOccupyTheForegroundQueue() =
+        withChannel(backgroundReadTimeoutMs = 2_000L) { channel ->
+            val path = "$prefix/1.json"
+            channel.write(path)
+            provider("blockNextRead")
+            try {
+                val background = arguments(path) + ("backgroundRead" to true)
+                val blocked = channel.begin("read", background)
+                failure { channel.decode(blocked) }
+                provider("assertBlockedRead")
+                failure { channel.invoke("read", background) }
+                assertArrayEquals(bytes, channel.read(path))
+            } finally {
+                provider("releaseBlockedRead")
+            }
+        }
 
     @Test fun unknownReportedSizesUseActualBoundedBytesAndImmutableWinners() = withChannel { channel ->
         for (mode in listOf("known", "null", "negative", "zero")) {

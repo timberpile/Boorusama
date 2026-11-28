@@ -9,6 +9,8 @@ import io.flutter.plugin.common.MethodChannel
 class CacheDocumentsChannel(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "cache_documents")
 
+    fun close() = channel.setMethodCallHandler(null)
+
     fun register() {
         channel.setMethodCallHandler { call, result ->
             if (call.method != "openCache") {

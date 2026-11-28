@@ -6,6 +6,7 @@ import 'package:kurumi/material.dart';
 
 import '../../../foundation/platform.dart';
 import '../../downloads/background/providers.dart';
+import '../../downloads/background/notification.dart';
 import '../../navigation/app_navigation.dart';
 import '../../navigation/navigation_controller.dart';
 import '../../navigation/navigation_chrome_controller.dart';
@@ -18,9 +19,53 @@ import 'notification_copy.dart';
 import 'notification_outbox.dart';
 import 'protocol.dart';
 import 'providers.dart';
+import 'service.dart';
 
-/// Detection runs during foreground/resume scans. Native notifications never
-/// grant trust or promise discovery while the application is terminated.
+final miteMiteNotificationSenderProvider = Provider<MiteMiteNotificationSender>(
+  (ref) => MiteMiteNotificationSender(ref.watch(downloadNotificationsProvider)),
+);
+
+/// Shared outbox delivery for foreground scans and the Android daily worker.
+final class MiteMiteNotificationSender {
+  MiteMiteNotificationSender(this._notifications);
+
+  final DownloadNotifications _notifications;
+  final _delivery = SyncNotificationDelivery();
+
+  Future<void> deliver({
+    required MiteMiteService service,
+    required Translations translations,
+    required bool Function() current,
+    bool requestPermissionIfNeeded = true,
+  }) => _delivery.deliver(
+    events: service.events,
+    enabled: () => service.discoveryNotifications,
+    current: () =>
+        current() && service.enabled && !service.busy && !service.isReconciling,
+    requestPermission: _notifications.requestDeviceNotificationPermission,
+    requestPermissionIfNeeded: requestPermissionIfNeeded,
+    allowed: (notice) =>
+        notice.kind == SyncNoticeKind.device ||
+        notice.items.every((item) {
+          final key = service.gate.approvedKey(item.publisher);
+          return key != null && syncDigest(key) == item.fingerprint;
+        }),
+    show: (notice) {
+      final copy = syncNotificationCopy(translations, notice);
+      return _notifications.showMiteMiteNotification(
+        id: syncNoticeId(notice),
+        tag: syncNoticeTag(notice),
+        title: copy.title,
+        body: copy.body,
+        intent: syncNotificationIntent(notice),
+        channelName: translations.mitemite.title,
+        channelDescription: translations.mitemite.notifications_description,
+      );
+    },
+  );
+}
+
+/// Routes notification taps after the application has built its navigation.
 class MiteMiteNotifications extends ConsumerStatefulWidget {
   const MiteMiteNotifications({required this.child, super.key});
   final Widget child;
@@ -31,7 +76,6 @@ class MiteMiteNotifications extends ConsumerStatefulWidget {
 
 class _MiteMiteNotificationsState extends ConsumerState<MiteMiteNotifications>
     with WidgetsBindingObserver {
-  final _delivery = SyncNotificationDelivery();
   final _tapBlocked = ValueNotifier(false);
   var _scheduled = false;
   final _taps = SyncNotificationTapQueue();
@@ -185,38 +229,20 @@ class _MiteMiteNotificationsState extends ConsumerState<MiteMiteNotifications>
             navigation.feedbackKey.currentContext ??
             navigation.navigatorKey.currentContext;
         if (anchor == null || !anchor.mounted) return;
-        final t = anchor.t.mitemite;
-        await _delivery.deliver(
-          events: service.events,
-          enabled: () => service.discoveryNotifications,
-          current: () =>
-              mounted &&
-              identical(ref.read(currentMiteMiteServiceProvider), service) &&
-              _foreground &&
-              ref.read(miteMiteActivationProvider) &&
-              service.enabled &&
-              !service.busy &&
-              !service.isReconciling,
-          requestPermission: notifications.requestDeviceNotificationPermission,
-          allowed: (notice) =>
-              notice.kind == SyncNoticeKind.device ||
-              notice.items.every((item) {
-                final key = service.gate.approvedKey(item.publisher);
-                return key != null && syncDigest(key) == item.fingerprint;
-              }),
-          show: (notice) {
-            final copy = syncNotificationCopy(anchor.t, notice);
-            return notifications.showMiteMiteNotification(
-              id: syncNoticeId(notice),
-              tag: syncNoticeTag(notice),
-              title: copy.title,
-              body: copy.body,
-              intent: syncNotificationIntent(notice),
-              channelName: t.title,
-              channelDescription: t.notifications_description,
+        await ref
+            .read(miteMiteNotificationSenderProvider)
+            .deliver(
+              service: service,
+              translations: anchor.t,
+              current: () =>
+                  mounted &&
+                  identical(
+                    ref.read(currentMiteMiteServiceProvider),
+                    service,
+                  ) &&
+                  _foreground &&
+                  ref.read(miteMiteActivationProvider),
             );
-          },
-        );
       } catch (_) {
         if (mounted && _taps.isEmpty) _tapBlocked.value = false;
         // Native delivery or receipt failure leaves Activity/Devices available.

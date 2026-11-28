@@ -24,6 +24,7 @@ class DownloadNotifications {
   Future<void>? _initialization;
   final _activeBulkNotifications = <String>{};
   String? _launchPayload;
+  String? _lastCapturedLaunchPayload;
 
   Stream<String> get tapStream => _tapController.stream;
   String? get launchPayload => _launchPayload;
@@ -84,21 +85,41 @@ class DownloadNotifications {
     }
     _flutterLocalNotificationsPlugin = plugin;
     if (platform == AppPlatform.android) {
-      final launch = await plugin.getNotificationAppLaunchDetails();
-      if (launch?.didNotificationLaunchApp ?? false) {
-        _launchPayload = launch?.notificationResponse?.payload;
-        if (_isMiteMiteSummary(
-          launch?.notificationResponse?.id,
-          _launchPayload,
-        )) {
-          await _dismissMiteMiteGroup(
-            plugin,
-            SyncNotificationIntent.tryParse(_launchPayload)!.destination,
-          );
-        }
-      }
+      await _captureAndroidLaunchNotification(plugin);
     }
     _isInitialized = true;
+  }
+
+  /// An Android engine started by work can initialize before an Activity has
+  /// a launch intent. Recheck after the Activity attaches.
+  Future<void> captureAndroidLaunchNotification() async {
+    if (platform != AppPlatform.android) return;
+    if (_initialization case final pending?) await pending;
+    if (!_isInitialized) return;
+    await _captureAndroidLaunchNotification(
+      _flutterLocalNotificationsPlugin!,
+      notify: true,
+    );
+  }
+
+  Future<void> _captureAndroidLaunchNotification(
+    FlutterLocalNotificationsPlugin plugin, {
+    bool notify = false,
+  }) async {
+    final launch = await plugin.getNotificationAppLaunchDetails();
+    if (!(launch?.didNotificationLaunchApp ?? false)) return;
+    final response = launch?.notificationResponse;
+    final payload = response?.payload;
+    if (payload == null || payload == _lastCapturedLaunchPayload) return;
+    _lastCapturedLaunchPayload = payload;
+    _launchPayload = payload;
+    if (_isMiteMiteSummary(response?.id, payload)) {
+      await _dismissMiteMiteGroup(
+        plugin,
+        SyncNotificationIntent.tryParse(payload)!.destination,
+      );
+    }
+    if (notify && !_tapController.isClosed) _tapController.add(payload);
   }
 
   static bool _isMiteMiteEvent(ActiveNotification notice) =>

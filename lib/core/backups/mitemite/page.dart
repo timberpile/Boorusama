@@ -18,6 +18,7 @@ import '../../bookmarks/src/routes/route_utils.dart';
 import '../../bookmarks/src/types/bookmark_library_state.dart';
 import '../../bookmarks/src/types/bookmark_group_tree.dart';
 import '../../bookmarks/src/types/bookmark_view.dart';
+import '../export_import/import/import_flow_page.dart';
 import 'actions.dart';
 import 'bookmark_subscription_progress.dart';
 import 'catalog.dart';
@@ -38,6 +39,130 @@ export 'actions.dart'
         syncRemovalMessage,
         publishBookmarkGroup;
 
+class MiteMiteHeaderActions extends ConsumerWidget {
+  const MiteMiteHeaderActions({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final service = ref.watch(currentMiteMiteServiceProvider);
+    if (service == null) return const SizedBox.shrink();
+
+    final state = ref.watch(
+      miteMiteChangesProvider.select(
+        (_) => (
+          enabled: service.enabled,
+          canToggle: !service.isActionPending('enabled'),
+          canSync:
+              service.cleanupPending || (service.configured && service.enabled),
+          reconciling: service.isReconciling,
+        ),
+      ),
+    );
+    final t = context.t.mitemite;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Tooltip(
+          message: t.sync_enabled,
+          child: Semantics(
+            label: t.sync_enabled,
+            child: Switch(
+              value: state.enabled,
+              onChanged: state.canToggle
+                  ? (enabled) =>
+                        changeMiteMiteEnabled(context, service, enabled)
+                  : null,
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: t.sync_now,
+          icon: state.reconciling
+              ? SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    semanticsLabel: t.working,
+                  ),
+                )
+              : const Icon(Icons.sync),
+          onPressed: state.canSync
+              ? () =>
+                    runCurrentSyncAction(context, service, service.synchronize)
+              : null,
+        ),
+      ],
+    );
+  }
+}
+
+class _MiteMiteSyncStatus extends StatelessWidget {
+  const _MiteMiteSyncStatus({required this.service});
+
+  final MiteMiteService service;
+
+  @override
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<MiteMiteSyncProgress?>(
+        valueListenable: service.syncProgress,
+        builder: (context, progress, _) {
+          if (progress == null) return const SizedBox.shrink();
+          final t = context.t.mitemite.sync_progress;
+          final (:phase, :completed, :total, :bookmarkProgress) = progress;
+          final label = switch (phase) {
+            MiteMiteSyncPhase.starting => t.starting,
+            MiteMiteSyncPhase.checkingStorage => t.checking_storage,
+            MiteMiteSyncPhase.cleaningUp => t.cleaning_up,
+            MiteMiteSyncPhase.publishing => t.publishing,
+            MiteMiteSyncPhase.finalizingPublication => t.finalizing_publication,
+            MiteMiteSyncPhase.findingDevices => t.finding_devices,
+            MiteMiteSyncPhase.checkingDevice => t.checking_device,
+            MiteMiteSyncPhase.receivingBookmarks => t.receiving_bookmarks,
+            MiteMiteSyncPhase.receivingFollowing => t.receiving_following,
+            MiteMiteSyncPhase.finishing => t.finishing,
+          };
+          final hasTotal = total != null && total > 0;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Semantics(liveRegion: true, child: Text(label)),
+                const SizedBox(height: 8),
+                if (bookmarkProgress == null)
+                  LinearProgressIndicator(
+                    value: hasTotal ? completed / total : null,
+                  )
+                else
+                  ImportProgressIndicator(
+                    progress: bookmarkProgress.total == 0
+                        ? (
+                            phase: bookmarkProgress.phase,
+                            completed: 0,
+                            total: null,
+                          )
+                        : bookmarkProgress,
+                  ),
+                if (hasTotal) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    phase == MiteMiteSyncPhase.publishing
+                        ? t.collections_checked(
+                            completed: completed,
+                            total: total,
+                          )
+                        : t.devices_checked(completed: completed, total: total),
+                    textAlign: TextAlign.end,
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      );
+}
+
 /// All management surfaces observe the same service and durable library. No
 /// screen-local Subscribe toggle can claim a write that has not committed.
 class MiteMitePage extends ConsumerWidget {
@@ -51,23 +176,13 @@ class MiteMitePage extends ConsumerWidget {
   final String? focusPublisher;
   final bool embedded;
 
-  Widget _frame(
-    String title,
-    Widget body, {
-    List<Widget> actions = const [],
-  }) => embedded
-      ? Column(
-          children: [
-            if (actions.isNotEmpty)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: actions,
-              ),
-            Expanded(child: body),
-          ],
-        )
+  Widget _frame(String title, Widget body) => embedded
+      ? body
       : Scaffold(
-          appBar: KurumiAppBar(title: Text(title), actions: actions),
+          appBar: KurumiAppBar(
+            title: Text(title),
+            actions: [if (section == null) const MiteMiteHeaderActions()],
+          ),
           body: body,
         );
 
@@ -140,6 +255,14 @@ class MiteMitePage extends ConsumerWidget {
 
   Widget _page(BuildContext context, WidgetRef ref, MiteMiteService service) {
     final t = context.t.mitemite;
+    final canChangeDailyCheck =
+        service.enabled &&
+        service.configured &&
+        !service.isActionPending('backgroundSync');
+    final dailyCheckTime = TimeOfDay(
+      hour: service.dailyBackgroundSyncMinute ~/ 60,
+      minute: service.dailyBackgroundSyncMinute % 60,
+    );
     var library = ref.watch(bookmarkProvider).valueOrNull;
     final committed = service.receiverMirrors;
     if (library != null &&
@@ -182,8 +305,13 @@ class MiteMitePage extends ConsumerWidget {
           title: Text(t.maintenance_pending),
           subtitle: Text(t.maintenance_pending_detail),
           trailing: TextButton(
-            onPressed: () =>
-                runCurrentSyncAction(context, service, service.synchronize),
+            onPressed: service.enabled
+                ? () => runCurrentSyncAction(
+                    context,
+                    service,
+                    service.synchronize,
+                  )
+                : null,
             child: Text(context.t.generic.action.retry),
           ),
         ),
@@ -321,13 +449,54 @@ class MiteMitePage extends ConsumerWidget {
         KurumiSwitchListTile(
           title: Text(t.notifications_label),
           value: service.discoveryNotifications,
-          onChanged: service.isActionPending('notifications')
+          onChanged:
+              !service.enabled || service.isActionPending('notifications')
               ? null
-              : (enabled) => runSyncAction(
+              : (enabled) => runCurrentSyncAction(
                   context,
+                  service,
                   () => service.setDiscoveryNotifications(enabled),
                 ),
         ),
+        if (service.supportsDailyBackgroundSync) ...[
+          KurumiSwitchListTile(
+            title: Text(t.daily_background_sync),
+            value: service.dailyBackgroundSync,
+            onChanged: canChangeDailyCheck
+                ? (enabled) => runCurrentSyncAction(
+                    context,
+                    service,
+                    () => service.setDailyBackgroundSync(enabled),
+                  )
+                : null,
+          ),
+          if (service.dailyBackgroundSync)
+            ListTile(
+              title: Text(t.daily_check_time),
+              trailing: Text(dailyCheckTime.format(context)),
+              onTap: canChangeDailyCheck
+                  ? () async {
+                      final time = await showTimePicker(
+                        context: context,
+                        initialTime: dailyCheckTime,
+                        helpText: t.daily_check_time,
+                      );
+                      if (time == null ||
+                          !context.mounted ||
+                          !service.backgroundSyncEnabled) {
+                        return;
+                      }
+                      await runCurrentSyncAction(
+                        context,
+                        service,
+                        () => service.setDailyBackgroundSyncMinute(
+                          time.hour * 60 + time.minute,
+                        ),
+                      );
+                    }
+                  : null,
+            ),
+        ],
         if (service.outgoingFailure != null)
           ListTile(
             leading: const Icon(Icons.upload),
@@ -404,49 +573,22 @@ class MiteMitePage extends ConsumerWidget {
     } else {
       children.addAll(_activity(context, ref, service, library));
     }
+    final list = ListView(
+      padding: const EdgeInsets.all(12),
+      children: children,
+    );
     return _frame(
       title,
       SafeArea(
-        child: ListView(padding: const EdgeInsets.all(12), children: children),
+        child: section == null
+            ? Column(
+                children: [
+                  _MiteMiteSyncStatus(service: service),
+                  Expanded(child: list),
+                ],
+              )
+            : list,
       ),
-      actions: [
-        if (section == null)
-          Tooltip(
-            message: t.sync_enabled,
-            child: Semantics(
-              label: t.sync_enabled,
-              child: Switch(
-                value: service.enabled,
-                onChanged: service.isActionPending('enabled')
-                    ? null
-                    : (enabled) =>
-                          changeMiteMiteEnabled(context, service, enabled),
-              ),
-            ),
-          ),
-        if (section == null)
-          IconButton(
-            tooltip: t.sync_now,
-            icon: service.isReconciling
-                ? SizedBox.square(
-                    dimension: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      semanticsLabel: t.working,
-                    ),
-                  )
-                : const Icon(Icons.sync),
-            onPressed:
-                !service.cleanupPending &&
-                    (!service.configured || !service.enabled)
-                ? null
-                : () => runCurrentSyncAction(
-                    context,
-                    service,
-                    service.synchronize,
-                  ),
-          ),
-      ],
     );
   }
 
@@ -627,7 +769,9 @@ class MiteMitePage extends ConsumerWidget {
           trailing: approved
               ? null
               : TextButton(
-                  onPressed: service.isActionPending('trust:${device.id}')
+                  onPressed:
+                      !service.enabled ||
+                          service.isActionPending('trust:${device.id}')
                       ? null
                       : () => runCurrentSyncAction(context, service, () async {
                           if (await confirmSyncAction(
@@ -911,7 +1055,7 @@ class MiteMitePage extends ConsumerWidget {
       onPressed:
           pending ||
               library == null ||
-              (!subscribed && !offered) ||
+              (!subscribed && (!offered || !service.enabled)) ||
               (sourceKind == 'following_topics' &&
                   service.followingStore == null)
           ? null

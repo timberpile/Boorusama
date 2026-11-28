@@ -105,6 +105,7 @@ final class SyncBookmarkMirrorEngine {
     required List<int> publisherKey,
     Set<String>? directRoots,
     BookmarkSubscriptionImport? transfer,
+    ImportProgress? progress,
   }) async {
     ensureCurrent?.call();
     transfer?.checkCancelled();
@@ -143,6 +144,7 @@ final class SyncBookmarkMirrorEngine {
           publisherKey: publisherKey,
           directRoots: directRoots,
           transfer: transfer,
+          progress: progress,
         );
       }
     }
@@ -173,6 +175,7 @@ final class SyncBookmarkMirrorEngine {
         publisherKey: publisherKey,
         directRoots: directRoots,
         transfer: transfer,
+        progress: progress,
       );
     }
     final failures = <String, Object>{};
@@ -197,6 +200,7 @@ final class SyncBookmarkMirrorEngine {
           transfer: requested != null && unit.contains(requested)
               ? transfer
               : null,
+          progress: progress,
         );
       } on SyncReceiveCoupling catch (coupling) {
         final merged = {
@@ -225,7 +229,9 @@ final class SyncBookmarkMirrorEngine {
     Set<String>? directRoots,
     Set<String>? sourceUnit,
     BookmarkSubscriptionImport? transfer,
+    ImportProgress? progress,
   }) async {
+    final report = progress ?? transfer?.progress;
     void checkCurrent() {
       ensureCurrent?.call();
       transfer?.checkCancelled();
@@ -372,6 +378,7 @@ final class SyncBookmarkMirrorEngine {
         final priorManifest = owned.containsKey(source)
             ? before?.bookmarkBucketManifest
             : null;
+        progress?.show(ImportProgressPhase.opening);
         final value = await preparation.stageBookmark(
           catalog: ticket,
           collection: entry.id,
@@ -385,7 +392,7 @@ final class SyncBookmarkMirrorEngine {
               : null,
           privateChunkCache: _chunkCache(ticket.publisher, source),
           ensureCurrent: checkCurrent,
-          progress: transfer?.progress,
+          progress: report,
         );
         if (value == null) throw const SyncRevisionUnavailable();
         prepared[source] = value;
@@ -402,7 +409,7 @@ final class SyncBookmarkMirrorEngine {
         (sum, revision) => sum + revision.recordCount,
       );
       checkCurrent();
-      transfer?.progress.show(
+      report?.show(
         ImportProgressPhase.preparing,
         total: recordCount,
       );
@@ -583,14 +590,20 @@ final class SyncBookmarkMirrorEngine {
                 dates[saved.id] = payload.manifest != null
                     ? addedAt ?? (throw const SyncConflict())
                     : oldGroup?.addedAt[saved.id] ?? addedAt ?? at;
-                if (transfer != null) {
-                  transfer.progress.show(
-                    ImportProgressPhase.preparing,
-                    completed: ++planned,
-                    total: recordCount,
-                  );
+                final pause = work.checkpoint();
+                if (report != null) {
+                  planned++;
+                  if (transfer != null ||
+                      pause != null ||
+                      planned == recordCount) {
+                    report.show(
+                      ImportProgressPhase.preparing,
+                      completed: planned,
+                      total: recordCount,
+                    );
+                  }
                 }
-                if (work.checkpoint() case final pause?) {
+                if (pause != null) {
                   await pause;
                   checkCurrent();
                 }
@@ -863,6 +876,7 @@ final class SyncBookmarkMirrorEngine {
             ),
             () {
               checkCurrent();
+              progress?.show(ImportProgressPhase.saving);
               transfer?.beginSaving();
             },
           );

@@ -2,6 +2,7 @@ package com.timberpile.boorusama
 
 import android.content.Context
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
@@ -15,13 +16,22 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Private authority location and bounded operations in an explicitly selected SAF tree. */
-class MiteMiteChannel(context: Context, messenger: BinaryMessenger) {
+class MiteMiteChannel(
+    context: Context,
+    messenger: BinaryMessenger,
+    private val backgroundReadTimeoutMs: Long = 30_000L,
+) {
     private val appContext = context.applicationContext
     private val resolver = context.applicationContext.contentResolver
     private val channel = MethodChannel(messenger, "boorusama/mitemite")
     private val worker = Executors.newSingleThreadExecutor()
+    private val backgroundReader = Executors.newSingleThreadExecutor()
+    private val backgroundCancellation = Executors.newSingleThreadExecutor()
+    private val backgroundReadBusy = AtomicBoolean()
+    private val cancellingBackgroundRead = AtomicBoolean()
     private val main = Handler(Looper.getMainLooper())
     private val maxBytes = 32 * 1024 * 1024
     private val maxBookmarkArchiveBytes = 2L * 1024 * 1024 * 1024
@@ -29,10 +39,15 @@ class MiteMiteChannel(context: Context, messenger: BinaryMessenger) {
     private class InvalidPayload : IOException("Sync payload verification failed")
     private data class Child(val uri: Uri, val name: String, val directory: Boolean)
 
-    private fun children(tree: Uri, parent: Uri): List<Child> {
+    private fun children(
+        tree: Uri,
+        parent: Uri,
+        cancellation: CancellationSignal? = null,
+    ): List<Child> {
         val query = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent))
         return (resolver.query(query, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null)
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
+            null, null, null, cancellation)
             ?: throw IOException("Directory unavailable")).use { cursor ->
             if (cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
                 !cursor.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrEmpty()) {
@@ -41,6 +56,7 @@ class MiteMiteChannel(context: Context, messenger: BinaryMessenger) {
             val result = mutableListOf<Child>()
             val names = mutableSetOf<String>()
             while (cursor.moveToNext()) {
+                cancellation?.throwIfCanceled()
                 if (result.size >= maxEntries) throw IOException("Directory exceeds limit")
                 val name = cursor.getString(1) ?: throw IOException("Missing name")
                 if (!names.add(name)) throw IOException("Ambiguous document name")
@@ -54,12 +70,18 @@ class MiteMiteChannel(context: Context, messenger: BinaryMessenger) {
         (path.isEmpty() || path.split('/').let { parts -> parts.size <= 8 && parts.all {
             it != "." && it != ".." && it.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")) } })
 
-    private fun read(uri: Uri, limit: Int): ByteArray {
+    private fun read(uri: Uri, limit: Int, cancellation: CancellationSignal? = null): ByteArray {
         require(limit in 0..maxBytes)
-        return (resolver.openInputStream(uri) ?: throw IOException("Read unavailable")).use { input ->
+        val stream = if (cancellation == null) {
+            resolver.openInputStream(uri)
+        } else {
+            resolver.openAssetFileDescriptor(uri, "r", cancellation)?.createInputStream()
+        }
+        return (stream ?: throw IOException("Read unavailable")).use { input ->
             val output = ByteArrayOutputStream(minOf(limit, 65536))
             val buffer = ByteArray(32768)
             while (true) {
+                cancellation?.throwIfCanceled()
                 val count = input.read(buffer)
                 if (count < 0) break
                 if (output.size().toLong() + count > limit) throw InvalidPayload()
@@ -173,10 +195,16 @@ class MiteMiteChannel(context: Context, messenger: BinaryMessenger) {
         return true
     }
 
-    private fun directory(tree: Uri, root: Uri, parts: List<String>, create: Boolean): Uri? {
+    private fun directory(
+        tree: Uri,
+        root: Uri,
+        parts: List<String>,
+        create: Boolean,
+        cancellation: CancellationSignal? = null,
+    ): Uri? {
         var current = root
         for (name in parts) {
-            val child = children(tree, current).singleOrNull { it.name == name }
+            val child = children(tree, current, cancellation).singleOrNull { it.name == name }
             if (child != null) {
                 if (!child.directory) throw IOException("Expected directory")
                 current = child.uri
@@ -241,7 +269,35 @@ class MiteMiteChannel(context: Context, messenger: BinaryMessenger) {
                 )) {
                 result.notImplemented(); return@setMethodCallHandler
             }
-            worker.execute {
+            val backgroundRead = call.method in setOf("list", "read", "copyPayload") &&
+                call.argument<Boolean>("backgroundRead") == true
+            if (backgroundRead && !backgroundReadBusy.compareAndSet(false, true)) {
+                result.error("sync_storage_failed", "MiteMite background storage is busy", null)
+                return@setMethodCallHandler
+            }
+            // Streamed copies can still own a private staging file when a
+            // provider stalls. Keep them off the foreground queue and wait
+            // for verification/cleanup before replying to Dart.
+            val deadlineApplies = backgroundRead && call.method != "copyPayload"
+            val cancellation = if (deadlineApplies) CancellationSignal() else null
+            val completed = AtomicBoolean()
+            val deadline = Runnable {
+                if (completed.compareAndSet(false, true)) {
+                    result.error("sync_storage_failed", "MiteMite background read timed out", null)
+                    if (cancellingBackgroundRead.compareAndSet(false, true)) {
+                        backgroundCancellation.execute {
+                            try {
+                                cancellation?.cancel()
+                            } finally {
+                                cancellingBackgroundRead.set(false)
+                            }
+                        }
+                    }
+                }
+            }
+            if (deadlineApplies) main.postDelayed(deadline, backgroundReadTimeoutMs)
+            val executor = if (backgroundRead) backgroundReader else worker
+            executor.execute {
                 try {
                     val tree = Uri.parse(call.argument<String>("location") ?: "")
                     require(tree.scheme == "content" && tree.pathSegments.size == 2 && tree.pathSegments[0] == "tree")
@@ -261,19 +317,19 @@ class MiteMiteChannel(context: Context, messenger: BinaryMessenger) {
                         require(length in 1..maxBookmarkArchiveBytes && sha256.matches(Regex("[0-9a-f]{64}")))
                     }
                     val create = call.method == "writeImmutable" || call.method == "writePayload"
-                    val namespace = directory(tree, root, listOf("v1"), create)
+                    val namespace = directory(tree, root, listOf("v1"), create, cancellation)
                     val value: Any? = if (call.method == "list") {
-                        val dir = namespace?.let { directory(tree, it, parts, false) }
-                        if (dir == null) emptyList<String>() else children(tree, dir).map { it.name }.filter { !it.contains('/') && safe(it) }.sorted()
+                        val dir = namespace?.let { directory(tree, it, parts, false, cancellation) }
+                        if (dir == null) emptyList<String>() else children(tree, dir, cancellation).map { it.name }.filter { !it.contains('/') && safe(it) }.sorted()
                     } else {
                         require(parts.isNotEmpty())
-                        val parent = namespace?.let { directory(tree, it, parts.dropLast(1), create) }
-                        val existing = parent?.let { children(tree, it).singleOrNull { child -> child.name == parts.last() } }
+                        val parent = namespace?.let { directory(tree, it, parts.dropLast(1), create, cancellation) }
+                        val existing = parent?.let { children(tree, it, cancellation).singleOrNull { child -> child.name == parts.last() } }
                         if (existing?.directory == true && call.method != "deleteOwnedDirectory") {
                             throw IOException("Expected file")
                         }
                         when (call.method) {
-                            "read" -> existing?.let { read(it.uri, call.argument<Int>("maxBytes") ?: maxBytes) }
+                            "read" -> existing?.let { read(it.uri, call.argument<Int>("maxBytes") ?: maxBytes, cancellation) }
                             "copyPayload" -> copyPayload(existing, call.argument<String>("destination"), length, sha256)
                             "writePayload" -> {
                                 require(parent != null)
@@ -331,7 +387,9 @@ class MiteMiteChannel(context: Context, messenger: BinaryMessenger) {
                             }
                         }
                     }
-                    main.post { result.success(value) }
+                    main.post {
+                        if (completed.compareAndSet(false, true)) result.success(value)
+                    }
                 } catch (error: Exception) {
                     val code = when (error) {
                         is SecurityException -> "sync_folder_access_required"
@@ -339,10 +397,24 @@ class MiteMiteChannel(context: Context, messenger: BinaryMessenger) {
                         else -> "sync_storage_failed"
                     }
                     // Do not return paths, document URIs, private keys or package content.
-                    main.post { result.error(code, "MiteMite storage operation failed", null) }
+                    main.post {
+                        if (completed.compareAndSet(false, true)) {
+                            result.error(code, "MiteMite storage operation failed", null)
+                        }
+                    }
+                } finally {
+                    if (backgroundRead) {
+                        main.removeCallbacks(deadline)
+                        backgroundReadBusy.set(false)
+                    }
                 }
             }
         }
     }
-    fun close() { channel.setMethodCallHandler(null); worker.shutdown() }
+    fun close() {
+        channel.setMethodCallHandler(null)
+        worker.shutdown()
+        backgroundReader.shutdown()
+        backgroundCancellation.shutdown()
+    }
 }
