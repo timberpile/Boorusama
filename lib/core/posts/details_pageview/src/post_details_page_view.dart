@@ -367,16 +367,21 @@ class _PostDetailsPageViewState extends State<PostDetailsPageView>
                 child: widget.mainContentBuilder?.call(context, pager) ?? pager,
               ),
               if (widget.overlayEnabled)
-                PostDetailsOverlay(
-                  controller: _controller,
-                  leftActions: widget.leftActions,
-                  headerActions: widget.headerActions,
-                  actions: widget.actions,
-                  detailsEnabled: widget.detailsEnabled,
-                  isLargeScreen: isLargeScreen,
-                  overlayCurvedAnimation: widget.disableAnimation
-                      ? null
-                      : _overlayAnimation,
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: PostDetailsOverlay(
+                    controller: _controller,
+                    leftActions: widget.leftActions,
+                    headerActions: widget.headerActions,
+                    actions: widget.actions,
+                    detailsEnabled: widget.detailsEnabled,
+                    isLargeScreen: isLargeScreen,
+                    overlayCurvedAnimation: widget.disableAnimation
+                        ? null
+                        : _overlayAnimation,
+                  ),
                 ),
             ],
           ),

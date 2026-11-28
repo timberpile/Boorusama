@@ -97,6 +97,8 @@ class PostDetailsOverlay extends StatelessWidget {
       margin: const EdgeInsets.all(8),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        // A wrapped action stack must not lower the controls opposite it.
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Flexible(
             child: OverflowBar(
