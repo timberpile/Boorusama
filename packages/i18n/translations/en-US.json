@@ -375,6 +375,7 @@
     "open_feed": "Open Feed",
     "topics_action": "Topics",
     "feed_settings": "Settings",
+    "received_feed_settings": "Feed settings",
     "clear_feed_cache": "Clear Feed Cache",
     "cache_cleared": "Cache cleared",
     "reload": "Reload",

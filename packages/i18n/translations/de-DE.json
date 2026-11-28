@@ -117,6 +117,7 @@
     "open_feed": "Feed öffnen",
     "topics_action": "Themen",
     "feed_settings": "Einstellungen",
+    "received_feed_settings": "Feed-Einstellungen",
     "clear_feed_cache": "Feed-Cache leeren",
     "cache_cleared": "Cache geleert",
     "reload": "Neu laden",

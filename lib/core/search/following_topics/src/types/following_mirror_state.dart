@@ -344,11 +344,16 @@ final class FollowingMirrorSnapshot {
     required this.topics,
     required this.organization,
     required this.structureDigest,
-  });
+    TopicOrganization? visibleOrganization,
+  }) : visibleOrganization = visibleOrganization ?? organization;
   final FollowingMirrorState mirrors;
   final List<FollowingTopic> topics;
   final TopicOrganization organization;
   final String structureDigest;
+
+  /// The folder feed options used by this subscriber. The canonical
+  /// organization above remains the input for mirror integrity checks.
+  final TopicOrganization visibleOrganization;
 }
 
 /// Index actual topology once, including checks against unexpected local or
@@ -469,6 +474,14 @@ abstract interface class FollowingNotificationReceiptStore {
 /// A production store can acknowledge one Feed entry in one journal commit.
 abstract interface class FollowingDefinitionReceiptStore {
   Future<void> acknowledgeMirrorDefinitions(Map<String, String> captured);
+}
+
+abstract interface class FollowingReceivedFolderFeedStore {
+  Future<void> setReceivedFolderFeedOptions(
+    String folderId, {
+    required bool enabled,
+    int? maxPosts,
+  });
 }
 
 /// Deliberately separate from ordinary definition editing and runtime refresh.

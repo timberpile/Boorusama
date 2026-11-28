@@ -1,3 +1,4 @@
+import 'package:boorusama/core/search/following_topics/src/types/following_mirror_state.dart';
 import 'package:boorusama/core/search/following_topics/providers.dart';
 import 'package:boorusama/core/search/following_topics/src/pages/following_topics_page.dart';
 import 'package:boorusama/core/search/following_topics/src/pages/topic_feeds_page.dart';
@@ -16,6 +17,110 @@ void main() {
   Finder folder(String name) => find.ancestor(
     of: find.text(name),
     matching: find.byType(FollowingTopicFolderCard),
+  );
+
+  testWidgets(
+    'received folder settings are available on card, folder and feed',
+    (tester) async {
+      const publisher = '11111111-1111-4111-8111-111111111111';
+      const source = '22222222-2222-4222-8222-222222222222';
+      const id = '33333333-3333-4333-8333-333333333333';
+      const name = 'Received folder';
+      await tester.runAsync(() async {
+        final received = TopicFolder(
+          id: id,
+          name: name,
+          nameScope: followingFolderNameScope(publisher, null),
+          position: 0,
+        );
+        final mirrors = FollowingMirrorState(
+          epoch: 1,
+          owners: {
+            id: FollowingMirrorOwner(
+              publisher: publisher,
+              source: source,
+              kind: FollowingMirrorKind.folder,
+              revision: 1,
+              payloadDigest: 'a' * 64,
+              descriptorDigest: 'b' * 64,
+              definitionDigest: followingDefinitionDigest(
+                kind: FollowingMirrorKind.folder,
+                parentSource: null,
+                position: 0,
+                folder: received,
+              ),
+            ),
+          },
+          subscriptions: const {
+            publisher: {source},
+          },
+        );
+        await harness.organizationBox.putAll({
+          'search:sync_mirrors': mirrors.toJson(),
+          'search:organization': TopicOrganization(folders: [received])
+              .toJson(),
+        });
+        await harness.container.read(followingTopicsProvider.future);
+      });
+      await harness.pump(tester, const FollowingTopicsPage());
+      expect(find.byTooltip('Open Feed'), findsNothing);
+      final cardMenu = find.descendant(
+        of: folder(name),
+        matching: followingCardMenus(),
+      );
+      await tester.tap(cardMenu);
+      await tester.pumpAndSettle();
+      expect(find.text('Settings'), findsNothing);
+      await tester.tap(find.text('Feed settings'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(DropdownButtonFormField<int>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('500').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await drain(tester);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(name));
+      await drain(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('More').hitTestable().last);
+      await tester.pumpAndSettle();
+      expect(find.text('Feed settings'), findsOneWidget);
+      await tester.tap(find.text('Feed settings'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isTrue,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Open Feed').hitTestable());
+      await drain(tester);
+      await tester.pumpAndSettle();
+      expect(find.byType(TopicFeedPage), findsOneWidget);
+      expect(
+        (await tester.runAsync(harness.repository.getFeeds))!.single.id,
+        id,
+      );
+
+      await tester.tap(find.byIcon(Icons.more_vert).hitTestable().last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Feed settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await drain(tester);
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Open Feed').hitTestable(), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
   );
 
   for (final empty in [false, true]) {

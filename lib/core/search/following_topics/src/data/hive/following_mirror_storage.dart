@@ -1,6 +1,7 @@
 part of 'following_topic_repository_hive.dart';
 
 const _followingMirrorKey = 'search:sync_mirrors';
+String _receivedFolderFeedKey(String id) => 'search:received_folder_feed:$id';
 
 extension _FollowingMirrorStorage on HiveFollowingTopicRepository {
   FollowingMirrorState _followingMirrors() =>
@@ -12,7 +13,45 @@ extension _FollowingMirrorStorage on HiveFollowingTopicRepository {
         _ => throw const FormatException('Invalid Following mirror metadata'),
       };
 
+  ({bool enabled, int maxPosts})? _storedReceivedFolderFeedOptions(String id) =>
+      switch (_organizationBox?.get(_receivedFolderFeedKey(id))) {
+        {'enabled': final bool enabled, 'maxPosts': final int maxPosts}
+            when maxPosts > 0 =>
+          (enabled: enabled, maxPosts: maxPosts),
+        _ => null,
+      };
+
+  TopicFolder _visibleFolder(TopicFolder folder, FollowingMirrorState mirrors) {
+    if (mirrors.owners[folder.id]?.kind != FollowingMirrorKind.folder) {
+      return folder;
+    }
+    final options = _storedReceivedFolderFeedOptions(folder.id);
+    return folder.copyWith(
+      feedEnabled: options?.enabled ?? false,
+      feedMaxPosts: options?.maxPosts ?? topicFeedRetention,
+    );
+  }
+
+  TopicOrganization _visibleOrganization(
+    TopicOrganization organization,
+    FollowingMirrorState mirrors,
+  ) => mirrors.owners.isEmpty
+      ? organization
+      : TopicOrganization(
+          folders: organization.folders.map((f) => _visibleFolder(f, mirrors)),
+          placements: organization.placements,
+        );
+
+  TopicFeed _withFolderFeedLimit(TopicFeed feed, int maxPosts) =>
+      maxPosts == feed.maxPosts
+      ? feed
+      : feed.copyWith(
+          maxPosts: maxPosts,
+          initializedSourceIds: maxPosts > feed.maxPosts ? const [] : null,
+        );
+
   FollowingMirrorSnapshot _readFollowingMirrorSnapshot() {
+    final mirrors = _followingMirrors();
     final topics = _topics().toList();
     final organization = _organization();
     final ordered = topics.toList()..sort((a, b) => a.id.compareTo(b.id));
@@ -32,9 +71,10 @@ extension _FollowingMirrorStorage on HiveFollowingTopicRepository {
       'organization': organization.toJson(),
     });
     return FollowingMirrorSnapshot(
-      mirrors: _followingMirrors(),
+      mirrors: mirrors,
       topics: List.unmodifiable(topics),
       organization: organization,
+      visibleOrganization: _visibleOrganization(organization, mirrors),
       structureDigest: sha256.convert(utf8.encode(structure)).toString(),
     );
   }
@@ -304,13 +344,15 @@ extension _FollowingMirrorStorage on HiveFollowingTopicRepository {
         final removedFolders = oldFolders.keys.toSet().difference(
           newFolders.keys.toSet(),
         );
+        await storage.deleteAll(removedFolders.map(_receivedFolderFeedKey));
         for (final feed in _feeds()) {
           if (removedFolders.contains(feed.id)) {
             await storage.delete('feed:${feed.id}');
             continue;
           }
-          final folder = newFolders[feed.id];
-          if (folder == null) continue;
+          final storedFolder = newFolders[feed.id];
+          if (storedFolder == null) continue;
+          final folder = _visibleFolder(storedFolder, next);
           final ids = organization.recursiveIds(folder.id);
           final retained = feed.reconcileSources(
             ids.where((id) => !changedQueries.contains(id)).toList(),
@@ -418,8 +460,37 @@ extension _FollowingMirrorStorage on HiveFollowingTopicRepository {
     }
   }
 
-  void _requireWritableFollowingOrganization(TopicOrganization organization) {
+  TopicOrganization _writableFollowingOrganization(TopicOrganization proposed) {
     final before = _readFollowingMirrorSnapshot();
+    if (before.mirrors.owners.isEmpty) return proposed;
+    final previousFolders = {
+      for (final folder in before.organization.folders) folder.id: folder,
+    };
+    final visibleFolders = {
+      for (final folder in before.visibleOrganization.folders)
+        folder.id: folder,
+    };
+    final organization = TopicOrganization(
+      folders: proposed.folders.map((folder) {
+        if (before.mirrors.owners[folder.id]?.kind !=
+            FollowingMirrorKind.folder) {
+          return folder;
+        }
+        final visible = visibleFolders[folder.id];
+        final previous = previousFolders[folder.id];
+        if (visible == null ||
+            previous == null ||
+            folder.feedEnabled != visible.feedEnabled ||
+            folder.feedMaxPosts != visible.feedMaxPosts) {
+          throw const FollowingMirrorReadOnly();
+        }
+        return folder.copyWith(
+          feedEnabled: previous.feedEnabled,
+          feedMaxPosts: previous.feedMaxPosts,
+        );
+      }),
+      placements: proposed.placements,
+    );
     final after = FollowingMirrorSnapshot(
       mirrors: before.mirrors,
       topics: before.topics,
@@ -444,6 +515,7 @@ extension _FollowingMirrorStorage on HiveFollowingTopicRepository {
         throw const FollowingMirrorReadOnly();
       }
     }
+    return organization;
   }
 }
 

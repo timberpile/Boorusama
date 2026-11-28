@@ -138,7 +138,8 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
         ? await (repository as FollowingMirrorStore).readMirrorSnapshot()
         : null;
     _mirrors = mirror?.mirrors ?? const FollowingMirrorState.empty();
-    _organization = mirror?.organization ?? await repository.getOrganization();
+    _organization =
+        mirror?.visibleOrganization ?? await repository.getOrganization();
     return _snapshot(mirror?.topics ?? await repository.getAll());
   }
 
@@ -674,6 +675,15 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
   }) => _mutate((repository) async {
     if (maxPosts != null && maxPosts < 1) {
       throw ArgumentError.value(maxPosts, 'maxPosts', 'Must be positive');
+    }
+    if (repository is FollowingReceivedFolderFeedStore &&
+        state.requireValue.mirrors.isReceived(folderId)) {
+      return (repository as FollowingReceivedFolderFeedStore)
+          .setReceivedFolderFeedOptions(
+            folderId,
+            enabled: enabled,
+            maxPosts: maxPosts,
+          );
     }
     final organization = await repository.getOrganization();
     if (!organization.folders.any((folder) => folder.id == folderId)) {
@@ -1852,7 +1862,8 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
         : null;
     final topics = mirror?.topics ?? await repository.getAll();
     _feeds = await repository.getFeeds();
-    _organization = mirror?.organization ?? await repository.getOrganization();
+    _organization =
+        mirror?.visibleOrganization ?? await repository.getOrganization();
     _mirrors = mirror?.mirrors ?? const FollowingMirrorState.empty();
     if (!_disposed) state = AsyncData(_snapshot(topics));
   }
@@ -1872,7 +1883,9 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
     if (snapshot.mirrors.owners.isEmpty) {
       return repository.replaceOrganization(next);
     }
-    final folders = {for (final f in snapshot.organization.folders) f.id: f};
+    final folders = {
+      for (final f in snapshot.visibleOrganization.folders) f.id: f,
+    };
     final placements = {
       for (final p in snapshot.organization.placements) p.itemId: p,
     };

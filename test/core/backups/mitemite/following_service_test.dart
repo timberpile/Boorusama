@@ -2147,6 +2147,20 @@ void main() {
         isTrue,
         reason: 'Refreshing cannot acknowledge UNSEEN definitions',
       );
+      expect(find.byTooltip('Open Feed'), findsNothing);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(KurumiAppBar),
+          matching: find.byTooltip('More'),
+        ),
+      );
+      await topic_harness.settle(tester);
+      await tester.tap(find.text('Feed settings'));
+      await topic_harness.settle(tester);
+      await tester.tap(find.byType(CheckboxListTile));
+      await topic_harness.settle(tester);
+      await tester.tap(find.text('Save'));
+      await until(() => find.byTooltip('Open Feed').evaluate().isNotEmpty);
       await tester.tap(find.byTooltip('Open Feed'));
       await until(
         () =>

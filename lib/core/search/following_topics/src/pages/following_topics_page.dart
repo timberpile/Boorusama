@@ -474,16 +474,20 @@ class _FollowingTopicsPageState extends ConsumerState<FollowingTopicsPage> {
                             eligibleProfiles: eligibleProfiles,
                           ),
                         ),
-                        if (directFolder != null)
-                          KurumiPopupMenuItem(
-                            title: Text(strings.edit_folder),
-                            icon: const Icon(Icons.tune),
-                            onTap: () => _onPageAction(
-                              _FollowingTopicPageAction.folderSettings,
-                              eligibleProfiles: eligibleProfiles,
-                            ),
-                          ),
                       ],
+                      if (directFolder != null)
+                        KurumiPopupMenuItem(
+                          title: Text(
+                            readOnlyFolder
+                                ? strings.received_feed_settings
+                                : strings.edit_folder,
+                          ),
+                          icon: const Icon(Icons.tune),
+                          onTap: () => _onPageAction(
+                            _FollowingTopicPageAction.folderSettings,
+                            eligibleProfiles: eligibleProfiles,
+                          ),
+                        ),
                       KurumiPopupMenuItem(
                         title: Text(
                           _folderId == null
@@ -800,15 +804,14 @@ class _FollowingTopicsPageState extends ConsumerState<FollowingTopicsPage> {
   }
 
   Future<void> _editFolderSettings(TopicFolder folder) async {
-    final organization = ref
-        .read(followingTopicsProvider)
-        .valueOrNull
-        ?.organization;
-    if (organization == null) return;
+    final activity = ref.read(followingTopicsProvider).valueOrNull;
+    if (activity == null) return;
+    final received = activity.mirrors.isReceived(folder.id);
     final options = await showSearchFolderSettingsDialog(
       context,
       name: folder.name,
-      folders: organization.folders,
+      folders: activity.organization.folders,
+      feedOnly: received,
       parentId: folder.parentId,
       editingFolderId: folder.id,
       feedEnabled: folder.feedEnabled,
@@ -816,15 +819,22 @@ class _FollowingTopicsPageState extends ConsumerState<FollowingTopicsPage> {
     );
     if (options == null || !mounted) return;
     await _runAction(
-      () => ref
-          .read(followingTopicsProvider.notifier)
-          .renameSharedFolder(
-            folder.id,
-            options.name,
-            parentId: options.parentId,
-            feedEnabled: options.feedEnabled,
-            maxPosts: options.maxPosts,
-          ),
+      () {
+        final notifier = ref.read(followingTopicsProvider.notifier);
+        return received
+            ? notifier.setSharedFolderFeedOptions(
+                folder.id,
+                enabled: options.feedEnabled,
+                maxPosts: options.maxPosts,
+              )
+            : notifier.renameSharedFolder(
+                folder.id,
+                options.name,
+                parentId: options.parentId,
+                feedEnabled: options.feedEnabled,
+                maxPosts: options.maxPosts,
+              );
+      },
     );
   }
 
@@ -1460,6 +1470,10 @@ class _FollowingTopicsPageState extends ConsumerState<FollowingTopicsPage> {
                                               syncCollectionAliasesProvider,
                                             ),
                                     ),
+                                    onFeedSettings:
+                                        activity.mirrors.isReceived(folder.id)
+                                        ? () => _editFolderSettings(folder)
+                                        : null,
                                     onOpenFeed: folder.feedEnabled
                                         ? () => _openFolderFeed(folder.id)
                                         : null,

@@ -48,6 +48,7 @@ class HiveFollowingTopicRepository
         FollowingTopicRepository,
         FollowingRefreshPublicationStore,
         FollowingMirrorStore,
+        FollowingReceivedFolderFeedStore,
         FollowingDefinitionReceiptStore,
         FollowingNotificationReceiptStore,
         FollowingMirrorActivityReader {
@@ -206,15 +207,21 @@ class HiveFollowingTopicRepository
 
   TopicFeed _decodeFeed(Map json) => Timeline.timeSync(
     'Following decode stored feed',
-    () => TopicFeed.fromJson({
-      ...json,
-      'cacheGeneration': _feedGeneration(json['id'] as String),
-      if (json['sourceIds'] is! List)
-        'sourceIds': [
-          for (final search in _box.values)
-            if (search.feedId == json['id']) search.id,
-        ],
-    }),
+    () {
+      final feed = TopicFeed.fromJson({
+        ...json,
+        'cacheGeneration': _feedGeneration(json['id'] as String),
+        if (json['sourceIds'] is! List)
+          'sourceIds': [
+            for (final search in _box.values)
+              if (search.feedId == json['id']) search.id,
+          ],
+      });
+      final options = _storedReceivedFolderFeedOptions(feed.id);
+      return options == null
+          ? feed
+          : _withFolderFeedLimit(feed, options.maxPosts);
+    },
   );
 
   Iterable<TopicFeed> _decodeFeedRows(
@@ -477,10 +484,12 @@ class HiveFollowingTopicRepository
     final storage = _organizationBox;
     if (storage == null) return null;
     final organization = _organization();
-    final folder = organization.folders
-        .where((f) => f.id == folderId && f.feedEnabled)
+    final storedFolder = organization.folders
+        .where((f) => f.id == folderId)
         .firstOrNull;
-    if (folder == null) return null;
+    if (storedFolder == null) return null;
+    final folder = _visibleFolder(storedFolder, _followingMirrors());
+    if (!folder.feedEnabled) return null;
     final ids = organization
         .recursiveIds(folderId)
         .where((id) => !excludedSourceIds.contains(id))
@@ -883,13 +892,40 @@ class HiveFollowingTopicRepository
         when json['version'] != 2) {
       await _organizationBox?.put('search:organization', organization.toJson());
     }
-    return organization;
+    return _visibleOrganization(organization, _followingMirrors());
+  });
+
+  @override
+  Future<void> setReceivedFolderFeedOptions(
+    String folderId, {
+    required bool enabled,
+    int? maxPosts,
+  }) => _serialize(() async {
+    if (maxPosts != null && maxPosts < 1) {
+      throw ArgumentError.value(maxPosts, 'maxPosts', 'Must be positive');
+    }
+    if (_followingMirrors().owners[folderId]?.kind !=
+        FollowingMirrorKind.folder) {
+      throw const FollowingMirrorReadOnly();
+    }
+    final storage = _organizationBox!;
+    final limit =
+        maxPosts ??
+        _storedReceivedFolderFeedOptions(folderId)?.maxPosts ??
+        topicFeedRetention;
+    final rawFeed = storage.get('feed:$folderId');
+    final feed = rawFeed is Map ? _decodeFeed(rawFeed) : null;
+    await storage.putAll({
+      _receivedFolderFeedKey(folderId): {'enabled': enabled, 'maxPosts': limit},
+      if (feed != null && feed.maxPosts != limit)
+        'feed:$folderId': _withFolderFeedLimit(feed, limit).toJson(),
+    });
   });
 
   @override
   Future<void> replaceOrganization(TopicOrganization organization) =>
       _serialize(() async {
-        _requireWritableFollowingOrganization(organization);
+        final stored = _writableFollowingOrganization(organization);
         final storage = _organizationBox;
         if (storage == null) {
           throw StateError('Organization storage unavailable');
@@ -933,7 +969,7 @@ class HiveFollowingTopicRepository
               feed.id: storage.get('feed:${feed.id}'),
         };
         try {
-          await storage.put('search:organization', organization.toJson());
+          await storage.put('search:organization', stored.toJson());
           for (final feed in _feeds()) {
             final folder = organization.folders
                 .where((f) => f.id == feed.id)
@@ -1660,9 +1696,13 @@ class HiveFollowingTopicRepository
       final folderStates = <String, bool>{};
       final organization = _organizationBox?.get('search:organization');
       if (organization is Map && organization['folders'] is List) {
+        final mirrors = _followingMirrors();
         for (final row in organization['folders'] as List) {
           if (row case {'id': final String id}) {
-            folderStates[id] = row['feedEnabled'] == true;
+            folderStates[id] =
+                mirrors.owners[id]?.kind == FollowingMirrorKind.folder
+                ? _storedReceivedFolderFeedOptions(id)?.enabled ?? false
+                : row['feedEnabled'] == true;
           }
         }
       }

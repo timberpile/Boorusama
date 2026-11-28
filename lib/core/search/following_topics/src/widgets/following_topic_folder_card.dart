@@ -87,6 +87,7 @@ class FollowingTopicFolderCard extends StatelessWidget {
     required this.canMoveDown,
     required this.onOpen,
     this.onOpenFeed,
+    this.onFeedSettings,
     this.onSelect,
     this.selected = false,
     this.selecting = false,
@@ -113,6 +114,7 @@ class FollowingTopicFolderCard extends StatelessWidget {
   final bool canMoveDown;
   final VoidCallback onOpen;
   final VoidCallback? onOpenFeed;
+  final VoidCallback? onFeedSettings;
   final ValueChanged<FollowingTopicAction> onAction;
   final VoidCallback? onSelect;
   final bool selected;
@@ -193,6 +195,7 @@ class FollowingTopicFolderCard extends StatelessWidget {
                         folder: true,
                         syncActions: syncActions!,
                         readOnly: readOnly,
+                        onFeedSettings: onFeedSettings,
                         onRefresh: canRefresh
                             ? () => onAction(FollowingTopicAction.refresh)
                             : null,

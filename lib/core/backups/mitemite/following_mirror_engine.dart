@@ -374,8 +374,10 @@ final class SyncFollowingMirrorEngine {
           name: sourceFolder?.name ?? previous!.name,
           parentId: parent,
           position: entry.position,
-          feedEnabled: sourceFolder?.feedEnabled ?? previous!.feedEnabled,
-          feedMaxPosts: sourceFolder?.feedMaxPosts ?? previous!.feedMaxPosts,
+          // Keep the legacy digest input for existing folders. Publisher feed
+          // settings have no effect on the subscriber's feed.
+          feedEnabled: previous?.feedEnabled ?? false,
+          feedMaxPosts: previous?.feedMaxPosts ?? topicFeedRetention,
         );
         if (syncFollowingLabel(folder.name) != entry.name) {
           throw const SyncConflict();
@@ -614,7 +616,9 @@ final class SyncFollowingMirrorEngine {
       ids[owned[source]!.key] = id;
     }
     final topicById = {for (final t in snapshot.topics) t.id: t};
-    final folderById = {for (final f in snapshot.organization.folders) f.id: f};
+    final folderById = {
+      for (final f in snapshot.visibleOrganization.folders) f.id: f,
+    };
     final homePosition = [
       for (final f in snapshot.organization.folders)
         if (f.parentId == null) f.position,

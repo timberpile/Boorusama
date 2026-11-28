@@ -403,6 +403,7 @@ class FollowingDefinitionMenu extends StatelessWidget {
     this.onUp,
     this.onDown,
     this.onToggleAutoUpdate,
+    this.onFeedSettings,
     this.autoUpdate = true,
     this.folder = false,
     this.showMoveActions = false,
@@ -417,6 +418,7 @@ class FollowingDefinitionMenu extends StatelessWidget {
   final VoidCallback? onUp;
   final VoidCallback? onDown;
   final VoidCallback? onToggleAutoUpdate;
+  final VoidCallback? onFeedSettings;
   final bool autoUpdate;
   final bool folder;
   final bool showMoveActions;
@@ -467,6 +469,12 @@ class FollowingDefinitionMenu extends StatelessWidget {
                               ),
                               icon: const Icon(Icons.update),
                               onTap: onToggleAutoUpdate,
+                            ),
+                          if (onFeedSettings != null)
+                            KurumiPopupMenuItem(
+                              title: Text(t.received_feed_settings),
+                              icon: const Icon(Icons.tune),
+                              onTap: onFeedSettings,
                             ),
                           if (!readOnly) ...[
                             KurumiPopupMenuItem(

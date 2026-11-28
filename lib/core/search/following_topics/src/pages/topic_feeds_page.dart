@@ -934,10 +934,13 @@ class _TopicFeedPageState extends ConsumerState<TopicFeedPage> with RouteAware {
                             ? () => _refreshFeed(context, ref, widget.feedId)
                             : null,
                       ),
-                      if (isFolderFeed &&
-                          !(state?.mirrors.isReceived(folder.id) ?? false))
+                      if (isFolderFeed)
                         KurumiPopupMenuItem(
-                          title: Text(strings.feed_settings),
+                          title: Text(
+                            state?.mirrors.isReceived(folder.id) ?? false
+                                ? strings.received_feed_settings
+                                : strings.feed_settings,
+                          ),
                           icon: const Icon(Icons.tune),
                           onTap: () => _editFolderSettings(folder),
                         ),
@@ -1030,29 +1033,36 @@ class _TopicFeedPageState extends ConsumerState<TopicFeedPage> with RouteAware {
   }
 
   Future<void> _editFolderSettings(TopicFolder folder) async {
-    final organization = ref
-        .read(followingTopicsProvider)
-        .requireValue
-        .organization;
+    final activity = ref.read(followingTopicsProvider).requireValue;
+    final received = activity.mirrors.isReceived(folder.id);
     final settings = await showSearchFolderSettingsDialog(
       context,
       name: folder.name,
-      folders: organization.folders,
+      folders: activity.organization.folders,
+      feedOnly: received,
       parentId: folder.parentId,
       editingFolderId: folder.id,
       feedEnabled: folder.feedEnabled,
       maxPosts: folder.feedMaxPosts,
     );
     if (settings == null || !mounted) return;
-    await ref
-        .read(followingTopicsProvider.notifier)
-        .renameSharedFolder(
-          folder.id,
-          settings.name,
-          parentId: settings.parentId,
-          feedEnabled: settings.feedEnabled,
-          maxPosts: settings.maxPosts,
-        );
+    final notifier = ref.read(followingTopicsProvider.notifier);
+    await _feedAction(
+      context,
+      () => received
+          ? notifier.setSharedFolderFeedOptions(
+              folder.id,
+              enabled: settings.feedEnabled,
+              maxPosts: settings.maxPosts,
+            )
+          : notifier.renameSharedFolder(
+              folder.id,
+              settings.name,
+              parentId: settings.parentId,
+              feedEnabled: settings.feedEnabled,
+              maxPosts: settings.maxPosts,
+            ),
+    );
   }
 }
 
