@@ -384,12 +384,7 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
               selection: selection(),
               outputPath: outputPath,
               includeCredentials: state.includeCredentials,
-              recommendedActions: state.isFull
-                  ? {
-                      for (final descriptor in descriptors)
-                        descriptor.id: ImportAction.replace,
-                    }
-                  : state.recommendedActions,
+              recommendedActions: state.recommendedActions,
               itemRecommendedActions: state.itemRecommendedActions,
             ),
           );

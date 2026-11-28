@@ -43,9 +43,8 @@ class ExportService {
     final selected = [
       for (final id in selectedIds) currentSources[id]!,
     ]..sort((a, b) => a.priority.compareTo(b.priority));
-    final includeCredentials =
-        request.selection.mode == ExportSelectionMode.full ||
-        request.includeCredentials;
+    final full = request.selection.mode == ExportSelectionMode.full;
+    final includeCredentials = full || request.includeCredentials;
     final snapshots = <ExportSourceSnapshot>[];
     final sourceSelections = <String, ExportNodeSelection>{};
     for (final source in selected) {
@@ -74,7 +73,9 @@ class ExportService {
             id: payload.id,
             schemaVersion: payload.schemaVersion,
             selection: sourceSelections[payload.id],
-            recommendedAction: request.recommendedActions[payload.id],
+            recommendedAction: full
+                ? ImportAction.replace
+                : request.recommendedActions[payload.id],
             itemRecommendedActions:
                 request.itemRecommendedActions[payload.id] ?? const {},
             parts: payload.parts,

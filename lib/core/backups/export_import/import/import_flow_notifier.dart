@@ -294,6 +294,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
       final itemPresentations = <String, ImportItemPresentationResult>{};
       var alreadyPresentSearches = 0;
       final unsupportedSourceIssues = <ImportPlanIssue>[];
+      final full = package.manifest.preset == ExportSelectionMode.full;
       var containsCredentials = package.manifest.containsCredentials ?? false;
       for (final manifest in package.manifest.sources) {
         final source = registry.getSource(manifest.id);
@@ -405,40 +406,46 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         itemPresentations[manifest.id] = itemPresentation;
         final selection =
             manifest.selection ?? ExportNodeSelection.all(manifest.id);
-        final integrityIssues = const ImportSourceIntegrityValidator().validate(
-          sourceId: manifest.id,
-          packageSchemaVersion: manifest.schemaVersion,
-          // The export catalog omits legacy feeds when none exist locally.
-          // The registered import decoder still accepts those packages.
-          supportedSchemaVersion:
-              sourcesById[manifest.id]?.schemaVersion ??
-              switch (source) {
-                final JsonBackupSource json => json.version,
-                _ => throw StateError(
-                  'No schema version registered for ${source.id}',
-                ),
-              },
-          selection: selection,
-          itemRecommendations: manifest.itemRecommendedActions,
-          data: wrapper.preparedData,
-          bookmarkMembershipCounts: wrapper.streamedMembershipCounts,
-          bookmarkHasUngrouped: wrapper.streamedHasUngrouped,
-        );
-        if (actualCredentials &&
-            package.manifest.containsCredentials == false) {
-          integrityIssues.add(
+        final integrityIssues = [
+          ...const ImportSourceIntegrityValidator().validate(
+            sourceId: manifest.id,
+            packageSchemaVersion: manifest.schemaVersion,
+            // The export catalog omits legacy feeds when none exist locally.
+            // The registered import decoder still accepts those packages.
+            supportedSchemaVersion:
+                sourcesById[manifest.id]?.schemaVersion ??
+                switch (source) {
+                  final JsonBackupSource json => json.version,
+                  _ => throw StateError(
+                    'No schema version registered for ${source.id}',
+                  ),
+                },
+            selection: selection,
+            itemRecommendations: manifest.itemRecommendedActions,
+            data: wrapper.preparedData,
+            bookmarkMembershipCounts: wrapper.streamedMembershipCounts,
+            bookmarkHasUngrouped: wrapper.streamedHasUngrouped,
+          ),
+          if (actualCredentials &&
+              package.manifest.containsCredentials == false)
             ImportPlanIssue(
               code: 'credential_flag_mismatch',
               sourceId: manifest.id,
             ),
-          );
-        }
+        ];
         final descriptor = descriptors[manifest.id];
         final isCollection = switch (wrapper.preparedData) {
           BookmarkBackupData() || FollowingTopicBackupData() => true,
           TopicFeedBackupData() when descriptor == null => true,
+          List<BooruConfig>() when full => true,
           _ => descriptor?.isCollection ?? false,
         };
+        // Released full-package writers explicitly declare an all selection.
+        // A full preset alone cannot prove that an individual source is complete.
+        final selectionComplete =
+            selection.kind == ExportNodeSelectionKind.all &&
+            (!full || (manifest.selection != null && integrityIssues.isEmpty));
+        final skipIncompleteValue = full && !selectionComplete && !isCollection;
         final localIds = switch (wrapper._localSnapshot) {
           final BookmarkImportLocalSnapshot local => {
             for (final group in local.groups) 'group:${group.id}',
@@ -557,8 +564,14 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
             kind: isCollection
                 ? ImportSourceKind.collection
                 : ImportSourceKind.value,
-            selectionComplete: selection.kind == ExportNodeSelectionKind.all,
-            recommendedAction: manifest.recommendedAction,
+            selectionComplete: selectionComplete,
+            recommendedAction:
+                manifest.recommendedAction ??
+                (full && selectionComplete ? ImportAction.replace : null),
+            availableActions: skipIncompleteValue
+                ? const {ImportAction.skip}
+                : null,
+            fallbackAction: skipIncompleteValue ? ImportAction.skip : null,
             items: items,
           ),
         );

@@ -14,6 +14,7 @@ import 'package:boorusama/core/backups/auto/service.dart';
 import 'package:boorusama/core/backups/auto/types.dart';
 import 'package:boorusama/core/backups/export_import/export/export_service.dart';
 import 'package:boorusama/core/backups/export_import/models/export_selection.dart';
+import 'package:boorusama/core/backups/export_import/models/import_action.dart';
 import 'package:boorusama/core/backups/export_import/package/export_package_reader.dart';
 import 'package:boorusama/core/backups/export_import/package/export_package_writer.dart';
 import 'package:boorusama/core/backups/export_import/sources/export_import_source.dart';
@@ -124,6 +125,10 @@ void main() {
       'first',
       'second',
     });
+    expect(
+      staged.manifest.sources.map((source) => source.recommendedAction),
+      everyElement(ImportAction.replace),
+    );
     expect(
       sources.map((source) => source.lastRequest?.includeCredentials),
       everyElement(isTrue),
