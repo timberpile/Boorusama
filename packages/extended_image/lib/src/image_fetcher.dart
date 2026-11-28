@@ -23,6 +23,7 @@ class ImageFetcher {
         dio: dio,
         cancelToken: cancelToken,
         fetchStrategy: fetchStrategy,
+        throwOnSilentFailure: true,
         options: Options(
           responseType: ResponseType.bytes,
           extra: const {'boorusama.request.media': true},
@@ -44,11 +45,10 @@ class ImageFetcher {
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {
         _print('User canceled request $url.', printError);
-        throw StateError('User canceled request $url.');
       } else {
         _print('Failed to load $url: $e', printError);
-        rethrow;
       }
+      rethrow;
     } catch (e) {
       _print('Failed to fetch $url: $e', printError);
       rethrow;

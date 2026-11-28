@@ -500,11 +500,12 @@ class _ExtendedImageState extends State<ExtendedImage>
 
   void _loadFailed(dynamic exception, StackTrace? stackTrace) {
     final state = switch (exception) {
-      DioException dioException
-          when dioException.type == DioExceptionType.cancel =>
-        LoadState.cancelled,
+      DioException(type: DioExceptionType.cancel) ||
+      FetchFailure(
+        originalException: DioException(type: DioExceptionType.cancel),
+      ) => LoadState.cancelled,
       StateError(message: final msg)
-          when msg.contains('cancel') || msg.contains('canceled') =>
+          when msg.startsWith('User canceled request ') =>
         LoadState.cancelled,
       _ => LoadState.failed,
     };
