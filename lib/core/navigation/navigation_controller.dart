@@ -20,16 +20,25 @@ final navigationControllerProvider =
 /// Explicit root ingress also resets a destination's in-page navigation, such
 /// as the Bookmark browser's Group state. Ordinary branch switches retain it.
 final destinationRootRequestsProvider =
-    NotifierProvider<DestinationRootRequests, Map<DestinationId, int>>(
-      DestinationRootRequests.new,
-    );
+    NotifierProvider<
+      DestinationRootRequests,
+      Map<DestinationId, DestinationRootRequest>
+    >(DestinationRootRequests.new);
 
-class DestinationRootRequests extends Notifier<Map<DestinationId, int>> {
+typedef DestinationRootRequest = ({int revision, String? bookmarkGroupId});
+
+class DestinationRootRequests
+    extends Notifier<Map<DestinationId, DestinationRootRequest>> {
   @override
-  Map<DestinationId, int> build() => const {};
+  Map<DestinationId, DestinationRootRequest> build() => const {};
 
-  void request(DestinationId id) =>
-      state = {...state, id: (state[id] ?? 0) + 1};
+  void request(DestinationId id, {String? bookmarkGroupId}) => state = {
+    ...state,
+    id: (
+      revision: (state[id]?.revision ?? 0) + 1,
+      bookmarkGroupId: bookmarkGroupId,
+    ),
+  };
 }
 
 class NavigationController extends Notifier<NavigationPreferences> {
@@ -94,6 +103,19 @@ class NavigationController extends Notifier<NavigationPreferences> {
   }
 
   Future<bool> openBookmarksHome() => openAppRoot(AppDestination.bookmarks);
+
+  /// Open the Group in the real Bookmark browser, with its usual Up and Back.
+  Future<void> openBookmarkGroup(String groupId) async {
+    const id = DestinationId.app(AppDestination.bookmarks);
+    if (await selectDestination(id, location: Uri.parse(id.location))) {
+      ref
+          .read(destinationRootRequestsProvider.notifier)
+          .request(
+            id,
+            bookmarkGroupId: groupId,
+          );
+    }
+  }
 
   Future<bool> openAppRoot(AppDestination destination) async {
     final id = DestinationId.app(destination);

@@ -48,13 +48,16 @@ ContentAccessContext? lookupSourceAccess(
 }
 
 Future<String?> remoteIqdbSignature(
-  WidgetRef ref,
+  ProviderContainer container,
   Post source,
   ContentAccessContext access,
-  bool Function() stopped,
-) async {
+  bool Function() stopped, {
+  CancelToken? cancelToken,
+}) async {
   final profile = access.config;
-  if (profile == null || stopped()) return null;
+  if (profile == null || stopped() || (cancelToken?.isCancelled ?? false)) {
+    return null;
+  }
   final visibility = contentPostVisibilityProvider((
     access: access.key,
     post: source,
@@ -62,31 +65,37 @@ Future<String?> remoteIqdbSignature(
   final ready = Completer<bool>();
   bool current() {
     if (stopped() ||
+        (cancelToken?.isCancelled ?? false) ||
         !identical(
-          ref.read(contentAccessContextProvider(access.key)),
+          container.read(contentAccessContextProvider(access.key)),
           access,
         )) {
       return false;
     }
-    final state = ref.read(visibility);
+    final state = container.read(visibility);
     return !state.isLoading && (state.asData?.value ?? false);
   }
 
   final subscriptions = [
-    ref.listenManual(visibility, (_, next) {
+    container.listen(visibility, (_, next) {
       if (!ready.isCompleted && !next.isLoading) {
         ready.complete(next.asData?.value ?? false);
       }
     }, fireImmediately: true),
-    ref.listenManual(contentAccessContextProvider(access.key), (_, _) {}),
-    ref.listenManual(contentMediaDioProvider(access.key), (_, _) {}),
+    container.listen(contentAccessContextProvider(access.key), (_, _) {}),
+    container.listen(contentMediaDioProvider(access.key), (_, _) {}),
   ];
+  CancelToken? activeRequest;
+  final stop = cancelToken?.whenCancel.asStream().listen((_) {
+    if (!ready.isCompleted) ready.complete(false);
+    activeRequest?.cancel();
+  });
   try {
     const timeout = Duration(seconds: 15);
     if (!await ready.future.timeout(timeout) || !current()) return null;
-    final dio = ref.read(contentMediaDioProvider(access.key));
-    final network = ref.read(networkSettingsProvider(profile.auth));
-    final headers = ref.read(httpHeadersProvider(profile.auth));
+    final dio = container.read(contentMediaDioProvider(access.key));
+    final network = container.read(networkSettingsProvider(profile.auth));
+    final headers = container.read(httpHeadersProvider(profile.auth));
     for (final url in {source.sampleImageUrl, source.originalImageUrl}) {
       if (!current()) return null;
       final request = network.resolveMedia(
@@ -104,6 +113,7 @@ Future<String?> remoteIqdbSignature(
         continue;
       }
       final cancellation = CancelToken();
+      activeRequest = cancellation;
       try {
         final response = await dio
             .get<ResponseBody>(
@@ -132,11 +142,13 @@ Future<String?> remoteIqdbSignature(
         // A missing or unsupported sample can still have a usable original.
       } finally {
         cancellation.cancel();
+        activeRequest = null;
       }
     }
   } catch (_) {
     // Policy or media access failed before a usable image was acquired.
   } finally {
+    await stop?.cancel();
     for (final subscription in subscriptions) {
       subscription.close();
     }

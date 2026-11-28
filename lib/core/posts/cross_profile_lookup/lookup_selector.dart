@@ -28,6 +28,7 @@ Future<List<LookupTarget>?> selectLookupTargets(
   bool useSourceDefaults = false,
   PostLookupMatchKind? preferredMethod,
   bool rememberChoices = true,
+  int? bulkCount,
 }) async {
   final profiles = container.read(orderedProfileConfigsProvider);
   final preferences = container.read(lookupPreferencesProvider);
@@ -152,7 +153,11 @@ Future<List<LookupTarget>?> selectLookupTargets(
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 4),
-                Text(t.matching_profiles_description),
+                Text(
+                  bulkCount == null
+                      ? t.matching_profiles_description
+                      : t.bulk_description(count: bulkCount),
+                ),
                 Wrap(
                   children: [
                     TextButton(

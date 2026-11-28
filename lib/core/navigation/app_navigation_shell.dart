@@ -8,6 +8,7 @@ import 'package:kurumi/material.dart';
 
 import '../config_widgets/website_logo.dart';
 import '../settings/providers.dart';
+import '../posts/cross_profile_lookup/bulk_lookup_widgets.dart';
 import 'navigation_drawer_host.dart';
 import '../search/following_topics/src/widgets/following_topic_navigation_icon.dart';
 import 'destination_id.dart';
@@ -148,6 +149,10 @@ class AppNavigationShell extends ConsumerWidget {
                     key: const Key('nav-catalog-list'),
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     children: [
+                      BulkLookupNavigationEntry(
+                        enabled: !chrome.selectionActive,
+                        onOpen: () => controller.setMenuOpen(false),
+                      ),
                       if (wide) ...[
                         _destination(
                           context.t.navigation.browse,

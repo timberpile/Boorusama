@@ -7,7 +7,8 @@ import 'package:uuid/uuid.dart';
 
 // Project imports:
 import '../../../../foundation/cooperative_work.dart';
-import '../../../content/groups/group_metadata.dart';
+import '../../../content/types.dart';
+import '../../../boorus/booru/types.dart';
 import '../../../posts/post/types.dart';
 import '../data/hive/unified_bookmark_repository.dart';
 import '../../../posts/related/related_posts_order_value.dart';
@@ -84,6 +85,19 @@ typedef BookmarkDraftSaveResult = ({
   List<Bookmark> createdRecords,
 });
 
+class BookmarkWriteDestinationChanged implements Exception {
+  const BookmarkWriteDestinationChanged();
+}
+
+typedef ProcessedLookupBookmarks = ({
+  String groupId,
+  Set<int> ids,
+  Set<int> temporaryIds,
+  bool pruneWhenEmpty,
+});
+
+typedef BookmarkGroupWriteMember = ({Bookmark record, bool isDraft});
+
 enum BookmarkLibraryLoadPhase { reading, preparing, indexing, publishing }
 
 typedef BookmarkLibraryProgress = void Function(
@@ -135,6 +149,16 @@ class BookmarkLibraryService {
       useDraftMembershipDates: useDraftMembershipDates,
     );
   }
+
+  /// Writes result memberships and consumes source memberships atomically.
+  /// A saved record must still own its ID, including ID zero.
+  /// Returns the IDs allocated by this write.
+  Future<List<int>> writeGroupBatch({
+    required List<BookmarkGroup> newGroups,
+    required Map<String, String?> existingParents,
+    required Map<String, List<BookmarkGroupWriteMember>> members,
+    ProcessedLookupBookmarks? processed,
+  }) => _writeGroupBatch(newGroups, existingParents, members, processed);
 
   Future<({BookmarkGroup group, int addedCount})> createGroupWithSavedRecords(
     String name,

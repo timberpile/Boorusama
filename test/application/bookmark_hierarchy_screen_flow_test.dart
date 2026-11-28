@@ -4,6 +4,7 @@ import 'package:boorusama/core/bookmarks/src/providers/local_providers.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
 import 'package:boorusama/core/settings/providers.dart';
 import 'package:boorusama/core/settings/types.dart';
+import 'package:boorusama/core/posts/listing/src/widgets/measured_floating_header.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/timeline_header_sliver.dart';
 import 'package:boorusama/core/bookmarks/src/pages/bookmark_group_browser_page.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_group_view_preferences.dart';
@@ -419,9 +420,13 @@ void main() {
     );
   }
 
-  for (final keepControlsVisible in [false, true]) {
+  for (final (keepControlsVisible, brightness) in [
+    (false, Brightness.light),
+    (false, Brightness.dark),
+    (true, Brightness.light),
+  ]) {
     testWidgets(
-      'production group screen completes measured scroll cycle with keepControlsVisible=$keepControlsVisible',
+      'production group screen completes measured scroll cycle with keepControlsVisible=$keepControlsVisible in $brightness',
       (tester) async {
         tester.platformDispatcher.textScaleFactorTestValue = 2;
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
@@ -429,6 +434,9 @@ void main() {
           tester,
           dense: true,
           keepControlsVisible: keepControlsVisible,
+          themeMode: brightness == Brightness.light
+              ? KurumiThemeMode.light
+              : KurumiThemeMode.dark,
           phone: const TestPhone(
             name: '320x640 dense bookmark screen',
             size: Size(320, 640),
@@ -500,6 +508,26 @@ void main() {
           );
           await scenario.harness.settle(tester);
           expect(back.hitTestable(), findsOneWidget);
+          final theme = Theme.of(tester.element(back));
+          expect(theme.brightness, brightness);
+          final titleHeader = find.ancestor(
+            of: back,
+            matching: find.byType(MeasuredFloatingHeader),
+          );
+          final surface = find.descendant(
+            of: titleHeader,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is ColoredBox &&
+                  widget.color == theme.colorScheme.surface &&
+                  widget.color.a == 1,
+            ),
+          );
+          expect(surface, findsOneWidget);
+          expect(
+            tester.getRect(surface).contains(tester.getCenter(back)),
+            isTrue,
+          );
           expect(search.hitTestable(), findsOneWidget);
           expect(
             tester.getTopLeft(search).dy,
@@ -940,6 +968,7 @@ Future<_Scenario> _mount(
   bool keepControlsVisible = false,
   bool reduceMotion = false,
   bool dense = false,
+  KurumiThemeMode? themeMode,
   BookmarkLibraryState Function(BooruConfig)? stateBuilder,
 }) async {
   final backend = FakeBooruBackend();
@@ -965,9 +994,12 @@ Future<_Scenario> _mount(
             keepTimelineToolbarVisible: true,
           ),
         ),
-      if (reduceMotion)
+      if (reduceMotion || themeMode != null)
         settingsProvider.overrideWithValue(
-          Settings.defaultSettings.copyWith(reduceAnimations: true),
+          Settings.defaultSettings.copyWith(
+            reduceAnimations: reduceMotion,
+            themeMode: themeMode,
+          ),
         ),
     ],
   );

@@ -13,6 +13,8 @@ import '../post/types.dart';
 import '../sources/types.dart';
 import 'src/data/source_post_lookup.dart';
 import 'data.dart';
+import 'lookup_preferences.dart';
+import 'pixiv_artwork_lookup.dart';
 import 'types.dart';
 import 'pixiv_original_hashes_provider.dart';
 import 'src/data/pixiv_lookup_capabilities.dart';
@@ -71,12 +73,14 @@ class CrossProfileLookupSession {
     required this.refreshSource,
     required this.lookup,
     this.sourceLookup,
+    this.artworkLookup,
   });
 
   final Post source;
   final Future<Post?> Function() refreshSource;
   final Future<ExactPostLookup> Function(BooruConfig) lookup;
   final Future<SourcePostLookup> Function(BooruConfig)? sourceLookup;
+  final PixivArtworkLookup? artworkLookup;
   Future<Post?>? _refresh;
   final _methods = <String, PostLookupMatchKind>{};
   final _matched = <String>{};
@@ -89,6 +93,13 @@ class CrossProfileLookupSession {
   }) async {
     if (cancellation.isCancelled) return const PostLookupCancelled();
     try {
+      if (method == PostLookupMatchKind.pixivSource &&
+          supportsPixivArtworkTarget(target) &&
+          artworkLookup != null) {
+        final id = linkedPixivArtworkId(source);
+        if (id == null) return const PostLookupInvalidResponse();
+        return await artworkLookup!(target, id, cancellation);
+      }
       if (method != PostLookupMatchKind.exactFile) {
         return (await sourceLookup!(target)).find(
           source,
@@ -206,6 +217,8 @@ final crossProfileLookupSessionProvider = Provider.autoDispose
     .family<CrossProfileLookupSession, Post>((ref, source) {
       return CrossProfileLookupSession(
         source: source,
+        artworkLookup: (target, id, cancellation) =>
+            ref.read(pixivArtworkLookupProvider)(target, id, cancellation),
         refreshSource: () async {
           final profiles = ref.read(booruConfigProvider);
           // An explicit originating account must not fall back to another

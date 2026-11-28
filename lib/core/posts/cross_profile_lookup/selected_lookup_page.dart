@@ -18,7 +18,6 @@ import 'iqdb_lookup.dart';
 import 'iqdb_remote_image.dart';
 import 'iqdb_signature.dart';
 import 'lookup_preferences.dart';
-import 'pixiv_artwork_lookup.dart';
 import 'providers.dart';
 import 'results.dart';
 import 'types.dart';
@@ -112,7 +111,12 @@ class _SelectedLookupPageState extends ConsumerState<SelectedLookupPage> {
           return fromLocal(stopped);
         }
         if (request.access case final access?) {
-          return remoteIqdbSignature(ref, request.source!, access, stopped);
+          return remoteIqdbSignature(
+            ProviderScope.containerOf(context, listen: false),
+            request.source!,
+            access,
+            stopped,
+          );
         }
         return null;
       });
@@ -178,16 +182,6 @@ class _SelectedLookupPageState extends ConsumerState<SelectedLookupPage> {
               );
         }
         if (widget.request.source case final source?) {
-          if (method == PostLookupMatchKind.pixivSource &&
-              supportsPixivArtworkTarget(profile)) {
-            final artworkId = linkedPixivArtworkId(source);
-            if (artworkId == null) return const PostLookupInvalidResponse();
-            return await ref.read(pixivArtworkLookupProvider)(
-              profile,
-              artworkId,
-              cancellation,
-            );
-          }
           return await ref
               .read(crossProfileLookupSessionProvider(source))
               .findMethod(

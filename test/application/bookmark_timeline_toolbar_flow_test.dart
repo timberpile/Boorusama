@@ -101,6 +101,10 @@ void main() {
           same(toolbarSurface.evaluate().single),
         );
         expect(
+          find.ancestor(of: back, matching: find.byWidget(header)),
+          findsOneWidget,
+        );
+        expect(
           tester
               .widget<BooruSearchBar>(
                 find.descendant(

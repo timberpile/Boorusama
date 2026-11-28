@@ -357,6 +357,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                   ),
                 );
           final hasLeadingContent = widget.leadingSlivers.isNotEmpty;
+          final toolbarSurface = Kurumi.themeOf(context).colorScheme.surface;
 
           return PostGrid(
             selectionModeController: _selectionModeController,
@@ -455,7 +456,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
               if (appBar != null && hasLeadingContent)
                 MeasuredFloatingHeader(
                   reduceMotion: reduceMotion,
-                  child: appBar,
+                  child: ColoredBox(color: toolbarSurface, child: appBar),
                 ),
               ...widget.leadingSlivers,
               TimelineHeaderSliver(
@@ -465,7 +466,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                   ),
                 ),
                 reduceMotion: reduceMotion,
-                backgroundColor: Kurumi.themeOf(context).colorScheme.surface,
+                backgroundColor: toolbarSurface,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [

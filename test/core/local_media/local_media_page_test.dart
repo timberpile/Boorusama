@@ -713,7 +713,10 @@ void main() {
       await tester.tap(tiles.at(index));
       await tester.pump();
     }
-    expect(actionLabels(), isNot(contains('Find on Other Profiles')));
+    expect(
+      actionLabels().where((label) => label == 'Find on Other Profiles'),
+      hasLength(1),
+    );
     await tester.tap(more);
     Finder enrich() => find.text('Enrich').hitTestable();
     await harness.pumpUntilFound(tester, enrich());

@@ -9,6 +9,7 @@ import '../../../posts/cross_profile_lookup/src/data/post_lookup_visibility.dart
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:foundation/foundation.dart' show Either;
 
 import '../../../http/client/coordination.dart';
 
@@ -1919,6 +1920,42 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
     await _publishCommittedMutation();
     return group;
   });
+
+  Future<({BookmarkLibraryState library, List<int> createdIds})>
+  writeLookupGroups({
+    required List<BookmarkGroup> newGroups,
+    required Map<String, String?> existingParents,
+    required Map<String, List<Either<BookmarkGroupWriteMember, Post>>> members,
+    ProcessedLookupBookmarks? processed,
+    void Function()? beforeCommit,
+  }) => withBookmarkCommitGuard(
+    () => _serialize(() async {
+      final service = await _service;
+      final drafts = <String, List<BookmarkGroupWriteMember>>{};
+      for (final entry in members.entries) {
+        drafts[entry.key] = [
+          for (final member in entry.value)
+            await member.match<FutureOr<BookmarkGroupWriteMember>>(
+              (record) => record,
+              (post) async => (
+                record: await _prepareBookmark(BooruConfig.empty.auth, post),
+                isDraft: true,
+              ),
+            ),
+        ];
+      }
+      beforeCommit?.call();
+      final createdIds = await service.writeGroupBatch(
+        newGroups: newGroups,
+        existingParents: existingParents,
+        members: drafts,
+        processed: processed,
+      );
+      await _publishCommittedMutation();
+      return (library: await _librarySnapshot, createdIds: createdIds);
+    }),
+    beforeCommit,
+  );
 
   Future<BookmarkGroup> duplicateGroup(String groupId, String name) =>
       _serialize(() async {

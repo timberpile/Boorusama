@@ -49,11 +49,15 @@ final pixivArtworkLookupProvider = Provider<PixivArtworkLookup>((ref) {
           selected() &&
           identical(ref.read(contentAccessContextProvider(access.key)), access);
       final client = ref.read(pixivClientProvider(target.auth));
+      final caller = ApiRequestContext.current();
       final dto = await runWithApiRequestContext(
         ApiRequestContext(
-          requestClass: ApiRequestClass.userInitiated,
-          canStart: current,
-          canAdmit: current,
+          requestClass: caller.isBulk
+              ? caller.requestClass
+              : ApiRequestClass.userInitiated,
+          cancelToken: caller.cancelToken,
+          canStart: () => current() && (caller.canStart?.call() ?? true),
+          canAdmit: () => current() && (caller.canAdmit?.call() ?? true),
         ),
         () => client.getIllustDetail(illustId: artworkId),
       );

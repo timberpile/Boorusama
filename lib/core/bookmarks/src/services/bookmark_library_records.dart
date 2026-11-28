@@ -3,6 +3,164 @@ part of 'bookmark_library_service.dart';
 /// Common membership operations commit payloads and organization together. The
 /// legacy branch in the service is retained for standalone Post-only adapters.
 extension on BookmarkLibraryService {
+  Future<List<int>> _writeGroupBatch(
+    List<BookmarkGroup> newGroups,
+    Map<String, String?> existingParents,
+    Map<String, List<BookmarkGroupWriteMember>> members,
+    ProcessedLookupBookmarks? processed,
+  ) =>
+      (unifiedStore ??
+              (throw StateError('Unified Bookmark storage unavailable')))
+          .runReadWriteScope(() async {
+            final store = unifiedStore!;
+            final snapshot = await _snapshotForMutation();
+            final groups = {...snapshot.groupsById};
+            for (final entry in existingParents.entries) {
+              final group = groups[entry.key];
+              if (group == null ||
+                  (entry.value != null && group.parentGroupId != entry.value) ||
+                  snapshot.mirrors.isReceived(group.id)) {
+                throw const BookmarkWriteDestinationChanged();
+              }
+            }
+            final unprocessed = processed == null
+                ? null
+                : groups[processed.groupId];
+            if (processed != null &&
+                (unprocessed == null ||
+                    !unprocessed.bookmarkIds.containsAll(processed.ids))) {
+              throw const BookmarkWriteDestinationChanged();
+            }
+            final updates = <String, BookmarkGroup>{};
+            final positions = <String?, int>{};
+            for (final group in newGroups) {
+              final parent = group.parentGroupId;
+              if (groups.containsKey(group.id) ||
+                  (parent != null && !groups.containsKey(parent))) {
+                throw const BookmarkWriteDestinationChanged();
+              }
+              final position = positions.putIfAbsent(
+                parent,
+                () => groups.values
+                    .where((g) => g.parentGroupId == parent)
+                    .fold(
+                      0,
+                      (next, sibling) => sibling.position >= next
+                          ? sibling.position + 1
+                          : next,
+                    ),
+              );
+              positions[parent] = position + 1;
+              groups[group.id] = updates[group.id] = group.copyWith(
+                position: position,
+              );
+            }
+
+            final resolved = <(BooruType, ContentIdentity), int>{};
+            final drafts = <(BooruType, ContentIdentity), Bookmark>{};
+            final byGroup = <String, Set<(BooruType, ContentIdentity)>>{};
+            for (final entry in members.entries) {
+              if (!groups.containsKey(entry.key)) {
+                throw const BookmarkWriteDestinationChanged();
+              }
+              final keys = byGroup[entry.key] = {};
+              for (final (record: item, :isDraft) in entry.value) {
+                final identity = bookmarkContentIdentity(item);
+                if (identity == null) {
+                  throw const FormatException(
+                    'Lookup Bookmark has no identity',
+                  );
+                }
+                final key = (bookmarkEngine(item), identity);
+                if (!isDraft) {
+                  final current = await store.read(item.id);
+                  if (current == null || !_sameTarget(current, item)) {
+                    throw const BookmarkWriteDestinationChanged();
+                  }
+                  resolved[key] = current.id;
+                  drafts.remove(key);
+                } else if (!resolved.containsKey(key) &&
+                    !drafts.containsKey(key)) {
+                  final previous = await store.lookupContent(
+                    identity,
+                    engine: key.$1,
+                  );
+                  final candidate = store.normalizeRecord(
+                    item,
+                    previous: previous,
+                  );
+                  if (previous == null) {
+                    drafts[key] = candidate;
+                  } else {
+                    resolved[key] = previous.id;
+                  }
+                }
+                keys.add(key);
+              }
+            }
+
+            validateBookmarkCommitGuard();
+            final ids = drafts.isEmpty
+                ? const <int>[]
+                : await store.reserveIds(drafts.length);
+            final created = <Bookmark>[];
+            for (final (index, entry) in drafts.entries.indexed) {
+              final saved = bookmarkWithId(entry.value, ids[index]);
+              resolved[entry.key] = saved.id;
+              created.add(saved);
+            }
+            final now = DateTime.now().toUtc();
+            final addedMembers = <int>{};
+            for (final entry in byGroup.entries) {
+              final group = groups[entry.key]!;
+              final added = {for (final key in entry.value) resolved[key]!}
+                  .difference(group.bookmarkIds);
+              if (added.isEmpty) continue;
+              addedMembers.addAll(added);
+              updates[entry.key] = group.copyWith(
+                bookmarkIds: {...group.bookmarkIds, ...added},
+                addedAt: {...group.addedAt, for (final id in added) id: now},
+              );
+            }
+            final removedRecords = <int>{};
+            final removedGroups = <String>{};
+            if (processed != null && unprocessed != null) {
+              final remaining = unprocessed.bookmarkIds.difference(
+                processed.ids,
+              );
+              if (processed.pruneWhenEmpty &&
+                  remaining.isEmpty &&
+                  !groups.values.any(
+                    (group) => group.parentGroupId == unprocessed.id,
+                  )) {
+                removedGroups.add(unprocessed.id);
+              } else {
+                updates[unprocessed.id] = unprocessed.copyWith(
+                  bookmarkIds: remaining,
+                );
+              }
+              removedRecords.addAll(
+                processed.ids.where(
+                  (id) =>
+                      processed.temporaryIds.contains(id) &&
+                      !addedMembers.contains(id) &&
+                      snapshot
+                          .membershipsForId(id)
+                          .every((groupId) => groupId == unprocessed.id),
+                ),
+              );
+            }
+            if (updates.isNotEmpty || removedGroups.isNotEmpty) {
+              await store.commitOrganization(
+                records: created,
+                groups: updates.values.toList(),
+                removeIds: removedRecords,
+                removeGroupIds: removedGroups,
+              );
+            }
+            return ids;
+          });
+
   Future<BookmarkDraftSaveResult> _saveUnifiedDrafts(
     Iterable<Bookmark> drafts,
     String groupId,

@@ -122,14 +122,18 @@ Future<List<LookupTarget>?> _selectLocalLookup(
     (target) => target.methods.contains(PostLookupMatchKind.exactFile),
   );
   if (includesExact &&
-      (!await _authorizeLookup(context, ref) || !context.mounted)) {
+      (!await authorizeLocalMediaLookup(context, container) ||
+          !context.mounted)) {
     return null;
   }
   return targets;
 }
 
-Future<bool> _authorizeLookup(BuildContext context, WidgetRef ref) async {
-  if (ref.read(localMediaOnlineConsentProvider)) return true;
+Future<bool> authorizeLocalMediaLookup(
+  BuildContext context,
+  ProviderContainer container,
+) async {
+  if (container.read(localMediaOnlineConsentProvider)) return true;
   var always = false;
   final accepted = await showDialog<bool>(
     context: context,
@@ -184,7 +188,9 @@ Future<bool> _authorizeLookup(BuildContext context, WidgetRef ref) async {
   if (accepted != true || !context.mounted) return false;
   if (always) {
     try {
-      await ref.read(localMediaOnlineConsentProvider.notifier).setEnabled(true);
+      await container
+          .read(localMediaOnlineConsentProvider.notifier)
+          .setEnabled(true);
     } catch (_) {
       if (context.mounted) {
         Kurumi.showErrorToast(

@@ -37,6 +37,8 @@ import '../providers/bookmark_group_view_preferences.dart';
 import '../providers/bookmark_provider.dart';
 import '../providers/bookmark_profile_availability.dart';
 import '../routes/route_utils.dart';
+import '../../../posts/cross_profile_lookup/bulk_lookup_controller.dart';
+import '../../../posts/cross_profile_lookup/bulk_lookup_widgets.dart';
 import '../services/bookmark_library_service.dart';
 import '../types/bookmark_group.dart';
 import '../types/bookmark_library_state.dart';
@@ -144,6 +146,9 @@ class _BookmarkGroupBrowserPageState
     if (visible || _visibleLibrary == null) _visibleLibrary = library;
     final state = library.valueOrNull;
     final id = _currentId(state);
+    final lookupGroupId = ref.watch(
+      bulkLookupControllerProvider.select((progress) => progress?.groupId),
+    );
     final importing = id == null && visible
         ? ref.watch(bookmarkSubscriptionImportsProvider).values
         : const <BookmarkSubscriptionImport>[];
@@ -395,6 +400,10 @@ class _BookmarkGroupBrowserPageState
                         selected,
                       );
                       final slivers = <Widget>[
+                        if (id != null && id == lookupGroupId)
+                          SliverToBoxAdapter(
+                            child: BulkLookupGroupProgress(groupId: id),
+                          ),
                         if (mode == BookmarkGroupViewMode.structure &&
                             (id == null || ordinaryChildren.isNotEmpty))
                           if (id != null && !genuinelyEmpty)
