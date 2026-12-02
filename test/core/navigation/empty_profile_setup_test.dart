@@ -1,12 +1,9 @@
-import 'package:boorusama/core/backups/export_import/clipboard/export_clipboard_service.dart';
-import 'package:boorusama/core/backups/export_import/export/export_flow_page.dart';
 import 'package:boorusama/core/backups/export_import/export_import_page.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/local_media/local_media_providers.dart';
 import 'package:boorusama/core/navigation/navigation_catalog.dart';
 import 'package:boorusama/core/navigation/navigation_catalog_provider.dart';
 import 'package:boorusama/core/navigation/navigation_destination_pages.dart';
-import 'package:boorusama/foundation/filesystem.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:i18n/i18n.dart';
@@ -32,12 +29,6 @@ void main() {
                 profileSections: [],
                 globalEntries: [],
                 eligibleFavoritesProfileIds: [],
-              ),
-            ),
-            exportClipboardServiceProvider.overrideWithValue(
-              ExportClipboardService(
-                fs: const IoFileSystem(),
-                clipboard: _Clipboard(),
               ),
             ),
           ],
@@ -84,7 +75,7 @@ void main() {
               matching: find.byType(Scrollable),
             )
             .first;
-        for (final label in ['Import File', 'Import from Clipboard']) {
+        for (final label in ['Import File', 'Import from Text']) {
           await tester.scrollUntilVisible(
             find.text(label),
             120,
@@ -122,13 +113,4 @@ void main() {
       },
     );
   }
-}
-
-class _Clipboard implements ExportClipboardPort {
-  @override
-  Future<bool> containsExport() async => false;
-  @override
-  Future<String?> read() async => null;
-  @override
-  Future<void> write(String value, {required bool sensitive}) async {}
 }

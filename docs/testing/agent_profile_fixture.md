@@ -35,7 +35,8 @@ an offline fixture test.
    line, to the emulator clipboard using the available clipboard integration.
    Do not paste a file URL, a Markdown code fence, or just the JSON payload.
 3. Open **Import** on the empty-profile screen, or **Settings → Backup & Restore
-   → Export & Import**, then choose **Import from Clipboard**.
+   → Export & Import**. Choose **Import from Text**, tap **Read Clipboard**,
+   then tap **Import** to open the review.
 4. Inspect the review: the only source is Profiles, with four creations and no
    removals. The package recommends **Replace** so a clean setup preserves the
    fixed profile IDs. **Cancel if any existing profile would be removed.** Do

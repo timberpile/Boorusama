@@ -35,11 +35,14 @@ class _ImportFlowPageState extends ConsumerState<ImportFlowPage> {
   @override
   void initState() {
     super.initState();
+    final ImportFlowPage(:packagePath, :disposeInput) = widget;
     Future.microtask(() async {
       try {
-        await ref.read(importFlowProvider.notifier).load(widget.packagePath);
+        if (mounted) {
+          await ref.read(importFlowProvider.notifier).load(packagePath);
+        }
       } finally {
-        await widget.disposeInput?.call();
+        await disposeInput?.call();
       }
     });
   }

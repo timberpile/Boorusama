@@ -30,8 +30,9 @@ void main() {
         fs: fs,
         clipboard: _Clipboard(text),
       );
-      expect(await clipboard.detect(), isTrue);
-      final input = await clipboard.importToTemporaryFile();
+      final input = await clipboard.importTextToTemporaryFile(
+        (await clipboard.readText())!,
+      );
       addTearDown(input.dispose);
       final package = await ExportPackageReader(fs: fs).stage(input.path);
       addTearDown(package.dispose);
@@ -107,9 +108,6 @@ class _FileSystem extends IoFileSystem {
 class _Clipboard implements ExportClipboardPort {
   _Clipboard(this.text);
   final String text;
-  @override
-  Future<bool> containsExport() async =>
-      text.startsWith(kExportClipboardPrefix);
   @override
   Future<String?> read() async => text;
   @override

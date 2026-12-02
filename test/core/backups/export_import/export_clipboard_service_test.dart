@@ -1,12 +1,15 @@
+import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:boorusama/core/backups/export_import/clipboard/export_clipboard_service.dart';
+import 'package:boorusama/foundation/clipboard.dart';
 import 'package:boorusama/foundation/filesystem.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;
   late _RecordingFileSystem fs;
   late _MemoryClipboard clipboard;
@@ -14,7 +17,7 @@ void main() {
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('export_clipboard_');
-    fs = _RecordingFileSystem();
+    fs = _RecordingFileSystem(directory);
     clipboard = _MemoryClipboard();
     service = ExportClipboardService(fs: fs, clipboard: clipboard);
   });
@@ -32,7 +35,9 @@ void main() {
       ),
       ExportClipboardCopyResult.copied,
     );
-    final restored = await service.importToTemporaryFile();
+    final restored = await service.importTextToTemporaryFile(
+      (await service.readText())!,
+    );
 
     expect(await fs.readBytes(restored.path), await fs.readBytes(source));
     expect(clipboard.value, startsWith(kExportClipboardPrefix));
@@ -41,15 +46,108 @@ void main() {
     expect(await fs.directoryExists(restored.directoryPath), isFalse);
   });
 
-  test(
-    'detection checks metadata without reading the clipboard payload',
-    () async {
-      clipboard.detected = true;
+  for (final (label, prefix) in [
+    ('raw', ''),
+    ('prefixed', kExportClipboardPrefix),
+    ('prefixed with CRLF', 'BOORUSAMA-EXPORT:1\r\n'),
+  ]) {
+    test(
+      'decodes manual $label text',
+      () async {
+        final bytes = [0, 1, 2, 250, 255];
+        final input = await service.importTextToTemporaryFile(
+          ' \t\n$prefix${base64Encode(bytes)}\r\n ',
+        );
+        expect(await fs.readBytes(input.path), bytes);
+        expect(clipboard.readCount, 0);
+        await input.dispose();
+      },
+    );
+  }
 
-      expect(await service.detect(), isTrue);
-      expect(clipboard.readCount, 0);
+  test('bounds encoded text and accepts surrounding whitespace', () async {
+    final raw = 'A' * kExportClipboardMaxEncodedBytes;
+    final input = await service.importTextToTemporaryFile(' \n$raw\r\n ');
+    expect(await fs.fileSize(input.path), 3 * raw.length ~/ 4);
+    await input.dispose();
+    final budget = raw.length - kExportClipboardPrefix.length;
+    final whitespace = budget % 4;
+    final prefixed = '$kExportClipboardPrefix${'A' * (budget - whitespace)}';
+    final wrapped = await service.importTextToTemporaryFile(
+      ' \t$prefixed\r\n ',
+    );
+    await wrapped.dispose();
+    for (final oversized in ['$raw!', '${prefixed}AAAA']) {
+      await expectLater(
+        service.importTextToTemporaryFile(oversized),
+        throwsA(ExportTextError.tooLarge),
+      );
+    }
+    expect(directory.listSync(), isEmpty);
+  });
+
+  test('typed validation failures contain no submitted text', () async {
+    for (final (text, error) in const [
+      (' \t\n', ExportTextError.empty),
+      ('$kExportClipboardPrefix\t ', ExportTextError.empty),
+      ('BOORUSAMA-EXPORT:2\ncHJpdmF0ZQ==', ExportTextError.unsupportedVersion),
+      ('BOORUSAMA-EXPORT:1', ExportTextError.unsupportedVersion),
+      ('not valid private text!', ExportTextError.invalidBase64),
+      ('dGVzdA%3D%3D', ExportTextError.invalidBase64),
+    ]) {
+      await expectLater(
+        service.importTextToTemporaryFile(text),
+        throwsA(error),
+      );
+    }
+    expect(directory.listSync(), isEmpty);
+  });
+
+  test(
+    'removes partial files when writing the temporary package fails',
+    () async {
+      fs.failWrite = true;
+      await expectLater(
+        service.importTextToTemporaryFile('dGVzdA=='),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(directory.listSync(), isEmpty);
     },
   );
+
+  test('explicit read preserves custom MIME and plain-text fallback', () async {
+    const channel = MethodChannel('com.timberpile.boorusama/export_clipboard');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+    var plainReads = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      expect(call.method, 'Clipboard.getData');
+      plainReads++;
+      return {'text': 'cGxhaW4='};
+    });
+    String? typedText = '${kExportClipboardPrefix}dHlwZWQ=';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'readExport');
+      expect(call.arguments, {
+        'mimeType': AppClipboard.exportMimeType,
+        'uti': AppClipboard.exportUti,
+      });
+      return typedText;
+    });
+    final platformService = ExportClipboardService(
+      fs: fs,
+      clipboard: const AppExportClipboardPort(),
+    );
+    expect(await platformService.readText(), typedText);
+    expect(plainReads, 0);
+    typedText = null;
+    expect(await platformService.readText(), 'cGxhaW4=');
+    expect(plainReads, 1);
+  });
 
   test(
     'sensitive copy confirms every time before reading or writing',
@@ -161,7 +259,21 @@ void main() {
 }
 
 final class _RecordingFileSystem extends IoFileSystem {
+  _RecordingFileSystem(this.root);
+
+  final Directory root;
   var payloadReads = 0;
+  var failWrite = false;
+
+  @override
+  Future<String> createTempDirectory(String prefix) async =>
+      (await root.createTemp(prefix)).path;
+
+  @override
+  Future<void> writeBytes(String path, Uint8List bytes) async {
+    await super.writeBytes(path, bytes);
+    if (failWrite) throw const FileSystemException('Write interrupted');
+  }
 
   @override
   Future<Uint8List> readBytes(String path) {
@@ -172,12 +284,8 @@ final class _RecordingFileSystem extends IoFileSystem {
 
 final class _MemoryClipboard implements ExportClipboardPort {
   String? value;
-  var detected = false;
   var readCount = 0;
   bool? sensitive;
-
-  @override
-  Future<bool> containsExport() async => detected;
 
   @override
   Future<String?> read() async {
@@ -189,6 +297,5 @@ final class _MemoryClipboard implements ExportClipboardPort {
   Future<void> write(String value, {required bool sensitive}) async {
     this.value = value;
     this.sensitive = sensitive;
-    detected = true;
   }
 }

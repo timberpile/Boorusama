@@ -4,10 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:i18n/src/gen/strings.g.dart' show TranslationProvider;
 import 'package:oktoast/oktoast.dart';
 
-import 'package:boorusama/core/backups/export_import/clipboard/export_clipboard_service.dart';
-import 'package:boorusama/core/backups/export_import/export/export_flow_page.dart';
 import 'package:boorusama/core/backups/export_import/export_import_page.dart';
-import 'package:boorusama/foundation/filesystem.dart';
 import 'package:boorusama/foundation/loggers.dart';
 import 'package:boorusama/core/debug/src/logging/app_logger.dart';
 import 'package:boorusama/foundation/picker.dart';
@@ -31,12 +28,6 @@ void main() {
               loggerProvider.overrideWithValue(AppLogger()),
               appFilePickerProvider.overrideWithValue(picker),
               appPlatformProvider.overrideWithValue(AppPlatform.android),
-              exportClipboardServiceProvider.overrideWithValue(
-                const ExportClipboardService(
-                  fs: IoFileSystem(),
-                  clipboard: _EmptyClipboard(),
-                ),
-              ),
             ],
             child: OKToast(
               child: TranslationProvider(
@@ -77,14 +68,6 @@ void main() {
   ) async {
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [
-          exportClipboardServiceProvider.overrideWithValue(
-            const ExportClipboardService(
-              fs: IoFileSystem(),
-              clipboard: _EmptyClipboard(),
-            ),
-          ),
-        ],
         child: TranslationProvider(
           child: const MaterialApp(home: ExportImportPage()),
         ),
@@ -98,46 +81,11 @@ void main() {
     );
   });
 
-  testWidgets(
-    'clipboard action stays named as an import when none is detected',
-    (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            exportClipboardServiceProvider.overrideWithValue(
-              const ExportClipboardService(
-                fs: IoFileSystem(),
-                clipboard: _EmptyClipboard(),
-              ),
-            ),
-          ],
-          child: TranslationProvider(
-            child: const MaterialApp(home: ExportImportPage()),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Import from Clipboard'), findsOneWidget);
-      expect(find.text('Paste Base64 Export'), findsNothing);
-    },
-  );
-
   testWidgets('nearby send asks before broadcasting private data', (
     tester,
   ) async {
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [
-          exportClipboardServiceProvider.overrideWithValue(
-            const ExportClipboardService(
-              fs: IoFileSystem(),
-              clipboard: _EmptyClipboard(),
-            ),
-          ),
-        ],
         child: TranslationProvider(
           child: const MaterialApp(home: ExportImportPage()),
         ),
@@ -152,52 +100,11 @@ void main() {
     expect(find.text('Start Sending'), findsOneWidget);
   });
 
-  testWidgets('clipboard failures use a friendly recovery message', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          exportClipboardServiceProvider.overrideWithValue(
-            const ExportClipboardService(
-              fs: IoFileSystem(),
-              clipboard: _InvalidClipboard(),
-            ),
-          ),
-        ],
-        child: OKToast(
-          child: TranslationProvider(
-            child: const MaterialApp(home: ExportImportPage()),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Import from Clipboard'));
-    await tester.pump();
-
-    expect(
-      find.text('This export could not be opened. Choose another export file.'),
-      findsOneWidget,
-    );
-    expect(find.textContaining('StateError'), findsNothing);
-    await tester.pump(const Duration(seconds: 5));
-  });
-
   testWidgets('settings opens directly on export and import actions', (
     tester,
   ) async {
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [
-          exportClipboardServiceProvider.overrideWithValue(
-            const ExportClipboardService(
-              fs: IoFileSystem(),
-              clipboard: _EmptyClipboard(),
-            ),
-          ),
-        ],
         child: TranslationProvider(
           child: const MaterialApp(
             home: BackupAndRestorePage(includeAutomaticExports: false),
@@ -209,32 +116,6 @@ void main() {
 
     expect(find.text('Create Export'), findsOneWidget);
   });
-}
-
-final class _EmptyClipboard implements ExportClipboardPort {
-  const _EmptyClipboard();
-
-  @override
-  Future<bool> containsExport() async => false;
-
-  @override
-  Future<String?> read() async => null;
-
-  @override
-  Future<void> write(String value, {required bool sensitive}) async {}
-}
-
-final class _InvalidClipboard implements ExportClipboardPort {
-  const _InvalidClipboard();
-
-  @override
-  Future<bool> containsExport() async => true;
-
-  @override
-  Future<String?> read() async => throw StateError('raw parser detail');
-
-  @override
-  Future<void> write(String value, {required bool sensitive}) async {}
 }
 
 final class _RecordingPicker implements AppFilePicker {

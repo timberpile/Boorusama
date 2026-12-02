@@ -1366,9 +1366,6 @@ class _ExportCopyClipboard implements ExportClipboardPort {
   final writes = <({String text, bool sensitive})>[];
 
   @override
-  Future<bool> containsExport() async => false;
-
-  @override
   Future<String?> read() async => null;
 
   @override

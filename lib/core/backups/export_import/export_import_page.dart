@@ -10,6 +10,7 @@ import '../transfer/route_utils.dart';
 import '../transfer/sync_data_page.dart';
 import '../utils/backup_file_picker.dart';
 import '../widgets/manual_backup_page.dart';
+import 'clipboard/import_export_text_page.dart';
 import 'export/export_flow_page.dart';
 import 'import/import_flow_page.dart';
 import 'widgets/private_export_confirmation.dart';
@@ -27,7 +28,6 @@ class ExportImportPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final strings = context.t.settings.backup_and_restore.export_import;
-    final clipboard = ref.watch(exportClipboardServiceProvider);
     return Scaffold(
       appBar: showAppBar ? KurumiAppBar(title: Text(strings.title)) : null,
       body: SafeArea(
@@ -77,44 +77,17 @@ class ExportImportPage extends ConsumerWidget {
                 ),
               ),
             ),
-            FutureBuilder<bool>(
-              future: clipboard.detect(),
-              builder: (context, snapshot) {
-                final detected = snapshot.data ?? false;
-                return Card(
-                  child: ListTile(
-                    leading: Icon(
-                      detected ? Icons.content_paste_go : Icons.content_paste,
-                    ),
-                    title: Text(strings.import_clipboard),
-                    subtitle: detected
-                        ? Text(strings.clipboard_detected)
-                        : null,
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () async {
-                      try {
-                        final package = await clipboard.importToTemporaryFile();
-                        if (context.mounted) {
-                          _openImport(
-                            context,
-                            package.path,
-                            disposeInput: package.dispose,
-                          );
-                        } else {
-                          await package.dispose();
-                        }
-                      } catch (error) {
-                        if (context.mounted) {
-                          Kurumi.showErrorToast(
-                            context,
-                            strings.invalid_export_friendly,
-                          );
-                        }
-                      }
-                    },
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.content_paste),
+                title: Text(strings.import_from_text),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const ImportExportTextPage(),
                   ),
-                );
-              },
+                ),
+              ),
             ),
             const SizedBox(height: 12),
             Card(
@@ -188,17 +161,10 @@ class ExportImportPage extends ConsumerWidget {
     );
   }
 
-  void _openImport(
-    BuildContext context,
-    String path, {
-    Future<void> Function()? disposeInput,
-  }) {
+  void _openImport(BuildContext context, String path) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => ImportFlowPage(
-          packagePath: path,
-          disposeInput: disposeInput,
-        ),
+        builder: (_) => ImportFlowPage(packagePath: path),
       ),
     );
   }
