@@ -2,6 +2,7 @@ import '../../../configs/config/providers.dart';
 
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:path/path.dart' as p;
@@ -100,6 +101,7 @@ final class ExportFlowState {
     this.fileNamePattern = '',
     this.recommendedActions = const {},
     this.itemRecommendedActions = const {},
+    this.loadedTemplateId,
     this.packagePath,
     this.error,
   });
@@ -112,6 +114,7 @@ final class ExportFlowState {
       fileNamePattern = '',
       recommendedActions = const {},
       itemRecommendedActions = const {},
+      loadedTemplateId = null,
       packagePath = null,
       error = null;
 
@@ -122,6 +125,7 @@ final class ExportFlowState {
   final String fileNamePattern;
   final Map<String, ImportAction> recommendedActions;
   final Map<String, Map<String, ImportAction>> itemRecommendedActions;
+  final String? loadedTemplateId;
   final String? packagePath;
   final Object? error;
 
@@ -133,6 +137,8 @@ final class ExportFlowState {
     String? fileNamePattern,
     Map<String, ImportAction>? recommendedActions,
     Map<String, Map<String, ImportAction>>? itemRecommendedActions,
+    String? loadedTemplateId,
+    bool clearLoadedTemplate = false,
     String? packagePath,
     Object? error,
     bool clearResult = false,
@@ -148,6 +154,9 @@ final class ExportFlowState {
     itemRecommendedActions: Map.unmodifiable(
       itemRecommendedActions ?? this.itemRecommendedActions,
     ),
+    loadedTemplateId: clearLoadedTemplate
+        ? null
+        : loadedTemplateId ?? this.loadedTemplateId,
     packagePath: clearResult ? null : packagePath ?? this.packagePath,
     error: clearResult ? null : error ?? this.error,
   );
@@ -168,31 +177,44 @@ final exportFlowProvider =
     );
 
 class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
+  ExportFlowState? _savedTemplateDraft;
+  ExportFlowState? _customDraft;
+
   @override
   // Descriptors are read when used; catalog refreshes must preserve the user's
   // selection, export mode, and credential choice.
-  ExportFlowState build() => const ExportFlowState.initial();
+  ExportFlowState build() {
+    _savedTemplateDraft = null;
+    _customDraft = null;
+    return const ExportFlowState.initial();
+  }
 
   List<ExportSelectionDescriptor> get descriptors =>
       ref.read(exportSourceCatalogProvider).selectionDescriptors;
 
-  void useFullExport() => state = state.copyWith(
-    isFull: true,
-    includeCredentials: true,
-    recommendedActions: const {},
-    itemRecommendedActions: const {},
-    clearResult: true,
-    status: ExportFlowStatus.choosing,
-  );
+  void useFullExport() {
+    if (state.isFull) return;
+    _customDraft = state;
+    state = state.copyWith(
+      isFull: true,
+      includeCredentials: true,
+      recommendedActions: const {},
+      itemRecommendedActions: const {},
+      clearResult: true,
+      status: ExportFlowStatus.choosing,
+    );
+  }
 
-  void useCustomExport() => state = state.copyWith(
-    isFull: false,
-    includeCredentials: false,
-    recommendedActions: const {},
-    itemRecommendedActions: const {},
-    clearResult: true,
-    status: ExportFlowStatus.choosing,
-  );
+  void useCustomExport() {
+    if (!state.isFull) return;
+    final draft = _customDraft;
+    _customDraft = null;
+    state = (draft ?? state.copyWith(isFull: false, includeCredentials: false))
+        .copyWith(
+          clearResult: true,
+          status: ExportFlowStatus.choosing,
+        );
+  }
 
   void toggleSource(ExportSelectionDescriptor descriptor) {
     final nodes = {...state.nodes};
@@ -313,8 +335,9 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
       return folder == null ? key : 'group:${aliases[folder] ?? folder}';
     }
 
-    state = state.copyWith(
+    final draft = state.copyWith(
       isFull: false,
+      loadedTemplateId: template.id,
       nodes: {
         for (final entry in template.selection.nodes.entries)
           entry.key:
@@ -343,6 +366,37 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
       status: ExportFlowStatus.choosing,
       clearResult: true,
     );
+    _customDraft = null;
+    _savedTemplateDraft = draft;
+    state = draft;
+  }
+
+  bool get hasUnsavedTemplateEdits {
+    final draft = _customDraft ?? state;
+    final saved = _savedTemplateDraft;
+    const equality = DeepCollectionEquality();
+    return draft.fileNamePattern != (saved?.fileNamePattern ?? '') ||
+        draft.includeCredentials != (saved?.includeCredentials ?? false) ||
+        !equality.equals(draft.nodes, saved?.nodes ?? const {}) ||
+        !equality.equals(
+          draft.recommendedActions,
+          saved?.recommendedActions ?? const {},
+        ) ||
+        !equality.equals(
+          draft.itemRecommendedActions,
+          saved?.itemRecommendedActions ?? const {},
+        );
+  }
+
+  void markTemplateSaved(String id, ExportFlowState savedDraft) {
+    _savedTemplateDraft = savedDraft;
+    state = state.copyWith(loadedTemplateId: id);
+  }
+
+  void clearLoadedTemplate() {
+    _savedTemplateDraft = null;
+    _customDraft = _customDraft?.copyWith(clearLoadedTemplate: true);
+    state = state.copyWith(clearLoadedTemplate: true);
   }
 
   void editSelection() => state = state.copyWith(
@@ -413,6 +467,7 @@ final exportTemplatesProvider =
 
 class ExportTemplatesNotifier extends AsyncNotifier<List<ExportTemplate>> {
   late ExportTemplateRepository _repository;
+  Future<void> _writeTail = Future.value();
 
   @override
   Future<List<ExportTemplate>> build() async {
@@ -421,13 +476,24 @@ class ExportTemplatesNotifier extends AsyncNotifier<List<ExportTemplate>> {
     return _repository.load();
   }
 
-  Future<void> save(ExportTemplate template) async {
-    await _repository.save(template);
-    state = AsyncData(_repository.load());
-  }
+  Future<void> save(ExportTemplate template) =>
+      _write((repository) => repository.save(template));
 
-  Future<void> delete(String id) async {
-    await _repository.delete(id);
-    state = AsyncData(_repository.load());
+  Future<void> replace(ExportTemplate template) =>
+      _write((repository) => repository.replace(template));
+
+  Future<void> delete(String id) =>
+      _write((repository) => repository.delete(id));
+
+  Future<void> _write(
+    Future<void> Function(ExportTemplateRepository) mutate,
+  ) {
+    final write = _writeTail.then((_) async {
+      await future;
+      await mutate(_repository);
+      state = AsyncData(_repository.load());
+    });
+    _writeTail = write.then<void>((_) {}, onError: (_, _) {});
+    return write;
   }
 }

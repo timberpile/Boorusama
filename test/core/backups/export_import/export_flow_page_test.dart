@@ -53,6 +53,8 @@ void main() {
     expect(state.itemRecommendedActions['bookmarks'], {
       'group:$defaultBookmarkGroupId': ImportAction.merge,
     });
+    expect(state.loadedTemplateId, 'legacy');
+    expect(notifier.hasUnsavedTemplateEdits, isFalse);
   });
 
   testWidgets(
@@ -574,7 +576,7 @@ void main() {
     );
     await tester.tap(find.text('Save as Template'));
     await tester.pumpAndSettle();
-    final dialog = find.byType(AlertDialog);
+    final dialog = find.byType(KurumiDialog);
     expect(
       find.descendant(of: dialog, matching: find.text('Save as Template')),
       findsOneWidget,
@@ -599,6 +601,7 @@ void main() {
       find.descendant(of: dialog, matching: find.byType(TextField)),
       'QA bookmarks',
     );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
@@ -623,7 +626,294 @@ void main() {
     );
     expect(find.text('Saved on this device only.'), findsOneWidget);
     expect(tester.takeException(), isNull);
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle(const Duration(seconds: 4));
+  });
+
+  testWidgets('updating replaces the confirmed template and saves the draft', (
+    tester,
+  ) async {
+    final first = _savedTemplate('first', 'Work backup');
+    final second = _savedTemplate('second', 'Personal backup');
+    final templates = _FakeTemplatesNotifier([first, second]);
+    final container = await _pumpTemplateEditor(tester, templates);
+    await tester.tap(_templateChip('first'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<InputChip>(_templateChip('first')).selected, isTrue);
+
+    final flow = container.read(exportFlowProvider.notifier);
+    flow
+      ..toggleSource(const _FakeCollectionSource().selectionDescriptor)
+      ..toggleSource(const _FakeSource('profiles').selectionDescriptor)
+      ..setIncludeCredentials(true)
+      ..setFileNamePattern('work-{date:yyyy-MM-dd}')
+      ..setItemRecommendedAction('bookmarks', 'one', ImportAction.skip);
+    await tester.pumpAndSettle();
+
+    await _tapExportAction(tester, 'Update Template');
+    expect(
+      _dialogText(
+        'Replace the saved settings for “Work backup” with your current settings?',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(_dialogText('Cancel'));
+    await tester.pumpAndSettle();
+    expect(templates.items, [first, second]);
+    expect(flow.hasUnsavedTemplateEdits, isTrue);
+
+    templates.failNextWrite = true;
+    await _tapExportAction(tester, 'Update Template');
+    await tester.tap(_dialogText('Update'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Could not save the template. Try again.'),
+      findsOneWidget,
+    );
+    expect(templates.items, [first, second]);
+    expect(flow.hasUnsavedTemplateEdits, isTrue);
+
+    await _tapExportAction(tester, 'Update Template');
+    await tester.tap(_dialogText('Update'));
+    await tester.pumpAndSettle();
+    expect(templates.items, hasLength(2));
+    expect(templates.items[1], second);
+    final updated = templates.items.first;
+    expect(updated.id, 'first');
+    expect(updated.name, 'Work backup');
+    expect(updated.selection.nodes, const {
+      'settings': ExportNodeSelection.leaf('settings'),
+      'bookmarks': ExportNodeSelection.all('bookmarks'),
+      'profiles': ExportNodeSelection.leaf('profiles'),
+    });
+    expect(updated.fileNamePattern, 'work-{date:yyyy-MM-dd}');
+    expect(updated.includeCredentials, isTrue);
+    expect(updated.recommendedActions, first.recommendedActions);
+    expect(updated.itemRecommendedActions, const {
+      'bookmarks': {'one': ImportAction.skip},
+    });
+    expect(flow.hasUnsavedTemplateEdits, isFalse);
+    await tester.pumpAndSettle(const Duration(seconds: 4));
+  });
+
+  testWidgets(
+    'New Template retains the name on failure and accepts duplicates',
+    (
+      tester,
+    ) async {
+      final original = _savedTemplate('original', 'Work backup');
+      final templates = _FakeTemplatesNotifier([original]);
+      final container = await _pumpTemplateEditor(tester, templates);
+      await tester.tap(_templateChip('original'));
+      await tester.pumpAndSettle();
+      final flow = container.read(exportFlowProvider.notifier);
+      flow.setFileNamePattern('copy-{timestamp}');
+      await tester.pumpAndSettle();
+
+      await _tapExportAction(tester, 'New Template');
+      expect(_dialogText('New Template'), findsOneWidget);
+      final nameField = find.descendant(
+        of: find.byType(KurumiDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(nameField, original.name);
+      await tester.pumpAndSettle();
+      templates.failNextWrite = true;
+      await tester.tap(_dialogText('Save'));
+      await tester.pumpAndSettle();
+      expect(
+        _dialogText('Could not save the template. Try again.'),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<TextField>(nameField).controller!.text,
+        original.name,
+      );
+      expect(templates.items, [original]);
+      expect(container.read(exportFlowProvider).loadedTemplateId, original.id);
+      expect(flow.hasUnsavedTemplateEdits, isTrue);
+
+      await tester.tap(_dialogText('Save'));
+      await tester.pumpAndSettle();
+      expect(templates.items, hasLength(2));
+      expect(templates.items.first, original);
+      final copy = templates.items.last;
+      expect(copy.id, isNot(original.id));
+      expect(copy.name, original.name);
+      expect(copy.fileNamePattern, 'copy-{timestamp}');
+      expect(container.read(exportFlowProvider).loadedTemplateId, copy.id);
+      expect(flow.hasUnsavedTemplateEdits, isFalse);
+      expect(find.byType(KurumiDialog), findsNothing);
+      await tester.pumpAndSettle(const Duration(seconds: 4));
+    },
+  );
+
+  testWidgets('switching a dirty draft requires explicit confirmation', (
+    tester,
+  ) async {
+    final first = _savedTemplate('first', 'First');
+    final second = _savedTemplate('second', 'Second');
+    final templates = _FakeTemplatesNotifier([first, second]);
+    final container = await _pumpTemplateEditor(tester, templates);
+    final flow = container.read(exportFlowProvider.notifier);
+    await tester.tap(_templateChip('first'));
+    await tester.pumpAndSettle();
+    await tester.tap(_templateChip('second'));
+    await tester.pumpAndSettle();
+    expect(find.byType(KurumiDialog), findsNothing);
+    expect(container.read(exportFlowProvider).loadedTemplateId, second.id);
+
+    flow.setFileNamePattern('unsaved-{timestamp}');
+    await tester.pumpAndSettle();
+    await tester.tap(_templateChip('second'));
+    await tester.pumpAndSettle();
+    expect(find.byType(KurumiDialog), findsNothing);
+    await tester.tap(_templateChip('first'));
+    await tester.pumpAndSettle();
+    expect(
+      _dialogText('Discard your unsaved edits and load “First”?'),
+      findsOneWidget,
+    );
+    await tester.tap(_dialogText('Cancel'));
+    await tester.pumpAndSettle();
+    final draft = container.read(exportFlowProvider);
+    expect(draft.loadedTemplateId, second.id);
+    expect(draft.fileNamePattern, 'unsaved-{timestamp}');
+
+    await tester.tap(_templateChip('first'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Switch Template'),
+    );
+    await tester.pumpAndSettle();
+    expect(container.read(exportFlowProvider).loadedTemplateId, first.id);
+    expect(
+      container.read(exportFlowProvider).fileNamePattern,
+      first.fileNamePattern,
+    );
+    expect(templates.items, [first, second]);
+  });
+
+  for (final deletedWhileFull in [false, true]) {
+    testWidgets(
+      'full export preserves the custom draft (template deleted: $deletedWhileFull)',
+      (tester) async {
+        final original = _savedTemplate('original', 'Work backup');
+        final templates = _FakeTemplatesNotifier([original]);
+        final container = await _pumpTemplateEditor(tester, templates);
+        await tester.tap(_templateChip(original.id));
+        await tester.pumpAndSettle();
+        final flow = container.read(exportFlowProvider.notifier);
+        flow
+          ..toggleSource(const _FakeSource('profiles').selectionDescriptor)
+          ..setIncludeCredentials(true)
+          ..setFileNamePattern('custom-{timestamp}')
+          ..setItemRecommendedAction('profiles', 'one', ImportAction.skip);
+        await tester.pumpAndSettle();
+        final draft = container.read(exportFlowProvider);
+
+        await tester.tap(find.text('Full Export'));
+        await tester.pumpAndSettle();
+        final full = container.read(exportFlowProvider);
+        expect(full.isFull, isTrue);
+        expect(full.includeCredentials, isTrue);
+        expect(full.recommendedActions, isEmpty);
+        expect(full.itemRecommendedActions, isEmpty);
+        flow.setFileNamePattern('full-{timestamp}');
+        if (deletedWhileFull) await templates.delete(original.id);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Custom Export'));
+        await tester.pumpAndSettle();
+        final restored = container.read(exportFlowProvider);
+        expect(
+          restored.loadedTemplateId,
+          deletedWhileFull ? null : original.id,
+        );
+        expect(restored.nodes, draft.nodes);
+        expect(restored.includeCredentials, draft.includeCredentials);
+        expect(restored.fileNamePattern, draft.fileNamePattern);
+        expect(restored.recommendedActions, draft.recommendedActions);
+        expect(restored.itemRecommendedActions, draft.itemRecommendedActions);
+        expect(flow.hasUnsavedTemplateEdits, isTrue);
+        expect(templates.items, deletedWhileFull ? isEmpty : [original]);
+      },
+    );
+  }
+
+  testWidgets('only a successful delete detaches the active template', (
+    tester,
+  ) async {
+    final original = _savedTemplate('original', 'Work backup');
+    final templates = _FakeTemplatesNotifier([original]);
+    final container = await _pumpTemplateEditor(tester, templates);
+    await tester.tap(_templateChip('original'));
+    await tester.pumpAndSettle();
+    container.read(exportFlowProvider.notifier).setFileNamePattern('draft');
+    await tester.pumpAndSettle();
+
+    templates.failNextWrite = true;
+    await tester.tap(find.byTooltip('Delete Template'));
+    await tester.pumpAndSettle();
+    expect(_dialogText('Delete Template'), findsOneWidget);
+    expect(
+      _dialogText('Delete “Work backup” from saved templates?'),
+      findsOneWidget,
+    );
+    expect(templates.items, [original]);
+    await tester.tap(_dialogText('Cancel'));
+    await tester.pumpAndSettle();
+    expect(templates.items, [original]);
+    expect(container.read(exportFlowProvider).loadedTemplateId, original.id);
+    expect(container.read(exportFlowProvider).fileNamePattern, 'draft');
+
+    await tester.tap(find.byTooltip('Delete Template'));
+    await tester.pumpAndSettle();
+    await tester.tap(_dialogText('Delete'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Could not delete the template. Try again.'),
+      findsOneWidget,
+    );
+    expect(templates.items, [original]);
+    expect(container.read(exportFlowProvider).loadedTemplateId, original.id);
+
+    await tester.tap(find.byTooltip('Delete Template'));
+    await tester.pumpAndSettle();
+    await tester.tap(_dialogText('Delete'));
+    await tester.pumpAndSettle();
+    expect(templates.items, isEmpty);
+    final draft = container.read(exportFlowProvider);
+    expect(draft.loadedTemplateId, isNull);
+    expect(draft.fileNamePattern, 'draft');
+    expect(draft.nodes, original.selection.nodes);
+    expect(draft.recommendedActions, original.recommendedActions);
+    await _tapExportAction(tester, 'Save as Template');
+    expect(_dialogText('Save as Template'), findsOneWidget);
+    await tester.tap(_dialogText('Cancel'));
+    await tester.pumpAndSettle(const Duration(seconds: 4));
+  });
+
+  testWidgets('a template deleted during update confirmation stays deleted', (
+    tester,
+  ) async {
+    final original = _savedTemplate('original', 'Work backup');
+    final templates = _FakeTemplatesNotifier([original]);
+    final container = await _pumpTemplateEditor(tester, templates);
+    await tester.tap(_templateChip('original'));
+    await tester.pumpAndSettle();
+    container.read(exportFlowProvider.notifier).setFileNamePattern('draft');
+    await tester.pumpAndSettle();
+
+    await _tapExportAction(tester, 'Update Template');
+    await templates.delete(original.id);
+    await tester.pumpAndSettle();
+    await tester.tap(_dialogText('Update'));
+    await tester.pumpAndSettle();
+    expect(find.text('This template is no longer available.'), findsOneWidget);
+    expect(templates.items, isEmpty);
+    expect(container.read(exportFlowProvider).fileNamePattern, 'draft');
+    expect(container.read(exportFlowProvider).loadedTemplateId, isNull);
+    await tester.pumpAndSettle(const Duration(seconds: 4));
   });
 
   testWidgets('suggested actions use the standard settings selector', (
@@ -826,11 +1116,76 @@ Widget _app(Widget child) => TranslationProvider(
   child: MaterialApp(home: Scaffold(body: child)),
 );
 
+Future<ProviderContainer> _pumpTemplateEditor(
+  WidgetTester tester,
+  _FakeTemplatesNotifier templates,
+) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        loggerProvider.overrideWithValue(AppLogger()),
+        exportImportSourcesProvider.overrideWithValue(
+          const [
+            _FakeSource(),
+            _FakeCollectionSource(),
+            _FakeSource('profiles'),
+          ],
+        ),
+        exportSelectionPresentationProvider.overrideWithValue(
+          const ExportSelectionPresentation(items: {}),
+        ),
+        exportTemplatesProvider.overrideWith(() => templates),
+      ],
+      child: OKToast(
+        child: TranslationProvider(
+          child: const MaterialApp(home: ExportFlowPage()),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Custom Export'));
+  await tester.pumpAndSettle();
+  return ProviderScope.containerOf(tester.element(find.byType(ExportFlowPage)));
+}
+
+Finder _templateChip(String id) => find.byKey(ValueKey(id));
+
+Finder _dialogText(String text) =>
+    find.descendant(of: find.byType(KurumiDialog), matching: find.text(text));
+
+Future<void> _tapExportAction(WidgetTester tester, String label) async {
+  final action = find.widgetWithText(OutlinedButton, label);
+  await tester.scrollUntilVisible(
+    action,
+    250,
+    scrollable: find
+        .descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(action);
+  await tester.pumpAndSettle();
+}
+
+ExportTemplate _savedTemplate(String id, String name) => ExportTemplate(
+  id: id,
+  name: name,
+  selection: ExportSelection.custom(const {
+    'settings': ExportNodeSelection.leaf('settings'),
+  }),
+  fileNamePattern: '$id-{timestamp}',
+  recommendedActions: const {'settings': ImportAction.merge},
+);
+
 class _FakeSource implements ExportImportSource {
-  const _FakeSource();
+  const _FakeSource([this.id = 'settings']);
 
   @override
-  String get id => 'settings';
+  final String id;
 
   @override
   int get priority => 0;
@@ -840,7 +1195,7 @@ class _FakeSource implements ExportImportSource {
 
   @override
   ExportSelectionDescriptor get selectionDescriptor =>
-      const ExportSelectionDescriptor.leaf(id: 'settings');
+      ExportSelectionDescriptor.leaf(id: id);
 
   @override
   Future<ExportSourceSnapshot> capture(ExportSourceRequest request) {
@@ -907,11 +1262,40 @@ class _FakeFollowingTopicSource implements ExportImportSource {
 }
 
 class _FakeTemplatesNotifier extends ExportTemplatesNotifier {
+  _FakeTemplatesNotifier([this.initial = const []]);
+
+  final List<ExportTemplate> initial;
+  var failNextWrite = false;
+
+  List<ExportTemplate> get items => state.valueOrNull!;
+
   @override
-  Future<List<ExportTemplate>> build() async => const [];
+  Future<List<ExportTemplate>> build() async => initial;
 
   @override
   Future<void> save(ExportTemplate template) async {
-    state = AsyncData([...?state.valueOrNull, template]);
+    _checkWrite();
+    state = AsyncData([...items, template]);
+  }
+
+  @override
+  Future<void> replace(ExportTemplate template) async {
+    _checkWrite();
+    state = AsyncData([
+      for (final item in items)
+        if (item.id == template.id) template else item,
+    ]);
+  }
+
+  @override
+  Future<void> delete(String id) async {
+    _checkWrite();
+    state = AsyncData(items.where((item) => item.id != id).toList());
+  }
+
+  void _checkWrite() {
+    if (!failNextWrite) return;
+    failNextWrite = false;
+    throw StateError('Template write failed');
   }
 }
