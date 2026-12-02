@@ -636,6 +636,7 @@
       },
       "show_original": "Show Original",
       "show_translated": "Show Translated",
+      "show_more": "Show More",
       "show_n_more": "Show $n more",
       "show_less": "Show Less",
       "site_features_unavailable": "Some site-specific features are unavailable for this post.",
