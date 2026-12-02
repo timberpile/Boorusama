@@ -102,6 +102,7 @@ class NavigationDestinationPage extends ConsumerWidget {
           ),
           AppDestination.backups => SettingsPage(
             initial: 'backup_and_restore',
+            initialRequest: rootRequest?.revision,
             onCloseHost: closeSettings,
           ),
           AppDestination.donate =>

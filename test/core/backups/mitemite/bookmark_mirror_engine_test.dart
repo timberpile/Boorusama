@@ -104,7 +104,7 @@ import 'package:kurumi/material.dart';
 import 'package:i18n/i18n.dart';
 import 'package:boorusama/core/backups/mitemite/page.dart';
 import 'package:boorusama/core/backups/mitemite/providers.dart';
-import 'package:boorusama/core/backups/mitemite/notifications.dart';
+import 'package:boorusama/core/navigation/android_notification_effects.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_profile_availability.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_provider.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_library_state.dart';
@@ -1679,7 +1679,7 @@ void main() {
           );
           final harness = await HeadlessAppHarness.mount(
             tester,
-            appWrapper: (child) => MiteMiteNotifications(child: child),
+            appWrapper: (child) => AndroidNotificationEffects(child: child),
             additionalOverrides: [
               bookmarkRepoProvider.overrideWith(
                 (_) => Future.sync(() => repository),

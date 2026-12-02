@@ -1651,6 +1651,10 @@
       }
     },
     "auto_backup": {
+      "notification_channel": "Backup failures",
+      "notification_title": "Automatic backup failed",
+      "notification_folder_access": "Select your backup folder again to restore access.",
+      "notification_retry": "Open Backup & Restore to check the error and try again.",
       "folder_access_error": "Could not access or write to the backup folder. Check that it is available, then select the folder again to allow access.",
       "no_location": "No location selected",
       "select_location": "Select a backup location to enable Auto Backup",

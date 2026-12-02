@@ -1,3 +1,6 @@
+// Dart imports:
+import 'dart:async';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -10,6 +13,7 @@ import '../../downloads/path/types.dart';
 import '../../settings/providers.dart';
 import '../export_import/export/export_flow_notifier.dart';
 import '../sources/providers.dart';
+import 'alert.dart';
 import 'failure.dart';
 import 'repo.dart';
 import 'repo_android.dart';
@@ -123,6 +127,9 @@ class AutoBackupDirectoryRecovery {
           (diagnostic?.requiresFolderAccess ?? false)) {
         failure.clear();
       }
+      unawaited(
+        ref.read(autoBackupAlertProvider.notifier).folderAccessRestored(),
+      );
       return true;
     } catch (error) {
       if (current()) {

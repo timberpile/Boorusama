@@ -87,6 +87,7 @@ internal class AndroidAppRuntime private constructor(
                 else -> result.notImplemented()
             }
         }
+        AutoBackupAlertStore(application).register(messenger, jobs)
         FlutterEngineCache.getInstance().put(ENGINE_ID, engine)
         engine.navigationChannel.setInitialRoute(firstActivityRoute ?: "/")
         engine.dartExecutor.executeDartEntrypoint(

@@ -74,6 +74,12 @@ void main() {
     await tester.pump();
 
     expect(launchCount, 1);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+
+    expect(launchCount, 1);
   });
 
   testWidgets('diagnostic context records injected network transports', (

@@ -16,6 +16,9 @@ class DownloadNotifications {
       _tapController = StreamController<String>.broadcast();
   static const _miteMiteSummaryId = 0x14400000;
   static const _miteMiteSummaryTag = 'mitemite.summary.v1';
+  static const autoBackupFailurePayload = 'auto_backup.failure.v1';
+  static const _autoBackupFailureId = 0x17300000;
+  static const _autoBackupFailureTag = 'auto_backup.failure';
 
   final AppPlatform platform;
   FlutterLocalNotificationsPlugin? _flutterLocalNotificationsPlugin;
@@ -25,6 +28,8 @@ class DownloadNotifications {
   final _activeBulkNotifications = <String>{};
   String? _launchPayload;
   String? _lastCapturedLaunchPayload;
+  int? _androidActivityId;
+  var _autoBackupLaunchCaptured = false;
 
   Stream<String> get tapStream => _tapController.stream;
   String? get launchPayload => _launchPayload;
@@ -67,6 +72,12 @@ class DownloadNotifications {
     final initialized = await plugin.initialize(
       settings: settings,
       onDidReceiveNotificationResponse: (response) {
+        if (response.payload == autoBackupFailurePayload) {
+          _autoBackupLaunchCaptured = true;
+          // An already initialized engine can receive a tap while the UI is
+          // still starting. Retain it until the navigation listener accepts it.
+          _launchPayload = autoBackupFailurePayload;
+        }
         if (_isMiteMiteSummary(response.id, response.payload)) {
           unawaited(
             _dismissMiteMiteGroup(
@@ -92,8 +103,14 @@ class DownloadNotifications {
 
   /// An Android engine started by work can initialize before an Activity has
   /// a launch intent. Recheck after the Activity attaches.
-  Future<void> captureAndroidLaunchNotification() async {
+  Future<void> captureAndroidLaunchNotification({
+    required int activityId,
+  }) async {
     if (platform != AppPlatform.android) return;
+    if (_androidActivityId != activityId) {
+      if (_androidActivityId != null) _autoBackupLaunchCaptured = false;
+      _androidActivityId = activityId;
+    }
     if (_initialization case final pending?) await pending;
     if (!_isInitialized) return;
     await _captureAndroidLaunchNotification(
@@ -110,8 +127,14 @@ class DownloadNotifications {
     if (!(launch?.didNotificationLaunchApp ?? false)) return;
     final response = launch?.notificationResponse;
     final payload = response?.payload;
-    if (payload == null || payload == _lastCapturedLaunchPayload) return;
-    _lastCapturedLaunchPayload = payload;
+    if (payload == null) return;
+    if (payload == autoBackupFailurePayload) {
+      if (_autoBackupLaunchCaptured) return;
+      _autoBackupLaunchCaptured = true;
+    } else {
+      if (payload == _lastCapturedLaunchPayload) return;
+      _lastCapturedLaunchPayload = payload;
+    }
     _launchPayload = payload;
     if (_isMiteMiteSummary(response?.id, payload)) {
       await _dismissMiteMiteGroup(
@@ -189,6 +212,62 @@ class DownloadNotifications {
     if (await android?.areNotificationsEnabled() ?? false) return true;
     if (!requestIfDenied) return false;
     return await android?.requestNotificationsPermission() ?? false;
+  }
+
+  Future<void> showAutoBackupFailure({
+    required String title,
+    required String body,
+    required String channelName,
+    required bool silent,
+  }) async {
+    if (!await requestDeviceNotificationPermission(requestIfDenied: false)) {
+      return;
+    }
+    final plugin = _flutterLocalNotificationsPlugin!;
+    final android = plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    await android?.createNotificationChannel(
+      AndroidNotificationChannel(autoBackupFailurePayload, channelName),
+    );
+    final channels = await android?.getNotificationChannels();
+    if (channels?.any(
+          (channel) =>
+              channel.id == autoBackupFailurePayload &&
+              channel.importance == Importance.none,
+        ) ??
+        false) {
+      return;
+    }
+    await plugin.show(
+      id: _autoBackupFailureId,
+      title: title,
+      body: body,
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(
+          autoBackupFailurePayload,
+          channelName,
+          tag: _autoBackupFailureTag,
+          ongoing: true,
+          autoCancel: false,
+          onlyAlertOnce: true,
+          silent: silent,
+          visibility: NotificationVisibility.private,
+          category: AndroidNotificationCategory.error,
+        ),
+      ),
+      payload: autoBackupFailurePayload,
+    );
+  }
+
+  Future<void> cancelAutoBackupFailure() async {
+    if (platform != AppPlatform.android) return;
+    await _ensureInitialized();
+    await _flutterLocalNotificationsPlugin!.cancel(
+      id: _autoBackupFailureId,
+      tag: _autoBackupFailureTag,
+    );
   }
 
   Future<bool> showMiteMiteNotification({

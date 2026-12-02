@@ -30,3 +30,32 @@ Integrate with the backup scheduler/service or a long-lived app-level observer, 
 - Tap opens the correct settings route; app restart and device reboot restore/clear appropriate state.
 - Valid folder repair or successful backup cancels; an unresolved failure remains visible; notification-denied path leaves in-app warning intact.
 - Exercise Android channel/notification permissions and duplicate-instance handling in tests where possible.
+
+## Implementation verification
+
+Automatic backups retain their launch trigger. The Android alert retains
+sanitized failure data in device-local storage. Successful current-folder
+backups and verified SAF permission repair clear the corresponding alert.
+
+The focused Flutter run passed 137 backup, navigation, download and MiteMite
+tests. Full Flutter analysis reported no issues. On API 37, renaming a synthetic
+SAF folder in Android Files revoked the grant. The next automatic attempt
+posted a single ongoing notification with generic text. Warm and cold taps
+opened Export and Import. With notification permission revoked, Android
+suppressed the notification and the stored diagnostic remained. Restoring
+permission brought back the same notification identity. The first launch after
+an Android reboot restored the alert with automatic backups disabled.
+Selecting a writable replacement folder cleared the stored failure and removed
+the notification while backups remained disabled.
+
+A signed x86_64 in-place upgrade from the published `v4.6.1-timberpile.4`
+retained the backup folder selected in the released app and wrote a backup using
+that folder grant. On another cold launch, the folder and successful backup
+status were still present. The test used a fresh ephemeral Android user. The
+local Maestro runner completed UI checks after the MCP connection dropped on
+reboot.
+
+Device verification on Android 12 and earlier remains pending. The available
+emulator images were API 36 or later. The device failure was triggered on app
+launch and the notification was used from Home. Failure during a backup already
+running when the app is backgrounded remains unverified on device.

@@ -30,6 +30,7 @@ import 'blacklists/providers.dart';
 import 'bookmarks/providers.dart';
 import 'boorus/booru/providers.dart';
 import 'boorus/engine/providers.dart';
+import 'backups/auto/alert.dart';
 import 'bootstrap/boorusama_runtime.dart';
 import 'cache/providers.dart';
 import 'configs/manage/providers.dart';
@@ -172,6 +173,10 @@ List<Override> buildBoorusamaOverrides(
   return [
     appFileSystemProvider.overrideWithValue(dependencies.fileSystem),
     appPlatformProvider.overrideWithValue(dependencies.platform),
+    if (dependencies.platform.isAndroid)
+      autoBackupAlertStoreProvider.overrideWithValue(
+        const AndroidAutoBackupAlertStore(),
+      ),
     nhentaiAvailableProvider.overrideWithValue(dependencies.platform.isAndroid),
     webViewUserAgentServiceProvider.overrideWithValue(
       dependencies.webViewUserAgentService,

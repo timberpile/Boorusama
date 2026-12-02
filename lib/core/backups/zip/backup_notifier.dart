@@ -1,3 +1,6 @@
+// Dart imports:
+import 'dart:async';
+
 // Package imports:
 import 'package:equatable/equatable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +15,7 @@ import '../../../foundation/picker.dart';
 import '../../../foundation/platform.dart';
 import '../../search/following_topics/providers.dart';
 import '../../settings/providers.dart';
+import '../auto/alert.dart';
 import '../auto/providers.dart';
 import '../auto/types.dart';
 import '../sources/providers.dart';
@@ -373,9 +377,12 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
   }) async {
     final keepAlive = ref.keepAlive();
     final failure = ref.read(autoBackupFailureProvider.notifier);
-    failure.clear();
-    final failureRevision = failure.revision;
+    final failureRevision = failure.invalidateOlderOperations();
     final logger = ref.read(loggerProvider);
+    bool ownsOutcome() =>
+        failure.revision == failureRevision &&
+        ref.read(settingsProvider).autoBackup.userSelectedPath ==
+            settings.userSelectedPath;
 
     final startTime = DateTime.now();
     final backupType = isManual ? 'manual auto' : 'automatic';
@@ -398,12 +405,13 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
         },
       );
 
-      if (result.success) {
-        logger.verbose(
-          'Backup.Auto',
-          'Auto backup completed successfully - updating last backup time',
-        );
+      if (!result.success) throw StateError('Backup did not complete');
 
+      logger.verbose(
+        'Backup.Auto',
+        'Auto backup completed successfully - updating last backup time',
+      );
+      try {
         // Merge completion metadata into current settings, not the job snapshot.
         await ref.read(settingsNotifierProvider.notifier).updateWith((s) {
           final current = s.autoBackup;
@@ -417,11 +425,12 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
             ),
           );
         });
-      } else {
-        logger.warn(
-          'Backup.Auto',
-          'Auto backup completed but with no success',
-        );
+      } catch (_) {
+        logger.warn('Backup.Auto', 'Could not save the last backup time');
+      }
+      if (ownsOutcome()) {
+        failure.clear();
+        unawaited(ref.read(autoBackupAlertProvider.notifier).backupSucceeded());
       }
 
       state = state.copyWith(
@@ -430,12 +439,16 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
         progress: 1,
       );
     } catch (e) {
-      final ownsFailure = failure.revision == failureRevision;
-      final reported = failure.report(e, revision: failureRevision);
-      if (!ownsFailure) {
+      if (!ownsOutcome()) {
         // A validated directory or newer diagnostic supersedes this operation.
         state = const BackupState(status: BackupStatus.idle);
         return;
+      }
+      final reported = failure.report(e, revision: failureRevision);
+      if (!isManual) {
+        unawaited(
+          ref.read(autoBackupAlertProvider.notifier).automaticFailed(reported),
+        );
       }
       final diagnostic = reported.diagnostic;
       logger.error('Backup.Auto', 'Auto backup failed: $diagnostic');

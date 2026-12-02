@@ -109,11 +109,13 @@ class _AndroidRuntime {
       final scope = await _scope;
       if (_activity != id) return;
       final container = scope.active;
-      if (container != null &&
-          container.exists(downloadNotificationsProvider)) {
-        await container
-            .read(downloadNotificationsProvider)
-            .captureAndroidLaunchNotification();
+      if (container != null) {
+        unawaited(
+          container
+              .read(downloadNotificationsProvider)
+              .captureAndroidLaunchNotification(activityId: id)
+              .catchError((Object _) {}),
+        );
       }
       if (_activity != id) return;
       await bootstrap.activateAndroidUi(scope.runtime);
