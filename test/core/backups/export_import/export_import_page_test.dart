@@ -221,7 +221,7 @@ final class _EmptyClipboard implements ExportClipboardPort {
   Future<String?> read() async => null;
 
   @override
-  Future<void> write(String value) async {}
+  Future<void> write(String value, {required bool sensitive}) async {}
 }
 
 final class _InvalidClipboard implements ExportClipboardPort {
@@ -234,7 +234,7 @@ final class _InvalidClipboard implements ExportClipboardPort {
   Future<String?> read() async => throw StateError('raw parser detail');
 
   @override
-  Future<void> write(String value) async {}
+  Future<void> write(String value, {required bool sensitive}) async {}
 }
 
 final class _RecordingPicker implements AppFilePicker {

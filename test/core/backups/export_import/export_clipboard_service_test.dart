@@ -8,12 +8,13 @@ import 'package:boorusama/foundation/filesystem.dart';
 
 void main() {
   late Directory directory;
-  const fs = IoFileSystem();
+  late _RecordingFileSystem fs;
   late _MemoryClipboard clipboard;
   late ExportClipboardService service;
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('export_clipboard_');
+    fs = _RecordingFileSystem();
     clipboard = _MemoryClipboard();
     service = ExportClipboardService(fs: fs, clipboard: clipboard);
   });
@@ -23,11 +24,19 @@ void main() {
     final source = '${directory.path}/source.bsexport';
     await fs.writeBytes(source, Uint8List.fromList([0, 1, 2, 250, 255]));
 
-    await service.copy(source, containsCredentials: false);
+    expect(
+      await service.copy(
+        source,
+        containsCredentials: false,
+        confirmSensitiveCopy: () async => fail('Unexpected confirmation'),
+      ),
+      ExportClipboardCopyResult.copied,
+    );
     final restored = await service.importToTemporaryFile();
 
     expect(await fs.readBytes(restored.path), await fs.readBytes(source));
     expect(clipboard.value, startsWith(kExportClipboardPrefix));
+    expect(clipboard.sensitive, isFalse);
     await restored.dispose();
     expect(await fs.directoryExists(restored.directoryPath), isFalse);
   });
@@ -43,23 +52,129 @@ void main() {
   );
 
   test(
-    'credentials and encoded payloads over one MiB cannot be copied',
+    'sensitive copy confirms every time before reading or writing',
     () async {
-      final small = '${directory.path}/small.bsexport';
-      final large = '${directory.path}/large.bsexport';
-      await fs.writeBytes(small, Uint8List(4));
-      await fs.writeBytes(large, Uint8List(800000));
+      final source = '${directory.path}/source.bsexport';
+      await fs.writeBytes(source, Uint8List.fromList([0, 1, 2]));
+      clipboard.value = 'previous clip';
 
-      expect(await service.canCopy(small, containsCredentials: true), isFalse);
-      expect(await service.canCopy(large, containsCredentials: false), isFalse);
+      expect(
+        await service.copy(
+          source,
+          containsCredentials: true,
+          confirmSensitiveCopy: () async {
+            expect(fs.payloadReads, 0);
+            expect(clipboard.value, 'previous clip');
+            return true;
+          },
+        ),
+        ExportClipboardCopyResult.copied,
+      );
+      expect(fs.payloadReads, 1);
+      expect(clipboard.sensitive, isTrue);
+      expect(clipboard.value, '${kExportClipboardPrefix}AAEC');
+
+      clipboard.value = 'new clip';
+      expect(
+        await service.copy(
+          source,
+          containsCredentials: true,
+          confirmSensitiveCopy: () async => false,
+        ),
+        ExportClipboardCopyResult.cancelled,
+      );
+      expect(fs.payloadReads, 1);
+      expect(clipboard.value, 'new clip');
     },
   );
+
+  for (final sensitive in [false, true]) {
+    test(
+      'preserves the encoded size boundary with sensitive=$sensitive',
+      () async {
+        final source = '${directory.path}/boundary.bsexport';
+        const maxBytes =
+            ((kExportClipboardMaxEncodedBytes -
+                    kExportClipboardPrefix.length) ~/
+                4) *
+            3;
+        await fs.writeBytes(source, Uint8List(maxBytes));
+        expect(await service.canCopy(source), isTrue);
+        expect(
+          await service.copy(
+            source,
+            containsCredentials: sensitive,
+            confirmSensitiveCopy: () async => true,
+          ),
+          ExportClipboardCopyResult.copied,
+        );
+        final previous = clipboard.value;
+        expect(
+          previous!.length,
+          maxBytes ~/ 3 * 4 + kExportClipboardPrefix.length,
+        );
+
+        await fs.writeBytes(source, Uint8List(maxBytes + 1));
+        expect(await service.canCopy(source), isFalse);
+        expect(
+          await service.copy(
+            source,
+            containsCredentials: sensitive,
+            confirmSensitiveCopy: () async => fail('Unexpected confirmation'),
+          ),
+          ExportClipboardCopyResult.tooLarge,
+        );
+        expect(clipboard.value, previous);
+        expect(fs.payloadReads, 1);
+      },
+    );
+  }
+
+  test('copy rechecks size if the file grows during confirmation', () async {
+    final source = '${directory.path}/source.bsexport';
+    await fs.writeBytes(source, Uint8List(3));
+    expect(
+      await service.copy(
+        source,
+        containsCredentials: true,
+        confirmSensitiveCopy: () async {
+          await fs.writeBytes(source, Uint8List(800000));
+          return true;
+        },
+      ),
+      ExportClipboardCopyResult.tooLarge,
+    );
+    expect(clipboard.value, isNull);
+  });
+
+  test('a missing export produces a safe failure result', () async {
+    expect(
+      await service.copy(
+        '${directory.path}/missing.bsexport',
+        containsCredentials: true,
+        confirmSensitiveCopy: () async => fail('Unexpected confirmation'),
+      ),
+      ExportClipboardCopyResult.failed,
+    );
+    expect(clipboard.value, isNull);
+  });
+}
+
+final class _RecordingFileSystem extends IoFileSystem {
+  var payloadReads = 0;
+
+  @override
+  Future<Uint8List> readBytes(String path) {
+    payloadReads++;
+    return super.readBytes(path);
+  }
 }
 
 final class _MemoryClipboard implements ExportClipboardPort {
   String? value;
   var detected = false;
   var readCount = 0;
+  bool? sensitive;
 
   @override
   Future<bool> containsExport() async => detected;
@@ -71,8 +186,9 @@ final class _MemoryClipboard implements ExportClipboardPort {
   }
 
   @override
-  Future<void> write(String value) async {
+  Future<void> write(String value, {required bool sensitive}) async {
     this.value = value;
+    this.sensitive = sensitive;
     detected = true;
   }
 }

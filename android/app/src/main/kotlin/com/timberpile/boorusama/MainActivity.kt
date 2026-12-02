@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.PersistableBundle
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -98,21 +99,17 @@ class MainActivity: FlutterFragmentActivity() {
             val mimeType = call.argument<String>("mimeType")
             when (call.method) {
                 "writeExport" -> {
-                    val text = call.argument<String>("text")
-                    if (mimeType != ReceivedExportChannel.EXPORT_MIME_TYPE || text == null) {
-                        result.error("invalid_export", "Missing export clipboard data", null)
-                    } else {
-                        clipboard.setPrimaryClip(
-                            ClipData(
-                                "Boorusama export",
-                                arrayOf(
-                                    ReceivedExportChannel.EXPORT_MIME_TYPE,
-                                    ClipDescription.MIMETYPE_TEXT_PLAIN,
-                                ),
-                                ClipData.Item(text),
-                            ),
-                        )
-                        result.success(null)
+                    try {
+                        val text = call.argument<String>("text")
+                        val sensitive = call.argument<Boolean>("sensitive")
+                        if (mimeType != ReceivedExportChannel.EXPORT_MIME_TYPE || text == null || sensitive == null) {
+                            result.error("invalid_export", null, null)
+                        } else {
+                            clipboard.setPrimaryClip(exportClipboardClip(text, sensitive))
+                            result.success(null)
+                        }
+                    } catch (_: RuntimeException) {
+                        result.error("clipboard_write_failed", null, null)
                     }
                 }
                 "containsExport" -> result.success(
@@ -141,5 +138,17 @@ class MainActivity: FlutterFragmentActivity() {
     companion object {
         private const val EXPORT_CLIPBOARD_CHANNEL =
             "com.timberpile.boorusama/export_clipboard"
+    }
+}
+
+internal fun exportClipboardClip(text: String, sensitive: Boolean): ClipData = ClipData(
+    "Boorusama export",
+    arrayOf(ReceivedExportChannel.EXPORT_MIME_TYPE, ClipDescription.MIMETYPE_TEXT_PLAIN),
+    ClipData.Item(text),
+).apply {
+    if (sensitive) {
+        description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
     }
 }

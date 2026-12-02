@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:boorusama/core/debug/src/logging/app_logger.dart';
+import 'package:boorusama/foundation/filesystem.dart';
 import 'package:boorusama/foundation/loggers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:boorusama/core/bookmarks/types.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +13,7 @@ import 'package:i18n/src/gen/strings.g.dart' show TranslationProvider;
 import 'package:oktoast/oktoast.dart';
 import 'package:kurumi/kurumi.dart';
 
+import 'package:boorusama/core/backups/export_import/clipboard/export_clipboard_service.dart';
 import 'package:boorusama/core/backups/export_import/export/export_flow_notifier.dart';
 import 'package:boorusama/core/backups/export_import/export/export_flow_page.dart';
 import 'package:boorusama/core/backups/export_import/models/export_item_presentation.dart';
@@ -1110,6 +1115,116 @@ void main() {
     );
     expect(find.text('Settings · Selected'), findsOneWidget);
   });
+
+  testWidgets('copying a full export requires confirmation every time', (
+    tester,
+  ) async {
+    final clipboard = _ExportCopyClipboard();
+    await _pumpReadyExport(tester, clipboard: clipboard, sensitive: true);
+    final copy = find.text('Copy as Base64');
+
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(find.text('Copy export with credentials?'), findsOneWidget);
+    expect(find.textContaining('Base64 is not encryption'), findsOneWidget);
+    expect(clipboard.writes, isEmpty);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(clipboard.writes, isEmpty);
+
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Copy'));
+    await tester.pumpAndSettle();
+    expect(clipboard.writes, [
+      (text: '${kExportClipboardPrefix}AAEC', sensitive: true),
+    ]);
+
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(find.text('Copy export with credentials?'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(clipboard.writes, hasLength(1));
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('credential-free copy has no confirmation', (tester) async {
+    final clipboard = _ExportCopyClipboard();
+    await _pumpReadyExport(tester, clipboard: clipboard, sensitive: false);
+
+    await tester.tap(find.text('Copy as Base64'));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy export with credentials?'), findsNothing);
+    expect(clipboard.writes.single.sensitive, isFalse);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('leaving the completion page cancels a pending clipboard write', (
+    tester,
+  ) async {
+    final clipboard = _ExportCopyClipboard();
+    final readStarted = Completer<void>();
+    final contents = Completer<Uint8List>();
+    await _pumpReadyExport(
+      tester,
+      clipboard: clipboard,
+      sensitive: true,
+      fs: _SmallExportFile(() {
+        readStarted.complete();
+        return contents.future;
+      }),
+    );
+    await tester.tap(find.text('Copy as Base64'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Copy'));
+    await tester.pumpAndSettle();
+    expect(readStarted.isCompleted, isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    contents.complete(Uint8List.fromList([0, 1, 2]));
+    await tester.pumpAndSettle();
+    expect(clipboard.writes, isEmpty);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('clipboard errors show only safe feedback', (tester) async {
+    const marker = 'synthetic-sensitive-error-details';
+    final debugMessages = <String>[];
+    final previousDebugPrint = debugPrint;
+    final logger = AppLogger();
+    addTearDown(logger.dispose);
+    final clipboard = _ExportCopyClipboard(error: StateError(marker));
+    debugPrint = (message, {wrapWidth}) {
+      if (message != null) debugMessages.add(message);
+    };
+    try {
+      await _pumpReadyExport(
+        tester,
+        clipboard: clipboard,
+        sensitive: true,
+        logger: logger,
+      );
+
+      await tester.tap(find.text('Copy as Base64'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Copy'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.text('Could not copy the export. Try again.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(marker), findsNothing);
+      expect(debugMessages.join('\n'), isNot(contains(marker)));
+      expect(logger.logs, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(seconds: 5));
+    } finally {
+      debugPrint = previousDebugPrint;
+    }
+  });
 }
 
 Widget _app(Widget child) => TranslationProvider(
@@ -1180,6 +1295,88 @@ ExportTemplate _savedTemplate(String id, String name) => ExportTemplate(
   fileNamePattern: '$id-{timestamp}',
   recommendedActions: const {'settings': ImportAction.merge},
 );
+
+Future<void> _pumpReadyExport(
+  WidgetTester tester, {
+  required _ExportCopyClipboard clipboard,
+  required bool sensitive,
+  AppLogger? logger,
+  AppFileSystem fs = const _SmallExportFile(),
+}) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        loggerProvider.overrideWithValue(logger ?? AppLogger()),
+        exportImportSourcesProvider.overrideWithValue(const []),
+        exportSelectionPresentationProvider.overrideWithValue(
+          const ExportSelectionPresentation(items: {}),
+        ),
+        exportFlowProvider.overrideWith(() => _ReadyExportNotifier(sensitive)),
+        exportClipboardServiceProvider.overrideWithValue(
+          ExportClipboardService(
+            fs: fs,
+            clipboard: clipboard,
+          ),
+        ),
+      ],
+      child: OKToast(
+        child: TranslationProvider(
+          child: const MaterialApp(home: ExportFlowPage()),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.ensureVisible(find.text('Copy as Base64'));
+}
+
+class _ReadyExportNotifier extends ExportFlowNotifier {
+  _ReadyExportNotifier(this.sensitive);
+
+  final bool sensitive;
+
+  @override
+  ExportFlowState build() => ExportFlowState(
+    isFull: sensitive,
+    nodes: const {},
+    includeCredentials: sensitive,
+    status: ExportFlowStatus.ready,
+    packagePath: 'fixture.bsexport',
+    packageContainsCredentials: sensitive,
+  );
+}
+
+class _SmallExportFile extends IoFileSystem {
+  const _SmallExportFile([this.read]);
+
+  final Future<Uint8List> Function()? read;
+
+  @override
+  Future<int> fileSize(String path) async => 3;
+
+  @override
+  Future<Uint8List> readBytes(String path) async =>
+      read?.call() ?? Uint8List.fromList([0, 1, 2]);
+}
+
+class _ExportCopyClipboard implements ExportClipboardPort {
+  _ExportCopyClipboard({this.error});
+
+  final Error? error;
+  final writes = <({String text, bool sensitive})>[];
+
+  @override
+  Future<bool> containsExport() async => false;
+
+  @override
+  Future<String?> read() async => null;
+
+  @override
+  Future<void> write(String value, {required bool sensitive}) async {
+    if (error case final error?) throw error;
+    writes.add((text: value, sensitive: sensitive));
+  }
+}
 
 class _FakeSource implements ExportImportSource {
   const _FakeSource([this.id = 'settings']);

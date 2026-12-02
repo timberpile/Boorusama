@@ -50,14 +50,19 @@ abstract class AppClipboard {
     return data?.text;
   }
 
-  static Future<void> copyExport(String encoded) async {
+  static Future<void> copyExport(
+    String encoded, {
+    required bool sensitive,
+  }) async {
     try {
       await _exportChannel.invokeMethod<void>('writeExport', {
         'mimeType': exportMimeType,
         'uti': exportUti,
         'text': encoded,
+        'sensitive': sensitive,
       });
     } on MissingPluginException {
+      if (sensitive && (isAndroid() || isApple() || isWindows())) rethrow;
       await copy(encoded);
     }
   }

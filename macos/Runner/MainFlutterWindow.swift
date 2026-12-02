@@ -60,14 +60,22 @@ private final class ExportClipboardChannel {
       let exportType = NSPasteboard.PasteboardType(Self.exportUTI)
       switch call.method {
       case "writeExport":
-        guard let text = arguments?["text"] as? String else {
+        guard let text = arguments?["text"] as? String,
+              let sensitive = arguments?["sensitive"] as? Bool else {
           result(FlutterError(code: "invalid_export", message: nil, details: nil))
           return
         }
-        pasteboard.clearContents()
-        pasteboard.declareTypes([exportType, .string], owner: nil)
-        pasteboard.setString(text, forType: exportType)
-        pasteboard.setString(text, forType: .string)
+        let item = NSPasteboardItem()
+        guard item.setString(text, forType: exportType),
+              item.setString(text, forType: .string) else {
+          result(FlutterError(code: "clipboard_write_failed", message: nil, details: nil))
+          return
+        }
+        pasteboard.prepareForNewContents(with: sensitive ? .currentHostOnly : [])
+        guard pasteboard.writeObjects([item]) else {
+          result(FlutterError(code: "clipboard_write_failed", message: nil, details: nil))
+          return
+        }
         result(nil)
       case "containsExport":
         result(pasteboard.availableType(from: [exportType]) != nil)

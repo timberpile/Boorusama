@@ -103,6 +103,7 @@ final class ExportFlowState {
     this.itemRecommendedActions = const {},
     this.loadedTemplateId,
     this.packagePath,
+    this.packageContainsCredentials,
     this.error,
   });
 
@@ -116,6 +117,7 @@ final class ExportFlowState {
       itemRecommendedActions = const {},
       loadedTemplateId = null,
       packagePath = null,
+      packageContainsCredentials = null,
       error = null;
 
   final bool isFull;
@@ -127,6 +129,7 @@ final class ExportFlowState {
   final Map<String, Map<String, ImportAction>> itemRecommendedActions;
   final String? loadedTemplateId;
   final String? packagePath;
+  final bool? packageContainsCredentials;
   final Object? error;
 
   ExportFlowState copyWith({
@@ -140,6 +143,7 @@ final class ExportFlowState {
     String? loadedTemplateId,
     bool clearLoadedTemplate = false,
     String? packagePath,
+    bool? packageContainsCredentials,
     Object? error,
     bool clearResult = false,
   }) => ExportFlowState(
@@ -158,6 +162,9 @@ final class ExportFlowState {
         ? null
         : loadedTemplateId ?? this.loadedTemplateId,
     packagePath: clearResult ? null : packagePath ?? this.packagePath,
+    packageContainsCredentials: clearResult
+        ? null
+        : packageContainsCredentials ?? this.packageContainsCredentials,
     error: clearResult ? null : error ?? this.error,
   );
 }
@@ -431,18 +438,19 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
       // Following can reload or fail while the filesystem prepares the output.
       // Resolve that generation immediately before selecting the full catalog.
       if (state.isFull) await ref.read(followingTopicsProvider.future);
-      final path = await ref
-          .read(exportServiceProvider)
-          .createPackage(
-            ExportRequest(
-              selection: selection(),
-              outputPath: outputPath,
-              includeCredentials: state.includeCredentials,
-              recommendedActions: state.recommendedActions,
-              itemRecommendedActions: state.itemRecommendedActions,
-            ),
-          );
-      state = state.copyWith(status: ExportFlowStatus.ready, packagePath: path);
+      final request = ExportRequest(
+        selection: selection(),
+        outputPath: outputPath,
+        includeCredentials: state.includeCredentials,
+        recommendedActions: state.recommendedActions,
+        itemRecommendedActions: state.itemRecommendedActions,
+      );
+      final path = await ref.read(exportServiceProvider).createPackage(request);
+      state = state.copyWith(
+        status: ExportFlowStatus.ready,
+        packagePath: path,
+        packageContainsCredentials: request.containsCredentials,
+      );
       return path;
     } catch (error, stackTrace) {
       ref

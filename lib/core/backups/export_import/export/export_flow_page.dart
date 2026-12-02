@@ -32,6 +32,10 @@ final exportClipboardServiceProvider = Provider<ExportClipboardService>((ref) {
   );
 });
 
+final _canCopyExportProvider = FutureProvider.autoDispose.family<bool, String>(
+  (ref, path) => ref.watch(exportClipboardServiceProvider).canCopy(path),
+);
+
 class ExportFlowPage extends ConsumerStatefulWidget {
   const ExportFlowPage({super.key});
 
@@ -844,6 +848,7 @@ class _ExportReady extends ConsumerStatefulWidget {
 
 class _ExportReadyState extends ConsumerState<_ExportReady> {
   late String _fileName;
+  var _copyInProgress = false;
 
   @override
   void initState() {
@@ -863,12 +868,10 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
   Widget build(BuildContext context) {
     final state = widget.state;
     final path = state.packagePath!;
-    final clipboard = ref.watch(exportClipboardServiceProvider);
+    final strings = context.t.settings.backup_and_restore.export_import;
     return FutureBuilder<bool>(
-      future: clipboard.canCopy(
-        path,
-        containsCredentials: state.includeCredentials,
-      ),
+      key: ValueKey(path),
+      future: ref.watch(_canCopyExportProvider(path).future),
       builder: (context, snapshot) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
@@ -942,39 +945,20 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
             ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
-              onPressed: snapshot.data ?? false
-                  ? () async {
-                      await clipboard.copy(
-                        path,
-                        containsCredentials: state.includeCredentials,
-                      );
-                      if (context.mounted) {
-                        Kurumi.showSuccessToast(
-                          context,
-                          context
-                              .t
-                              .settings
-                              .backup_and_restore
-                              .export_import
-                              .copied,
-                        );
-                      }
-                    }
+              onPressed: (snapshot.data ?? false) && !_copyInProgress
+                  ? _copy
                   : null,
               icon: const Icon(Icons.content_copy),
               label: Text(
-                context.t.settings.backup_and_restore.export_import.copy_base64,
+                strings.copy_base64,
               ),
             ),
-            if (snapshot.data == false) ...[
+            if (snapshot.data == false || snapshot.hasError) ...[
               const SizedBox(height: 8),
               Text(
-                context
-                    .t
-                    .settings
-                    .backup_and_restore
-                    .export_import
-                    .clipboard_unavailable,
+                snapshot.hasError
+                    ? strings.clipboard_export_read_failed
+                    : strings.clipboard_unavailable,
                 textAlign: TextAlign.center,
               ),
             ],
@@ -982,6 +966,84 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
         ),
       ),
     );
+  }
+
+  Future<void> _copy() async {
+    if (_copyInProgress) return;
+    final path = widget.state.packagePath!;
+    bool isCurrentExport() =>
+        mounted && ref.read(exportFlowProvider).packagePath == path;
+
+    setState(() => _copyInProgress = true);
+    final result = await ref
+        .read(exportClipboardServiceProvider)
+        .copy(
+          path,
+          containsCredentials: widget.state.packageContainsCredentials ?? true,
+          canWrite: isCurrentExport,
+          confirmSensitiveCopy: () async {
+            if (!isCurrentExport()) return false;
+            final confirmed = await _confirmClipboardCopy(context);
+            return confirmed && isCurrentExport();
+          },
+        );
+    if (!mounted) return;
+    setState(() => _copyInProgress = false);
+    if (!isCurrentExport()) return;
+    final strings = context.t.settings.backup_and_restore.export_import;
+    switch (result) {
+      case ExportClipboardCopyResult.copied:
+        Kurumi.showSuccessToast(context, strings.copied);
+      case ExportClipboardCopyResult.cancelled:
+        break;
+      case ExportClipboardCopyResult.tooLarge:
+        Kurumi.showErrorToast(context, strings.clipboard_unavailable);
+      case ExportClipboardCopyResult.failed:
+        Kurumi.showErrorToast(context, strings.clipboard_copy_failed);
+    }
+  }
+
+  Future<bool> _confirmClipboardCopy(BuildContext context) async {
+    final strings = context.t.settings.backup_and_restore.export_import;
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => KurumiDialog(
+            width: 420,
+            semanticLabel: strings.clipboard_confirmation_title,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    strings.clipboard_confirmation_title,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(strings.clipboard_confirmation_body),
+                  const SizedBox(height: 16),
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: Wrap(
+                      spacing: 8,
+                      children: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(context, false),
+                          child: Text(strings.cancel),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.pop(context, true),
+                          child: Text(strings.copy),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ) ??
+        false;
   }
 
   Future<void> _editFileName() async {

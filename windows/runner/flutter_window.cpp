@@ -1,9 +1,71 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
+#include <type_traits>
 
 #include "app_privacy_channel.h"
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+using ClipboardMemory =
+    std::unique_ptr<std::remove_pointer_t<HGLOBAL>, decltype(&GlobalFree)>;
+
+bool PublishClipboardData(UINT format, ClipboardMemory& data) {
+  if (!SetClipboardData(format, data.get())) {
+    return false;
+  }
+  data.release();  // Windows owns the memory after a successful transfer.
+  return true;
+}
+
+bool WriteSensitiveExport(HWND window, const std::string& text) {
+  const UINT exclude_format = RegisterClipboardFormatW(
+      L"ExcludeClipboardContentFromMonitorProcessing");
+  const int text_size =
+      MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), -1,
+                          nullptr, 0);
+  if (!exclude_format || text_size == 0) {
+    return false;
+  }
+
+  ClipboardMemory exclusion(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT,
+                                         sizeof(DWORD)),
+                            GlobalFree);
+  ClipboardMemory unicode_text(
+      GlobalAlloc(GMEM_MOVEABLE, sizeof(wchar_t) * text_size), GlobalFree);
+  if (!exclusion || !unicode_text) {
+    return false;
+  }
+
+  auto* destination = static_cast<wchar_t*>(GlobalLock(unicode_text.get()));
+  if (!destination) {
+    return false;
+  }
+  const int written =
+      MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), -1,
+                          destination, text_size);
+  GlobalUnlock(unicode_text.get());
+  if (written != text_size || !OpenClipboard(window)) {
+    return false;
+  }
+
+  const bool copied = EmptyClipboard() &&
+                      PublishClipboardData(exclude_format, exclusion) &&
+                      PublishClipboardData(CF_UNICODETEXT, unicode_text);
+  CloseClipboard();
+  return copied;
+}
+
+const flutter::EncodableValue* FindArgument(
+    const flutter::EncodableMap& arguments, const char* key) {
+  const auto match = arguments.find(flutter::EncodableValue(key));
+  return match == arguments.end() ? nullptr : &match->second;
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -34,6 +96,45 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
+  export_clipboard_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "com.timberpile.boorusama/export_clipboard",
+          &flutter::StandardMethodCodec::GetInstance());
+  export_clipboard_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        if (call.method_name() != "writeExport") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* arguments =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        if (!arguments) {
+          result->Error("invalid_export");
+          return;
+        }
+        const auto* sensitive =
+            std::get_if<bool>(FindArgument(*arguments, "sensitive"));
+        const auto* mime_type =
+            std::get_if<std::string>(FindArgument(*arguments, "mimeType"));
+        const auto* text =
+            std::get_if<std::string>(FindArgument(*arguments, "text"));
+        if (!sensitive || !text || !mime_type ||
+            *mime_type != "application/vnd.boorusama.export") {
+          result->Error("invalid_export");
+          return;
+        }
+        if (!*sensitive) {
+          result->NotImplemented();  // Use Flutter's ordinary clipboard path.
+          return;
+        }
+        if (WriteSensitiveExport(GetHandle(), *text)) {
+          result->Success();
+        } else {
+          result->Error("clipboard_write_failed");
+        }
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -47,6 +148,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (export_clipboard_channel_) {
+    export_clipboard_channel_->SetMethodCallHandler(nullptr);
+    export_clipboard_channel_.reset();
+  }
   app_privacy_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

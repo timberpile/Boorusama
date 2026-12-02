@@ -130,5 +130,5 @@ class _Clipboard implements ExportClipboardPort {
   @override
   Future<String?> read() async => null;
   @override
-  Future<void> write(String value) async {}
+  Future<void> write(String value, {required bool sensitive}) async {}
 }

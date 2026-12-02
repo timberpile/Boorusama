@@ -18,6 +18,9 @@ final class ExportRequest {
   final bool includeCredentials;
   final Map<String, ImportAction> recommendedActions;
   final Map<String, Map<String, ImportAction>> itemRecommendedActions;
+
+  bool get containsCredentials =>
+      selection.mode == ExportSelectionMode.full || includeCredentials;
 }
 
 class ExportService {
@@ -44,7 +47,7 @@ class ExportService {
       for (final id in selectedIds) currentSources[id]!,
     ]..sort((a, b) => a.priority.compareTo(b.priority));
     final full = request.selection.mode == ExportSelectionMode.full;
-    final includeCredentials = full || request.includeCredentials;
+    final includeCredentials = request.containsCredentials;
     final snapshots = <ExportSourceSnapshot>[];
     final sourceSelections = <String, ExportNodeSelection>{};
     for (final source in selected) {

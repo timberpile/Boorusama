@@ -113,5 +113,6 @@ class _Clipboard implements ExportClipboardPort {
   @override
   Future<String?> read() async => text;
   @override
-  Future<void> write(String value) async => throw UnsupportedError('Read only');
+  Future<void> write(String value, {required bool sensitive}) async =>
+      throw UnsupportedError('Read only');
 }
