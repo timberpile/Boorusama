@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import '../../../../selection/ordered_selection_controller.dart';
+import '../../../../navigation/destination_profile_scope.dart';
+import '../../../../navigation/navigation_controller.dart';
 
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,6 +39,7 @@ import '../../../options/search_option.dart';
 import '../../../options/search_options_section.dart';
 import '../../../options/search_suggestion_panel.dart';
 import '../../../selected_tags/providers.dart';
+import '../../../selected_tags/types.dart';
 import '../../../suggestions/providers.dart';
 import '../../../following_topics/types.dart';
 import '../../../following_topics/src/widgets/topic_follow_control.dart';
@@ -60,8 +65,15 @@ class SearchPageScaffold<T extends Post> extends ConsumerStatefulWidget {
     this.resultGridBuilder,
     this.nativeResultBuilder,
     this.preserveOriginalQuery = false,
+    this.siteLocal = false,
+    this.parseRawInput,
     this.searchRegionBuilder,
     this.landingViewBuilder,
+    this.refreshAtStart = true,
+    this.retainResultsOnRefresh = false,
+    this.showResultHeader = true,
+    this.gridHeaderBuilder,
+    this.onResultControllerCreated,
   });
 
   final Widget Function(
@@ -77,6 +89,10 @@ class SearchPageScaffold<T extends Post> extends ConsumerStatefulWidget {
   nativeResultBuilder;
 
   final SearchParams params;
+
+  /// Account lists use the search editor without exposing a public search link.
+  final bool siteLocal;
+  final List<TagSearchItem> Function(String)? parseRawInput;
   final bool preserveOriginalQuery;
 
   String? get initialQuery => params.query;
@@ -107,6 +123,15 @@ class SearchPageScaffold<T extends Post> extends ConsumerStatefulWidget {
   )?
   searchRegionBuilder;
   final Widget Function(SearchPageController controller)? landingViewBuilder;
+  final bool refreshAtStart;
+  final bool retainResultsOnRefresh;
+  final bool showResultHeader;
+  final Widget Function(
+    PostGridController<T>,
+    SelectionModeController,
+  )?
+  gridHeaderBuilder;
+  final ValueChanged<PostGridController<T>>? onResultControllerCreated;
 
   @override
   ConsumerState<SearchPageScaffold<T>> createState() =>
@@ -134,12 +159,14 @@ class _SearchPageScaffoldState<T extends Post>
     );
     _controller = SearchPageController(
       onSearch: () {
+        if (widget.siteLocal) return;
         ref
             .read(searchHistoryProvider.notifier)
             .addHistoryFromController(_tagsController, ref.readConfigAuth);
       },
       metatagExtractor: extractor,
       textMatchers: widget.textMatchers,
+      parseRawInput: widget.parseRawInput,
       tagsController: _tagsController,
       optionAliases: searchOptionAliasesFor(ref.readConfigAuth.booruType),
       optionKeys: ref
@@ -164,8 +191,27 @@ class _SearchPageScaffoldState<T extends Post>
               route.isCurrent &&
               route.impliesAppBarDismissal &&
               NavigationActivity.of(context)) {
+            final origin = DestinationScope.maybeOf(context)?.id;
+            final profile = ref.readConfig;
+            if (origin != null && origin.profileId != profile.id) {
+              // Commit the empty editor before attempting navigation, so a
+              // veto or a concurrently removed profile cannot restore a query.
+              _controller.commitSelection();
+              unawaited(
+                ref
+                    .read(navigationControllerProvider.notifier)
+                    .finishBrowseSearch(
+                      origin: origin,
+                      route: route,
+                      profileId: profile.id,
+                    ),
+              );
+              return;
+            }
             Navigator.of(context).pop();
+            return;
           }
+          _controller.commitSelection();
           return;
         }
         _controller.commitSelection();
@@ -186,6 +232,14 @@ class _SearchPageScaffoldState<T extends Post>
     });
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.siteLocal && !NavigationActivity.of(context)) {
+      _nativeSuggestions?.cancelPending();
+    }
+  }
+
   void _requestSuggestions() {
     if (!mounted) return;
     final config = ref.readConfigAuth;
@@ -197,12 +251,12 @@ class _SearchPageScaffoldState<T extends Post>
               .read(searchCapabilitiesProvider(config))
               .contextFor(query)
               ?.option;
-    final suggestions = ref.read(suggestionsNotifierProvider(config).notifier);
+    final suggestions = ref.read(suggestionsForAuthProvider(config).notifier);
     if (widget.preserveOriginalQuery) _nativeSuggestions = suggestions;
     suggestions.getSuggestions(
-      (option != null &&
+      option != null &&
               option.kind != SearchOptionKind.native &&
-              option.input != SearchOptionInput.text)
+              option.input != SearchOptionInput.text
           ? ''
           : query,
     );
@@ -397,13 +451,19 @@ class _SearchPageScaffoldState<T extends Post>
         searchSuggestions: DefaultSearchSuggestions(
           multiSelectController: _searchModeController,
           config: ref.watchConfigAuth,
+          siteLocal: widget.siteLocal,
         ),
+        siteLocal: widget.siteLocal,
+        refreshAtStart: widget.refreshAtStart,
+        retainResultsOnRefresh: widget.retainResultsOnRefresh,
+        gridHeaderBuilder: widget.gridHeaderBuilder,
         resultHeader: MultiValueListenableBuilder2(
           first: _controller.tagString,
           second: _tagsController,
           builder: (context, value, _) => ValueListenableBuilder(
             valueListenable: _postController,
-            builder: (context, postController, child) => postController != null
+            builder: (context, postController, child) =>
+                widget.showResultHeader && postController != null
                 ? LayoutBuilder(
                     builder: (context, constraints) => Column(
                       mainAxisSize: MainAxisSize.min,
@@ -436,40 +496,42 @@ class _SearchPageScaffoldState<T extends Post>
                                   const SizedBox.shrink(),
                               },
                             ),
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: constraints.maxWidth * 0.55,
-                              ),
-                              child: IntrinsicWidth(
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    SearchLinkShareMenu(
-                                      profileName: ref.watchConfig.name,
-                                      link: switch (_queryStructure) {
-                                        final structure? =>
-                                          BoorusamaSearchLink.fromTags(
+                            if (!widget.siteLocal)
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: constraints.maxWidth * 0.55,
+                                ),
+                                child: IntrinsicWidth(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SearchLinkShareMenu(
+                                        profileName: ref.watchConfig.name,
+                                        link: switch (_queryStructure) {
+                                          final structure? =>
+                                            BoorusamaSearchLink.fromTags(
+                                              auth: ref.watchConfigAuth,
+                                              tags: structure.typedTags,
+                                            ),
+                                          null => BoorusamaSearchLink.fromRaw(
                                             auth: ref.watchConfigAuth,
-                                            tags: structure.typedTags,
+                                            query: value,
                                           ),
-                                        null => BoorusamaSearchLink.fromRaw(
-                                          auth: ref.watchConfigAuth,
-                                          query: value,
-                                        ),
-                                      },
-                                    ),
-                                    Flexible(
-                                      child: ConstrainedBox(
-                                        constraints: BoxConstraints(
-                                          maxWidth: constraints.maxWidth * 0.55,
-                                        ),
-                                        child: followAction(value),
+                                        },
                                       ),
-                                    ),
-                                  ],
+                                      Flexible(
+                                        child: ConstrainedBox(
+                                          constraints: BoxConstraints(
+                                            maxWidth:
+                                                constraints.maxWidth * 0.55,
+                                          ),
+                                          child: followAction(value),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
                           ],
                         ),
                         topicFeedback(value),
@@ -485,13 +547,16 @@ class _SearchPageScaffoldState<T extends Post>
             widget.searchRegionBuilder?.call(_postController, _controller) ??
             DefaultSearchRegion(
               controller: _controller,
+              siteLocal: widget.siteLocal,
               initialQuery: widget.initialQuery,
               fromSearchBar: widget.params.fromSearchBar ?? false,
               postController: _postController,
             ),
         onPostControllerCreated: (controller) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _postController.value = controller;
+            if (!mounted) return;
+            _postController.value = controller;
+            widget.onResultControllerCreated?.call(controller);
           });
         },
       ),
@@ -559,9 +624,11 @@ class DefaultSearchRegion extends ConsumerWidget {
     this.innerSearchButton,
     this.initialQuery,
     this.fromSearchBar = false,
+    this.siteLocal = false,
     super.key,
   });
   final bool fromSearchBar;
+  final bool siteLocal;
   final SearchPageController controller;
   final ValueNotifier<PostGridController?> postController;
   final String? initialQuery;
@@ -582,6 +649,7 @@ class DefaultSearchRegion extends ConsumerWidget {
         tagList: SelectedTagListWithData(
           controller: controller.tagsController,
           config: ref.watchConfig,
+          siteLocal: siteLocal,
         ),
         innerSearchButton: innerSearchButton ?? const SizedBox.shrink(),
         initialQuery: initialQuery,
@@ -597,6 +665,7 @@ class DefaultSearchSuggestions extends ConsumerWidget {
     this.tagSuggestionConfig,
     this.tagSuggestions,
     this.allowRawQuery = true,
+    this.siteLocal = false,
     super.key,
   });
   final SelectionModeController multiSelectController;
@@ -604,6 +673,7 @@ class DefaultSearchSuggestions extends ConsumerWidget {
   final BooruConfigAuth? tagSuggestionConfig;
   final List<AutocompleteData> Function(String draft)? tagSuggestions;
   final bool allowRawQuery;
+  final bool siteLocal;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -638,6 +708,7 @@ class DefaultSearchSuggestions extends ConsumerWidget {
                         tagSuggestionConfig: tagSuggestionConfig,
                         tagSuggestions: tagSuggestions,
                         allowRawQuery: allowRawQuery,
+                        siteLocal: siteLocal,
                         controller: controller,
                         reverse: searchBarPosition == SearchBarPosition.bottom,
                       ),

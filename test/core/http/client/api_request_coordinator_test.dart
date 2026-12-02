@@ -4,6 +4,45 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Rule34Video serializes HTML starts and honors site cooldown', () {
+    fakeAsync((time) {
+      final coordinator = ApiRequestCoordinator(elapsed: () => time.elapsed);
+      final key = ApiQuotaKey.fromUri(Uri.https('rule34video.com'));
+      final starts = <Duration>[];
+      late ApiRequestPermit first;
+      coordinator.acquire(key).then((permit) {
+        first = permit;
+        starts.add(time.elapsed);
+      });
+      coordinator.acquire(key).then((permit) {
+        starts.add(time.elapsed);
+        permit.release();
+      });
+      time.flushMicrotasks();
+      first.release();
+      time.elapse(const Duration(seconds: 1));
+      expect(starts, [Duration.zero]);
+      time.elapse(const Duration(seconds: 1));
+      expect(starts, [Duration.zero, const Duration(seconds: 2)]);
+
+      coordinator.recordRateLimit(key, retryAfter: '5');
+      time.elapse(const Duration(seconds: 4));
+      expect(coordinator.cooldownRemaining(key), const Duration(seconds: 1));
+      var blocked = false;
+      coordinator
+          .acquire(key)
+          .then(
+            (permit) => permit.release(),
+            onError: (Object error) {
+              blocked = error is ApiCooldownException;
+            },
+          );
+      time.flushMicrotasks();
+      expect(blocked, isTrue);
+      coordinator.dispose();
+    });
+  });
+
   for (final (host, interval) in [
     ('api.rule34.xxx', const Duration(seconds: 2)),
     ('rule34.xxx', const Duration(seconds: 2)),

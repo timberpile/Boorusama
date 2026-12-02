@@ -398,3 +398,17 @@
         quick-profile:
           name: nhentai
           authentication: unnecessary
+
+- rule34video:
+    metadata:
+      id: 40
+      display-name: Rule34Video
+      post-count-method: search
+      single-site: true
+      can-download-multiple-files: false
+    protocol: https_1
+    sites:
+      - url: https://rule34video.com/
+        quick-profile:
+          name: Rule34Video
+          authentication: unnecessary

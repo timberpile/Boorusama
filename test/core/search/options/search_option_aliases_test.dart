@@ -115,8 +115,9 @@ void main() {
       of: find.byType(BottomSheet),
       matching: find.byType(ListView),
     );
+    final row = find.byKey(const ValueKey('search-option.catalog.pixiv_id'));
     await tester.scrollUntilVisible(
-      find.text('pixiv_id'),
+      row,
       400,
       scrollable: find.descendant(
         of: catalogList,
@@ -124,12 +125,11 @@ void main() {
       ),
       maxScrolls: 100,
     );
-    expect(find.text('pixiv'), findsNothing);
-    expect(find.text('pixiv_id'), findsOneWidget);
-    final row = find.ancestor(
-      of: find.text('pixiv_id'),
-      matching: find.byType(ListTile),
+    expect(
+      find.byKey(const ValueKey('search-option.catalog.pixiv')),
+      findsNothing,
     );
+    expect(row, findsOneWidget);
     await tester.tap(
       find.descendant(
         of: row,

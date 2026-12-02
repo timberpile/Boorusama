@@ -73,6 +73,8 @@ class BooruVideo extends ConsumerStatefulWidget {
     this.fileSize,
     this.shouldInitialize = true,
     this.sourceLoader,
+    this.errorBuilder,
+    this.preservePositionOnSourceChange = false,
     @visibleForTesting this.playerDisposer,
     @visibleForTesting this.playerFactory,
   });
@@ -99,6 +101,8 @@ class BooruVideo extends ConsumerStatefulWidget {
   final CacheDelayCallback? cacheDelay;
   final bool shouldInitialize;
   final PreparedVideoSourceLoader? sourceLoader;
+  final WidgetBuilder? errorBuilder;
+  final bool preservePositionOnSourceChange;
   final PlayerDisposer? playerDisposer;
   final BooruPlayer Function(VideoPlayerEngine engine)? playerFactory;
 
@@ -134,7 +138,9 @@ class _BooruVideoState extends ConsumerState<BooruVideo> {
   );
 
   VideoPlayerState get _currentState => VideoPlayerState.fromPlayerState(
-    player: _player,
+    player: widget.preservePositionOnSourceChange && _error != null
+        ? null
+        : _player,
     error: _error,
     thumbnailUrl: widget.thumbnailUrl,
     isBuffering: _isBuffering,
@@ -230,6 +236,12 @@ class _BooruVideoState extends ConsumerState<BooruVideo> {
 
   Future<void> _initializePlayer() async {
     if (!mounted || _isDisposing) return;
+    final previousPosition = widget.preservePositionOnSourceChange
+        ? _player?.position
+        : null;
+    final previousPlaying = widget.preservePositionOnSourceChange
+        ? _player?.isPlaying
+        : null;
     final generation = ++_sourceGeneration;
     _sourceCancellation?.cancel('Video source replaced');
     _sourceFailureSubscription?.cancel().ignore();
@@ -340,7 +352,7 @@ class _BooruVideoState extends ConsumerState<BooruVideo> {
 
         try {
           if (_player case final player?) {
-            final previouslyPlaying = player.isPlaying;
+            final previouslyPlaying = previousPlaying ?? player.isPlaying;
 
             await player.switchUrl(
               source,
@@ -353,8 +365,19 @@ class _BooruVideoState extends ConsumerState<BooruVideo> {
             await player.setLooping(true);
             if (!current()) return;
 
-            if (previouslyPlaying && mounted && !_isDisposing) {
+            if (previousPosition case final position?
+                when position > Duration.zero && position < player.duration) {
+              await player.seek(position);
+              if (!current()) return;
+            }
+
+            if (previouslyPlaying) {
               await player.play();
+              if (!current()) return;
+            } else if (widget.preservePositionOnSourceChange &&
+                player.isPlaying) {
+              await player.pause();
+              if (!current()) return;
             }
           } else {
             return;
@@ -424,6 +447,11 @@ class _BooruVideoState extends ConsumerState<BooruVideo> {
       await player.setPlaybackSpeed(widget.speed);
       await player.setLooping(true);
       if (!current()) return;
+      if (previousPosition case final position?
+          when position > Duration.zero && position < player.duration) {
+        await player.seek(position);
+        if (!current()) return;
+      }
 
       _log(
         widget.logger?.debug,
@@ -472,6 +500,9 @@ class _BooruVideoState extends ConsumerState<BooruVideo> {
         _sourceNeedsInitialization = false;
         setState(() {});
         widget.onVideoPlayerCreated?.call(player);
+        if (widget.onVideoPlayerCreated == null && (previousPlaying ?? false)) {
+          await player.play();
+        }
         if (useLocalFallback) reportProgress(player.position);
 
         if (oldPlayer != null) {
@@ -733,6 +764,39 @@ class _BooruVideoState extends ConsumerState<BooruVideo> {
     );
   }
 
+  Widget _buildReadyMedia(VideoPlayerReady ready) {
+    final player = ready.player;
+    Widget media(double ratio, {double? nativeRatio}) => _buildMedia(
+      player: player,
+      thumbnailUrl: ready.thumbnailUrl,
+      posterAspectRatio: nativeRatio ?? _readyPosterAspectRatio(player, ratio),
+      videoAspectRatio: ratio,
+      isBuffering: ready.isBuffering,
+    );
+    if (!widget.preservePositionOnSourceChange) {
+      return media(ready.aspectRatio);
+    }
+    // Fit both surfaces to the decoded frame as soon as its size is known.
+    // The thumbnail can have different dimensions from the video.
+    return ValueListenableBuilder<bool>(
+      valueListenable: player.firstFrameRendered,
+      builder: (_, rendered, _) {
+        final ratio = player.aspectRatio;
+        final nativeSizeKnown =
+            rendered &&
+            !_isPreparingSource &&
+            !_sourceNeedsInitialization &&
+            (player.width ?? 0) > 0 &&
+            (player.height ?? 0) > 0 &&
+            ratio.isFinite &&
+            ratio > 0;
+        return nativeSizeKnown
+            ? media(ratio, nativeRatio: ratio)
+            : media(ready.aspectRatio);
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ContentMediaOutcome(
@@ -744,29 +808,20 @@ class _BooruVideoState extends ConsumerState<BooruVideo> {
       },
       child: Center(
         child: switch (_currentState) {
-          VideoPlayerReady(
-            :final player,
-            :final thumbnailUrl,
-            :final isBuffering,
-            :final aspectRatio,
-          ) =>
-            _buildMedia(
-              player: player,
-              thumbnailUrl: thumbnailUrl,
-              posterAspectRatio: _readyPosterAspectRatio(player, aspectRatio),
-              videoAspectRatio: aspectRatio,
-              isBuffering: isBuffering,
-            ),
+          final VideoPlayerReady ready => _buildReadyMedia(ready),
           VideoPlayerUnsupported() => VideoPlayerErrorContainer(
             title: context.t.video_player.engine_not_supported,
             subtitle: context.t.video_player.change_video_player_engine_request,
             onOpenSettings: widget.onOpenSettings,
           ),
-          VideoPlayerError(:final error) => VideoPlayerErrorContainer(
-            title: error,
-            subtitle: context.t.video_player.change_video_player_engine_suggest,
-            onOpenSettings: widget.onOpenSettings,
-          ),
+          VideoPlayerError(:final error) =>
+            widget.errorBuilder?.call(context) ??
+                VideoPlayerErrorContainer(
+                  title: error,
+                  subtitle:
+                      context.t.video_player.change_video_player_engine_suggest,
+                  onOpenSettings: widget.onOpenSettings,
+                ),
           VideoPlayerLoadingWithThumbnail(
             :final thumbnailUrl,
             :final aspectRatio,

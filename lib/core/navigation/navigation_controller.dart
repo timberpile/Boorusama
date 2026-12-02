@@ -147,6 +147,44 @@ class NavigationController extends Notifier<NavigationPreferences> {
     }
   }
 
+  Future<bool> finishBrowseSearch({
+    required DestinationId origin,
+    required Route<dynamic> route,
+    required String profileId,
+  }) async {
+    final registry = binding;
+    final target = DestinationId.browse(profileId);
+    if (registry == null ||
+        _selecting ||
+        origin.kind != DestinationKind.browse ||
+        registry.branchFor(target) == null ||
+        ref.read(navigationChromeProvider).selectionActive) {
+      return false;
+    }
+    _selecting = true;
+    try {
+      if (!await registry.dismissBrowseSearch(origin, route)) return false;
+      if (!identical(binding, registry) ||
+          registry.currentDestination != origin) {
+        return false;
+      }
+      final config = ref
+          .read(booruConfigProvider)
+          .where((p) => p.id == profileId)
+          .firstOrNull;
+      if (config == null ||
+          !registry.select(target, location: Uri.parse(target.location))) {
+        return false;
+      }
+      state = state.selectBrowse(profileId);
+      ref.read(navigationChromeProvider.notifier).show();
+      await ref.read(currentBooruConfigProvider.notifier).update(config);
+      return true;
+    } finally {
+      _selecting = false;
+    }
+  }
+
   Future<bool> selectBrowseProfile(
     String id, {
     Uri? location,

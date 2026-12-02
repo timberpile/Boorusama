@@ -75,6 +75,7 @@ final class PostGridItemAdditions {
     this.disablePostInteraction = false,
     this.hideScore = false,
     this.imageAspectRatio,
+    this.title,
   });
 
   static const empty = PostGridItemAdditions();
@@ -85,6 +86,7 @@ final class PostGridItemAdditions {
   final bool disablePostInteraction;
   final bool hideScore;
   final double? imageAspectRatio;
+  final String? title;
 }
 
 class PostGridItem extends ConsumerWidget {
@@ -324,6 +326,7 @@ class PostGridItem extends ConsumerWidget {
       quickActionButton: effectiveQuickAction,
       autoScrollOptions: autoScrollOptions,
       score: resolvedAdditions.hideScore ? null : post.score,
+      title: resolvedAdditions.title,
       image: image,
       leadingIcons: leadingIcons,
       blockOverlay: effectiveBlockOverlay,

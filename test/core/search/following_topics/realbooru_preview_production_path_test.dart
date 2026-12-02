@@ -129,6 +129,7 @@ void main() {
             structure: topic.queryStructure,
             revision: topic.runtimeRevision,
             attemptedAt: topic.lastAttemptAt,
+            baselineTopicId: null,
           );
           final provider = untrackedTopicPreviewProvider(key);
           final listener = harness.container.listen(provider, (_, _) {});

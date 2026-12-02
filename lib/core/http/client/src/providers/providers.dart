@@ -34,7 +34,8 @@ final apiRequestCoordinatorProvider = Provider<ApiRequestCoordinator>((ref) {
 
 final defaultDioProvider = Provider.family<Dio, BooruConfigAuth>((ref, config) {
   if (config.anonymousReadScope case final scope?) return scope.dio;
-  if (config.booruType == BooruType.nhentai) {
+  if (config.booruType == BooruType.nhentai ||
+      config.booruType == BooruType.rule34video) {
     return ref.watch(dioForWidgetProvider(config));
   }
   final ddosProtectionHandler = ref.watch(httpDdosProtectionBypassProvider);
@@ -83,7 +84,8 @@ final genericDioProvider = Provider<Dio>(
 final mediaOverrideDioProvider = Provider.autoDispose
     .family<Dio, BooruConfigAuth>((ref, config) {
       if (config.anonymousReadScope case final scope?) return scope.dio;
-      if (config.booruType == BooruType.nhentai) {
+      if (config.booruType == BooruType.nhentai ||
+          config.booruType == BooruType.rule34video) {
         return ref.watch(dioForWidgetProvider(config));
       }
       final dio = newDio(
@@ -143,6 +145,12 @@ final userAgentProvider = Provider.family<String, BooruConfigAuth>(
 final httpHeadersProvider =
     Provider.family<Map<String, String>, BooruConfigAuth>(
       (ref, config) {
+        if (config.booruType == BooruType.rule34video) {
+          return {
+            AppHttpHeaders.userAgentHeader: ref.watch(defaultUserAgentProvider),
+            'Referer': 'https://rule34video.com/',
+          };
+        }
         if (config.anonymousReadScope != null ||
             config.booruType == BooruType.nhentai) {
           return {

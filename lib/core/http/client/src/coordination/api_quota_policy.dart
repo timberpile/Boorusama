@@ -102,6 +102,20 @@ final class ApiQuotaPolicy {
 
   factory ApiQuotaPolicy.forOrigin(ApiQuotaKey key) {
     if (key.scheme != 'https' || key.port != 443) return fallback;
+    // Application pacing for explicitly opened listings and video details.
+    if (key.host == 'rule34video.com') {
+      return const ApiQuotaPolicy(
+        maxInFlight: 1,
+        maxPassiveInFlight: 1,
+        serverRules: [
+          ApiRateRule(
+            windows: [
+              ApiStartWindow(capacity: 1, duration: Duration(seconds: 2)),
+            ],
+          ),
+        ],
+      );
+    }
     // Application pacing for maintenance, rather than a claimed server quota.
     if (key.host == 'rule34.xxx' || key.host == 'api.rule34.xxx') {
       return const ApiQuotaPolicy(

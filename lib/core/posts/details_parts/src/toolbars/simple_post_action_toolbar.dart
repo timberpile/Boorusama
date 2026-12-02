@@ -30,15 +30,19 @@ class SimplePostActionToolbar<T extends Post> extends ConsumerWidget {
     super.key,
     this.onDownload,
     this.maxVisibleButtons,
+    this.pinMediaActions = true,
     this.favoriteActions = const [],
+    this.voteActions = const [],
   });
 
   final T post;
   final int? maxVisibleButtons;
+  final bool pinMediaActions;
   final void Function(Post post)? onDownload;
   final void Function() onStartSlideshow;
   final FavoritePostButton? favoriteButton;
   final List<ButtonData> favoriteActions;
+  final List<ButtonData> voteActions;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -80,15 +84,18 @@ class SimplePostActionToolbar<T extends Post> extends ConsumerWidget {
                 widget: btn,
                 onTap: favoriteAction,
                 enabled: favoriteAction != null,
-                title: (btn.isFaved ?? false)
-                    ? context.t.post.action.unfavorite
-                    : context.t.post.action.favorite,
+                title:
+                    btn.tooltip ??
+                    ((btn.isFaved ?? false)
+                        ? context.t.post.action.unfavorite
+                        : context.t.post.action.favorite),
                 icon: Icon(
                   (btn.isFaved ?? false)
                       ? Icons.favorite
                       : Icons.favorite_border,
                 ),
               ),
+            ...voteActions,
             ViewerToolbarButtonData(
               action: ViewerToolbarAction.bookmark,
               required: true,
@@ -113,7 +120,8 @@ class SimplePostActionToolbar<T extends Post> extends ConsumerWidget {
             if (downloadAction != null)
               ViewerToolbarButtonData(
                 action: ViewerToolbarAction.download,
-                required: scoped?.groupBookmarkButton == null,
+                required:
+                    pinMediaActions && scoped?.groupBookmarkButton == null,
                 widget: DownloadPostButton(
                   post: post,
                   download: downloadAction,
@@ -130,7 +138,7 @@ class SimplePostActionToolbar<T extends Post> extends ConsumerWidget {
               ),
             ViewerToolbarButtonData(
               action: ViewerToolbarAction.share,
-              required: scoped?.groupBookmarkButton == null,
+              required: pinMediaActions && scoped?.groupBookmarkButton == null,
               widget: share,
               onTap: share.action(context, ref),
               title: context.t.post.action.share,

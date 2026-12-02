@@ -1,3 +1,6 @@
+import 'package:collection/collection.dart';
+
+import '../../../../boorus/booru/types.dart';
 import '../../../../posts/post/types.dart';
 import '../types/following_topic.dart';
 import '../types/feed_history_end.dart';
@@ -15,12 +18,13 @@ class FeedHistorySession {
     this.confirmExhaustion,
     this.onExhausted,
   }) : _cursors = [
-         for (final source in sources) _FeedCursor(source, recent),
+         for (final (index, source) in sources.indexed)
+           _FeedCursor(source, index, recent),
        ],
        _recent = List.unmodifiable(recent),
        _fetchPage = fetchPage,
        _knownIds = recent.map(_postIdentity).toSet(),
-       _oldestRecent = recent.isEmpty ? null : recent.last.createdAt;
+       _oldestRecent = recent.map((post) => post.createdAt).nonNulls.lastOrNull;
 
   final List<_FeedCursor> _cursors;
   final List<Post> _recent;
@@ -31,6 +35,7 @@ class FeedHistorySession {
   final DateTime? _oldestRecent;
   final Map<int, PostResult<Post>> _loadedPages = {};
   final List<Post> _pendingPosts = [];
+  final _sitePositions = <String, (int, int)>{};
   var _initialized = false;
   var recoveryRevision = 0;
   var _disposed = false;
@@ -77,6 +82,21 @@ class FeedHistorySession {
     _disposed = true;
     _pendingPosts.clear();
     _loadedPages.clear();
+    _sitePositions.clear();
+  }
+
+  int comparePosts(Post left, Post right) {
+    final dated = _compareDateAvailability(left, right);
+    if (dated != 0) return dated;
+    final a = _sitePositions[_postIdentity(left)];
+    final b = _sitePositions[_postIdentity(right)];
+    if (a != null || b != null) {
+      if (a == null) return 1;
+      if (b == null) return -1;
+      final source = a.$1.compareTo(b.$1);
+      return source == 0 ? a.$2.compareTo(b.$2) : source;
+    }
+    return compareFeedHistoryPosts(left, right);
   }
 
   Future<PostResult<Post>> load(int page) async {
@@ -102,14 +122,31 @@ class FeedHistorySession {
           .where((cursor) => cursor.current != null)
           .toList();
       if (available.isEmpty) break;
-      available.sort(
-        (left, right) => compareFeedHistoryPosts(left.current!, right.current!),
-      );
+      available.sort((left, right) {
+        final a = left.current!;
+        final b = right.current!;
+        final dated = _compareDateAvailability(a, b);
+        if (dated != 0) return dated;
+        return a.createdAt == null
+            ? left.index.compareTo(right.index)
+            : compareFeedHistoryPosts(a, b);
+      });
       final cursor = available.first;
       final post = cursor.current!;
       cursor.offset++;
-      if (_knownIds.add(_postIdentity(post)) &&
-          (_oldestRecent == null || !post.createdAt!.isAfter(_oldestRecent))) {
+      final identity = _postIdentity(post);
+      final date = post.createdAt;
+      if (date == null) {
+        final position = cursor.sitePosition++;
+        final prior = _sitePositions[identity];
+        if (prior == null || cursor.index < prior.$1) {
+          _sitePositions[identity] = (cursor.index, position);
+        }
+      }
+      if (_knownIds.add(identity) &&
+          (date == null ||
+              _oldestRecent == null ||
+              !date.isAfter(_oldestRecent))) {
         posts.add(post);
       }
     }
@@ -146,7 +183,11 @@ class FeedHistorySession {
           final confirmed =
               confirmExhaustion?.call(cursor.source, cursor.page, result) ??
               false;
-          if (result.posts.any((post) => post.createdAt == null)) {
+          if (result.posts.any(
+            (post) =>
+                post.createdAt == null &&
+                post.origin.booruType != BooruType.rule34video,
+          )) {
             throw StateError('History dates unavailable');
           }
           if (result.posts.isNotEmpty &&
@@ -155,10 +196,11 @@ class FeedHistorySession {
               )) {
             throw StateError('History pagination did not advance');
           }
-          cursor.posts = [
-            for (final post in result.posts)
-              if (post.createdAt != null) post,
-          ]..sort(compareFeedHistoryPosts);
+          cursor.posts = result.posts.toList();
+          // Rule34Video listing order is the only chronology it supplies.
+          if (cursor.posts.every((post) => post.createdAt != null)) {
+            cursor.posts.sort(compareFeedHistoryPosts);
+          }
           cursor.offset = 0;
           if (cursor.posts.isNotEmpty) {
             cursor.oldestIdentity = _postIdentity(cursor.posts.last);
@@ -213,7 +255,7 @@ String _postIdentity(Post post) {
 }
 
 class _FeedCursor {
-  _FeedCursor(this.source, List<Post> recent) {
+  _FeedCursor(this.source, this.index, List<Post> recent) {
     final end = source.historyEnd;
     if (end != null &&
         (end.oldestPostIdentity == null ||
@@ -226,6 +268,8 @@ class _FeedCursor {
   }
 
   final FollowingTopic source;
+  final int index;
+  var sitePosition = 0;
   var page = 1;
   var offset = 0;
   var hasMore = true;
@@ -237,6 +281,9 @@ class _FeedCursor {
 
   Post? get current => offset < posts.length ? posts[offset] : null;
 }
+
+int _compareDateAvailability(Post left, Post right) =>
+    (left.createdAt == null ? 1 : 0).compareTo(right.createdAt == null ? 1 : 0);
 
 /// Deterministic across sources with colliding numeric post IDs.
 int compareFeedHistoryPosts(Post left, Post right) {

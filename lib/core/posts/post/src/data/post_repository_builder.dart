@@ -18,6 +18,7 @@ class PostRepositoryBuilder<T extends Post>
     required this.tagComposer,
     this.fetchFromController,
     this.onConsumePreparedPosts,
+    this.splitQuery,
   });
 
   final Future<void> Function(List<T>)? onConsumePreparedPosts;
@@ -30,6 +31,7 @@ class PostRepositoryBuilder<T extends Post>
   final PostSingleFutureFetcher<T> fetchSingle;
   final PostFutureControllerFetcher<T>? fetchFromController;
   final Future<ImageListingSettings> Function() getSettings;
+  final List<String> Function(String)? splitQuery;
   @override
   final TagQueryComposer tagComposer;
 
@@ -42,7 +44,9 @@ class PostRepositoryBuilder<T extends Post>
   }) => TaskEither.Do(($) async {
     final lim = limit ?? (await getSettings()).postsPerPage;
 
-    final newTags = tags.isEmpty ? <String>[] : tags.split(' ');
+    final newTags = tags.isEmpty
+        ? <String>[]
+        : splitQuery?.call(tags) ?? tags.split(' ');
 
     final tags2 = tagComposer.compose(newTags);
 

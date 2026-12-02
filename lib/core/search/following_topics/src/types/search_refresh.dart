@@ -19,6 +19,12 @@ enum SearchRefreshErrorKind {
   rateLimited,
 }
 
+typedef OrderedSearchWindow = ({
+  List<int> ids,
+  int newCount,
+  bool hasGap,
+});
+
 class SearchRefreshCommit extends Equatable {
   SearchRefreshCommit({
     required this.topicId,
@@ -35,6 +41,8 @@ class SearchRefreshCommit extends Equatable {
     this.expectedFeedGenerations,
     this.delta = false,
     this.truncated = false,
+    this.orderedWindow,
+    this.resolvedQuery,
     this.canCommit,
     bool automatic = false,
     this.automaticResolver,
@@ -51,6 +59,8 @@ class SearchRefreshCommit extends Equatable {
   final Map<String, int>? expectedFeedGenerations;
   final bool delta;
   final bool truncated;
+  final OrderedSearchWindow? orderedWindow;
+  final String? resolvedQuery;
   final String topicId;
   final DateTime expectedCreatedAt;
   final int expectedRevision;
@@ -80,6 +90,8 @@ class SearchRefreshCommit extends Equatable {
     expectedFeedGenerations,
     delta,
     truncated,
+    orderedWindow,
+    resolvedQuery,
     canCommit,
     automatic,
   ];

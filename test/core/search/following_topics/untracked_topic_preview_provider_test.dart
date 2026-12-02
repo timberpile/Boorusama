@@ -31,6 +31,7 @@ UntrackedTopicPreviewKey _key({
   structure: structure,
   revision: revision,
   attemptedAt: attemptedAt,
+  baselineTopicId: null,
 );
 
 void main() {

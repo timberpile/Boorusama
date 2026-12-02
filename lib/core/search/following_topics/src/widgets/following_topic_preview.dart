@@ -1,3 +1,5 @@
+import '../../../../../boorus/rule34video/rule34video_repository.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
@@ -12,8 +14,8 @@ import '../providers/untracked_topic_preview_provider.dart';
 import '../types/following_topic.dart';
 import '../types/search_refresh.dart';
 
-/// Preview errors are presentation state; they never update the Topic's
-/// tracking error, checkpoint, last-success timestamp, or unread counters.
+/// Displays saved previews or loads previews for the visible Topic.
+/// Rule34Video can establish its tracking baseline through the shared refresh.
 class FollowingTopicPreview extends ConsumerWidget {
   const FollowingTopicPreview({
     required this.topic,
@@ -33,6 +35,10 @@ class FollowingTopicPreview extends ConsumerWidget {
     if (fallback case final preview?) return preview;
     final resolved = ref.watch(followingTopicConfigProvider(topic.id));
     final owner = resolved?.auth == auth ? resolved : null;
+    if (auth.booruType == BooruType.rule34video &&
+        (owner == null || !rule34VideoAllowsExplicit(owner.search.filter))) {
+      return const SizedBox.shrink();
+    }
     if (auth.booruType == BooruType.nhentai) {
       if (owner == null ||
           !NavigationActivity.of(context) ||
@@ -56,7 +62,12 @@ class FollowingTopicPreview extends ConsumerWidget {
     final stored = topic.previews
         .map((preview) => preview.thumbnailUrl)
         .toList();
-    if (key == null) return _images(stored);
+    if (key == null ||
+        (key.baselineTopicId != null &&
+            (!NavigationActivity.of(context) ||
+                !(ModalRoute.isCurrentOf(context) ?? true)))) {
+      return _images(stored);
+    }
 
     final public = key.config.anonymousReadScope != null;
     final previews = ref.watch(untrackedTopicPreviewProvider(key));
@@ -89,6 +100,7 @@ class FollowingTopicPreview extends ConsumerWidget {
         // A locally followed Topic need not have attempted tracking yet.
         // Do not duplicate the card's persisted unsupported notice.
         if (!public &&
+            key.baselineTopicId == null &&
             topic.lastErrorKind != SearchRefreshErrorKind.unsupported)
           Text(
             context.t.following_topics.error_unsupported,

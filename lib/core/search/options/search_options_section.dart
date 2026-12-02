@@ -6,6 +6,7 @@ import 'package:kurumi/material.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../../boorus/rule34video/search/options.dart';
 import '../../cache/providers.dart';
 import '../../configs/config/providers.dart';
 import '../../configs/config/types.dart';
@@ -15,6 +16,7 @@ import 'catalog/aliases.dart';
 import 'search_option_choices.dart';
 import 'collapsible_search_section.dart';
 import 'labels.dart';
+import 'option_query_value.dart';
 import 'providers.dart';
 import 'search_modal_back_handler.dart';
 import 'search_option.dart';
@@ -34,10 +36,17 @@ Future<void> editSearchOption(
   final sourceItem = controller.editingTag.value;
   final wasRaw = controller.inputIsRaw.value;
   final hadFocus = controller.focus.hasFocus;
+  final selectedTypes = option is Rule34VideoTypesOption
+      ? controller.tagsController.tags
+            .where((item) => !item.isRaw)
+            .map((item) => optionQueryValue(item.originalTag, option.key))
+            .nonNulls
+            .lastOrNull
+      : null;
   final query = await showSearchOptionEditor(
     context,
     option: option,
-    initialValue: initial?.value,
+    initialValue: initial?.value ?? selectedTypes,
     exclude: initial?.exclude ?? false,
   );
   if (!context.mounted) return;
@@ -128,6 +137,9 @@ class SearchOptionsSection extends ConsumerWidget {
                           final option = catalog[index];
                           final pinned = localPins.contains(option.key);
                           return ListTile(
+                            key: ValueKey(
+                              'search-option.catalog.${option.key}',
+                            ),
                             title: Wrap(
                               spacing: 6,
                               crossAxisAlignment: WrapCrossAlignment.center,
@@ -137,7 +149,6 @@ class SearchOptionsSection extends ConsumerWidget {
                                   const SearchOptionFreeBadge(),
                               ],
                             ),
-                            subtitle: Text(option.key),
                             onTap: () => Navigator.of(sheetContext).pop(option),
                             trailing: IconButton(
                               tooltip: pinned
@@ -277,54 +288,30 @@ class SearchOptionsSection extends ConsumerWidget {
                         ),
                         child: Padding(
                           padding: const EdgeInsets.all(6),
-                          child: LayoutBuilder(
-                            builder: (context, constraints) => Row(
-                              children: [
-                                ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: constraints.maxWidth * 0.4,
-                                  ),
-                                  child: Text(
-                                    searchOptionTitle(context, option),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Kurumi.themeOf(context)
-                                        .textTheme
-                                        .labelLarge,
-                                  ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  searchOptionTitle(context, option),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Kurumi.themeOf(context)
+                                      .textTheme
+                                      .labelLarge,
                                 ),
-                                if (option.isFree) ...[
-                                  const SizedBox(width: 6),
-                                  const SearchOptionFreeBadge(),
-                                ],
+                              ),
+                              if (option.isFree) ...[
                                 const SizedBox(width: 6),
-                                Expanded(
-                                  child: Tooltip(
-                                    message: searchOptionDescription(
-                                      context,
-                                      option,
-                                    ),
-                                    child: Text(
-                                      searchOptionDescription(context, option),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Kurumi.themeOf(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                            color: colors.onSurfaceVariant,
-                                          ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                const Icon(Symbols.chevron_right, size: 20),
+                                const SearchOptionFreeBadge(),
                               ],
-                            ),
+                              const SizedBox(width: 6),
+                              const Icon(Symbols.chevron_right, size: 20),
+                            ],
                           ),
                         ),
                       ),
-                      if (option.choices.isNotEmpty)
+                      if (option is! Rule34VideoTypesOption &&
+                          option.choices.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
                           child: SearchOptionChoices(

@@ -118,6 +118,16 @@ final class DestinationRouterBinding {
     return true;
   }
 
+  Future<bool> dismissBrowseSearch(DestinationId origin, Route<dynamic> route) {
+    final observer = _observers[origin];
+    if (currentDestination != origin ||
+        observer == null ||
+        !identical(observer.top, route)) {
+      return Future.value(false);
+    }
+    return _popTransient(observer, route);
+  }
+
   /// Explicit notification ingress returns to a real destination root. Respect
   /// each route's PopScope instead of replacing its history beneath an editor.
   Future<bool> openRoot(DestinationId id) async {

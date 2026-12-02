@@ -32,6 +32,83 @@ import 'support/fake_booru_backend.dart';
 import 'support/headless_app_harness.dart';
 
 void main() {
+  for (final clearAll in [false, true]) {
+    testWidgets(
+      'clearing a switched Browse search stays on profile B (clearAll=$clearAll)',
+      (tester) async {
+        final backend = FakeBooruBackend();
+        final harness = await HeadlessAppHarness.mount(
+          tester,
+          booruBackend: backend,
+          viewportSize: kMobileViewport,
+          runtime: backend.createRuntime(
+            configs: [backend.config, backend.configB],
+          ),
+        );
+        final browse = find.byType(PostGrid);
+        await harness.pumpUntilFound(tester, browse);
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(AppNavigationShell)),
+        );
+        final nav = container.read(navigationControllerProvider.notifier);
+        final router = container.read(routerProvider);
+        final a = DestinationId.browse(backend.config.id);
+        final b = DestinationId.browse(backend.configB.id);
+        final source = tester.element(
+          find.byType(SliverPostGridImageGridItem).first,
+        ) as WidgetRef;
+        unawaited(
+          goToSearchPage(source, config: backend.config, fromSearchBar: true),
+        );
+        await harness.pumpUntilFound(
+          tester,
+          find.byType(SearchContextProfilePicker),
+        );
+        await harness.settle(tester);
+        SearchPageController search() => InheritedSearchPageController.of(
+          tester.element(find.byType(SearchContextProfilePicker)),
+        );
+        search().tapTag('cityscape');
+        await harness.settle(tester);
+        expect(search().tagString.value, 'cityscape');
+
+        final picker = find.descendant(
+          of: find.byType(SearchContextProfilePicker),
+          matching: find.byType(ProfileContextMenuButton),
+        );
+        await tester.tap(picker);
+        await harness.settle(tester);
+        await tester.tap(find.text(backend.configB.name));
+        await harness.settle(tester);
+
+        expect(nav.binding!.currentDestination, a);
+        expect(search().tagString.value, 'cityscape');
+        final tags = search().tagsController;
+        if (clearAll) {
+          tags.clear();
+        } else {
+          tags.removeTag(tags.tags.single);
+        }
+        await harness.pumpUntil(
+          tester,
+          () => router.state.uri.path == b.location,
+        );
+        await harness.settle(tester);
+        expect(
+          container.read(currentBooruConfigProvider).id,
+          backend.configB.id,
+        );
+        expect(find.byType(SearchContextProfilePicker), findsNothing);
+
+        expect(await nav.selectBrowseProfile(backend.config.id), isTrue);
+        await harness.settle(tester);
+        expect(router.state.uri.path, a.location);
+        expect(find.byType(SearchContextProfilePicker), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets(
     'real app retains Browse grids across profiles and primary destinations',
     (tester) async {

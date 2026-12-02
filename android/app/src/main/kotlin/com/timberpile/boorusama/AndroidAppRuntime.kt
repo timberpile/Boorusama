@@ -38,6 +38,7 @@ internal class AndroidAppRuntime private constructor(
     private var attached: Map<String, Any?>? = null
 
     init {
+        Rule34VideoSessionChannel(application, messenger)
         MethodChannel(
             messenger,
             "com.timberpile.boorusama/shared_text_delivery",

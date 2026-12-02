@@ -20,6 +20,7 @@ class SearchPageController extends ChangeNotifier {
     required this.metatagExtractor,
     this.onSearch,
     this.resolveExactTag,
+    this.parseRawInput,
     this.optionKeys = const {},
     this.optionAliases = const {},
   }) {
@@ -40,6 +41,7 @@ class SearchPageController extends ChangeNotifier {
   final MetatagExtractor? metatagExtractor;
   final void Function()? onSearch;
   final AutocompleteData? Function(String)? resolveExactTag;
+  final List<TagSearchItem> Function(String)? parseRawInput;
   final Set<String> optionKeys;
   final Map<String, String> optionAliases;
   TextEditingValue? _draftBeforeEdit;
@@ -143,7 +145,24 @@ class SearchPageController extends ChangeNotifier {
         textController.text.trim().isEmpty) {
       return;
     }
-    _commitItem(TagSearchItem.raw(tag: textController.text));
+    _commitRawInput(textController.text);
+  }
+
+  void _commitRawInput(String input) {
+    final parsed = parseRawInput?.call(input);
+    if (parsed == null) {
+      _commitItem(TagSearchItem.raw(tag: input));
+      return;
+    }
+    final old = editingTag.value;
+    if (old == null) {
+      tagsController.addTags(parsed);
+    } else if (parsed.isNotEmpty && tagsController.tags.contains(old)) {
+      tagsController.updateTag(old, parsed.first);
+      tagsController.addTags(parsed.skip(1).toList());
+    }
+    _finishInput();
+    closeEditor();
   }
 
   void tapNativeSuggestion(
@@ -152,7 +171,7 @@ class SearchPageController extends ChangeNotifier {
     String? category,
   }) {
     if (before.trim().isNotEmpty) {
-      _commitItem(TagSearchItem.raw(tag: '$before$tag'));
+      _commitRawInput('$before$tag');
       return;
     }
     _commitItem(
@@ -221,13 +240,13 @@ class SearchPageController extends ChangeNotifier {
         _isRaw(queryType) || (queryType == null && RegExp(r'\s').hasMatch(tag));
     tagString.value = tag;
     didSearchOnce.value = true;
-    tagsController
-      ..clear()
-      ..addTag(
-        raw
-            ? TagSearchItem.raw(tag: tag)
-            : TagSearchItem.fromString(tag, extractor: metatagExtractor),
-      );
+    tagsController.clear();
+    if (tag.isEmpty) return;
+    tagsController.addTag(
+      raw
+          ? TagSearchItem.raw(tag: tag)
+          : TagSearchItem.fromString(tag, extractor: metatagExtractor),
+    );
   }
 
   void skipToResultWithTags(SearchTagSet tags, {QueryType? queryType}) {
@@ -287,6 +306,10 @@ class SearchPageController extends ChangeNotifier {
         _finishInput();
         closeEditor();
       }
+      return;
+    }
+    if (parseRawInput != null) {
+      _commitRawInput(value);
       return;
     }
     final trimmed = value.trim();

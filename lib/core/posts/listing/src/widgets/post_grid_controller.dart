@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:foundation/performance.dart';
 
 // Dart imports:
@@ -11,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import '../../../../../foundation/platform.dart';
 import '../../../../../foundation/utils/collection_utils.dart';
 import '../../../../errors/types.dart';
+import '../../../../http/client/coordination.dart';
 import '../../../filter/types.dart';
 import '../../../post/types.dart';
 import '../types/page_mode.dart';
@@ -49,6 +51,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
     this.onRefresh,
     this.selectionKeysBuilder,
     this.initialFilterSelection = const {},
+    this.retainItemsOnContinuationError = false,
+    this.cancelRefreshRequests = false,
+    this.retainItemsOnRefresh = false,
   }) : _pageMode = pageMode,
        _duplicateTracker = duplicateTracker,
        _eventController = StreamController<PostControllerEvent>.broadcast() {
@@ -62,6 +67,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
   final VoidCallback? onRefresh;
   final List<Object> Function(List<T>)? selectionKeysBuilder;
   final Map<String, bool> initialFilterSelection;
+  final bool retainItemsOnContinuationError;
+  final bool cancelRefreshRequests;
+  final bool retainItemsOnRefresh;
   final int? initialPage;
   var _initialPagePending = true;
   final PostBlacklistCounter? blacklistCounter;
@@ -153,6 +161,10 @@ class PostGridController<T extends Post> extends ChangeNotifier
   final hasBlacklist = ValueNotifier(false);
   final visibleHiddenTags = ValueNotifier<List<HiddenData>>([]);
   final _errors = ValueNotifier<BooruError?>(null);
+  final refreshError = ValueNotifier<BooruError?>(null);
+  final continuationError = ValueNotifier<BooruError?>(null);
+  CancelToken? _continuationToken;
+  CancelToken? _refreshToken;
   @override
   ValueNotifier<BooruError?> get errors => _errors;
   final StreamController<PostControllerEvent> _eventController;
@@ -167,6 +179,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
 
   void _invalidateFetchMore() {
     _requestGeneration++;
+    _continuationToken?.cancel();
+    _continuationToken = null;
+    if (!_disposed) continuationError.value = null;
     _debounceTimer?.cancel();
     _debounceTimer = null;
     final pending = _pendingFetchMore;
@@ -176,12 +191,23 @@ class PostGridController<T extends Post> extends ChangeNotifier
     if (pending != null && !pending.isCompleted) pending.complete();
   }
 
-  Future<PostResult<T>> _fetchPosts(int page, int generation) async {
-    if (_isCurrentRequest(generation)) errors.value = null;
+  void cancelContinuation() {
+    if (_disposed || _pendingFetchMore == null) return;
+    _invalidateFetchMore();
+    notifyListeners();
+  }
+
+  Future<PostResult<T>> _fetchPosts(
+    int page,
+    int generation, {
+    ValueNotifier<BooruError?>? errorTarget,
+  }) async {
+    final target = errorTarget ?? errors;
+    if (_isCurrentRequest(generation)) target.value = null;
     final result = await fetcher(page).run();
     return result.fold(
       (error) {
-        if (_isCurrentRequest(generation)) errors.value = error;
+        if (_isCurrentRequest(generation)) target.value = error;
         return <T>[].toResult();
       },
       (value) => value,
@@ -321,8 +347,10 @@ class PostGridController<T extends Post> extends ChangeNotifier
     if (newPageMode == null || _pageMode == newPageMode) return;
     _pageMode = newPageMode;
     _hasMore = true;
-    if (newPageMode == PageMode.infinite) {
+    if (newPageMode == PageMode.infinite || retainItemsOnRefresh) {
       _clear();
+    }
+    if (newPageMode == PageMode.infinite) {
       _setPage(_kFirstPage);
     }
     // Reuse the refresh queue instead of starting a competing page request.
@@ -365,9 +393,11 @@ class PostGridController<T extends Post> extends ChangeNotifier
     required bool maintainPage,
     bool preserveSelection = false,
     required bool invalidateSource,
+    int? requestedPage,
   }) async {
     if (_disposed) return;
     // Cancel a queued load and revoke every older request's publication rights.
+    _refreshToken?.cancel();
     _invalidateFetchMore();
     _hasLoadedPage = false;
     if (_refreshing) {
@@ -389,6 +419,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
       var nextInvalidateSource = invalidateSource;
       var nextMaintainPage = maintainPage;
       var nextPreserveSelection = preserveSelection;
+      var nextRequestedPage = requestedPage;
       do {
         _refreshPending = false;
         _pendingMaintainPage = false;
@@ -399,6 +430,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
             invalidateSource: nextInvalidateSource,
             maintainPage: nextMaintainPage,
             preserveSelection: nextPreserveSelection,
+            requestedPage: nextRequestedPage,
           );
           lastPassError = null;
           lastPassStackTrace = null;
@@ -409,6 +441,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
         nextInvalidateSource = _pendingInvalidateSource;
         nextMaintainPage = _pendingMaintainPage;
         nextPreserveSelection = _pendingPreserveSelection;
+        nextRequestedPage = null;
       } while (_refreshPending && !_disposed);
       for (final waiter in _queuedRefreshWaiters) {
         if (lastPassError == null) {
@@ -435,33 +468,64 @@ class PostGridController<T extends Post> extends ChangeNotifier
     required bool invalidateSource,
     required bool maintainPage,
     required bool preserveSelection,
+    int? requestedPage,
   }) async {
     if (_disposed || !mountedChecker()) return;
     final generation = _requestGeneration;
+    final previousPage = _page;
+    final useInitialPage =
+        _initialPagePending && initialPage != null && initialPage! > 0;
+    _initialPagePending = false;
+    final page = switch (_pageMode) {
+      PageMode.infinite => _kFirstPage,
+      PageMode.paginated =>
+        requestedPage ??
+            (maintainPage || forcedPageMode || useInitialPage
+                ? previousPage
+                : _kFirstPage),
+    };
+    final keepItems =
+        retainItemsOnRefresh &&
+        _items.isNotEmpty &&
+        (_pageMode == PageMode.infinite || page == previousPage);
+    final token = cancelRefreshRequests ? CancelToken() : null;
+    _refreshToken = token;
     _preserveSelectionOnRefresh = preserveSelection;
     try {
-      _setRefreshing(true);
+      _setRefreshing(true, showPlaceholders: !keepItems);
+      refreshError.value = null;
       _eventController.add(const PostControllerRefreshStarted());
-      final useInitialPage =
-          _initialPagePending && initialPage != null && initialPage! > 0;
-      _initialPagePending = false;
-      _setPage(switch (_pageMode) {
-        PageMode.infinite => _kFirstPage,
-        PageMode.paginated =>
-          (maintainPage || forcedPageMode || useInitialPage)
-              ? _page
-              : _kFirstPage,
-      });
-      count.value = null;
-      maxPage.value = null;
-      _pageSize = null;
+      if (!keepItems) {
+        _setPage(page);
+        count.value = null;
+        maxPage.value = null;
+        _pageSize = null;
+      }
       notifyListeners();
       if (invalidateSource) onRefresh?.call();
-      final newItems = await _fetchPosts(_page, generation);
+      final errorTarget = keepItems ? refreshError : null;
+      final newItems = token == null
+          ? await _fetchPosts(page, generation, errorTarget: errorTarget)
+          : await runWithApiRequestContext(
+              ApiRequestContext(
+                requestClass: ApiRequestClass.userInitiated,
+                replaySafety: ApiReplaySafety.safeRead,
+                cancelToken: token,
+                canStart: () => _isCurrentRequest(generation),
+                allowCooldownRetry: false,
+              ),
+              () => _fetchPosts(page, generation, errorTarget: errorTarget),
+            );
       if (!_isCurrentRequest(generation)) return;
-      _clear();
+      if (keepItems && refreshError.value != null) {
+        _hasLoadedPage = true;
+        return;
+      }
+      _clear(keepVisible: keepItems);
       await _addAll(newItems.posts, generation);
       if (!_isCurrentRequest(generation)) return;
+      // Retained cards keep their last committed cursor until replacement.
+      if (keepItems) _setPage(page);
       _hasLoadedPage = errors.value == null;
       _hasMore = _canLoadMore(newItems);
       count.value = newItems.total;
@@ -470,6 +534,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
       _eventController.add(const PostControllerRefreshCompleted());
       notifyListeners();
     } finally {
+      _refreshToken = null;
       _preserveSelectionOnRefresh = false;
     }
   }
@@ -518,11 +583,18 @@ class PostGridController<T extends Post> extends ChangeNotifier
     // An explicit continuation starts a new bounded layout-fill cycle.
     if (canStart == null) _manualContinuationRevision++;
     final generation = _requestGeneration;
+    final keepsItems =
+        retainItemsOnContinuationError && _pageMode == PageMode.infinite;
+    final errorTarget = keepsItems ? continuationError : errors;
     final pending = _pendingFetchMore = Completer<void>();
     _pendingFetchMoreCanStart = canStart;
     _debounceTimer?.cancel();
     _debounceTimer = Timer(immediately ? Duration.zero : debounceDuration, () async {
       final previousPage = _page;
+      final advancesDuringLoad = _pageMode == PageMode.infinite && !keepsItems;
+      final page = _pageMode == PageMode.infinite
+          ? previousPage + 1
+          : previousPage;
       try {
         if (!_isCurrentRequest(generation) ||
             _refreshing ||
@@ -532,31 +604,49 @@ class PostGridController<T extends Post> extends ChangeNotifier
         _pendingFetchMoreCanStart = null;
         _continuationDispatchRevision++;
         _loading = true;
-        if (_pageMode == PageMode.infinite) _setPage(previousPage + 1);
+        if (advancesDuringLoad) _setPage(page);
         notifyListeners();
-        final newItems = await _fetchPosts(_page, generation);
+        final token = keepsItems ? CancelToken() : null;
+        _continuationToken = token;
+        final newItems = token == null
+            ? await _fetchPosts(page, generation)
+            : await runWithApiRequestContext(
+                ApiRequestContext(
+                  requestClass: ApiRequestClass.userInitiated,
+                  replaySafety: ApiReplaySafety.safeRead,
+                  cancelToken: token,
+                  canAdmit: () => _isCurrentRequest(generation),
+                  allowCooldownRetry: false,
+                ),
+                () => _fetchPosts(page, generation, errorTarget: errorTarget),
+              );
         if (!_isCurrentRequest(generation)) return;
-        if (errors.value != null) {
-          if (_pageMode == PageMode.infinite) _setPage(previousPage);
+        if (errorTarget.value != null) {
+          if (advancesDuringLoad) _setPage(previousPage);
           return;
         }
         if (newItems.posts.isNotEmpty) {
           await _addAll(newItems.posts, generation);
         }
         if (!_isCurrentRequest(generation)) return;
+        if (keepsItems) _setPage(page);
         _hasMore = _canLoadMore(newItems);
         if (!_hasMore && newItems.posts.isEmpty) onNoMoreData?.call();
-        count.value = newItems.total;
+        count.value = newItems.total ?? count.value;
         maxPage.value = newItems.maxPage;
         _pageSize = newItems.pageSize;
       } catch (error) {
         if (_isCurrentRequest(generation)) {
-          if (_pageMode == PageMode.infinite) _setPage(previousPage);
-          errors.value = UnknownError(error: error, message: error.toString());
+          if (advancesDuringLoad) _setPage(previousPage);
+          errorTarget.value = UnknownError(
+            error: error,
+            message: error.toString(),
+          );
         }
       } finally {
         // An obsolete completion must not clear a newer request's latch/state.
         if (identical(_pendingFetchMore, pending)) {
+          _continuationToken = null;
           _loading = false;
           _pendingFetchMore = null;
           _pendingFetchMoreCanStart = null;
@@ -577,8 +667,11 @@ class PostGridController<T extends Post> extends ChangeNotifier
         _refreshing) {
       return;
     }
-    _setPage(targetPage > 0 ? targetPage : _kFirstPage);
-    await _refresh(maintainPage: true, invalidateSource: false);
+    await _refresh(
+      maintainPage: true,
+      invalidateSource: false,
+      requestedPage: targetPage > 0 ? targetPage : _kFirstPage,
+    );
   }
 
   Future<void> goToPreviousPage() async {
@@ -650,12 +743,16 @@ class PostGridController<T extends Post> extends ChangeNotifier
     await _filter(requestGeneration: generation);
   }
 
-  void _clear() {
+  void _clear({bool keepVisible = false}) {
     _blacklistGeneration++;
-    _items.clear();
-    _filteredItems.clear();
     _total = 0;
-    _setFilteringItems([]);
+    if (keepVisible) {
+      _items = [];
+    } else {
+      _items.clear();
+      _filteredItems.clear();
+      _setFilteringItems([]);
+    }
     _duplicateTracker.clear();
     tagCounts.value = {};
     hasBlacklist.value = false;
@@ -664,9 +761,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
     notifyListeners();
   }
 
-  void _setRefreshing(bool value) {
+  void _setRefreshing(bool value, {bool showPlaceholders = true}) {
     _refreshing = value;
-    refreshingNotifier.value = value;
+    refreshingNotifier.value = value && showPlaceholders;
   }
 
   void _setPage(int page) {
@@ -687,6 +784,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
     _disposed = true;
     _blacklistGeneration++;
     _refreshing = false;
+    _refreshToken?.cancel();
     _invalidateFetchMore();
     _eventController.close();
     itemsNotifier.dispose();
@@ -699,6 +797,8 @@ class PostGridController<T extends Post> extends ChangeNotifier
     hasBlacklist.dispose();
     visibleHiddenTags.dispose();
     errors.dispose();
+    refreshError.dispose();
+    continuationError.dispose();
     super.dispose();
   }
 }

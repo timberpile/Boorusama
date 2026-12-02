@@ -71,6 +71,7 @@ void main() {
           structure: null,
           revision: 0,
           attemptedAt: null,
+          baselineTopicId: null,
         ));
         final listener = container.listen(provider, (_, _) {});
         addTearDown(listener.close);

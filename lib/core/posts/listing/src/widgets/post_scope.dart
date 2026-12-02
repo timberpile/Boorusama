@@ -6,6 +6,7 @@ import 'package:kurumi/material.dart';
 import '../../../../../foundation/loggers.dart';
 import '../../../../blacklists/providers.dart';
 import '../../../../bookmarks/providers.dart';
+import '../../../../boorus/booru/types.dart';
 import '../../../../configs/config/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../settings/providers.dart';
@@ -30,6 +31,9 @@ PostGridController<T> createScopedPostGridController<T extends Post>({
   VoidCallback? onRefresh,
   List<Object> Function(List<T>)? selectionKeysBuilder,
   Map<String, bool> initialFilterSelection = const {},
+  bool retainItemsOnContinuationError = false,
+  bool retainItemsOnRefresh = false,
+  bool cancelRefreshRequests = false,
 }) => PostGridController<T>(
   fetcher: fetcher,
   duplicateTracker: PostDuplicateTracker<T>(
@@ -58,6 +62,9 @@ PostGridController<T> createScopedPostGridController<T extends Post>({
   selectionKeysBuilder: selectionKeysBuilder,
   onError: (message) => read(loggerProvider).error('Posts', message),
   initialFilterSelection: initialFilterSelection,
+  retainItemsOnContinuationError: retainItemsOnContinuationError,
+  retainItemsOnRefresh: retainItemsOnRefresh,
+  cancelRefreshRequests: cancelRefreshRequests,
 );
 
 class PostScope<T extends Post> extends ConsumerStatefulWidget {
@@ -67,6 +74,8 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
     super.key,
     this.duplicateCheckMode = DuplicateCheckMode.id,
     this.pageMode,
+    this.cancelRefreshRequests = false,
+    this.retainItemsOnRefresh = false,
     this.initialPage,
     this.duplicateIdentity,
     this.onRefresh,
@@ -83,6 +92,8 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
   final VoidCallback? onRefresh;
   final List<Object> Function(List<T>)? selectionKeysBuilder;
   final PageMode? pageMode;
+  final bool cancelRefreshRequests;
+  final bool retainItemsOnRefresh;
   final int? initialPage;
   final DuplicateCheckMode duplicateCheckMode;
 
@@ -126,7 +137,11 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
     _controller = createScopedPostGridController<T>(
       read: ref.read,
       filter: () => ref.readConfigFilter,
-      fetcher: widget.fetcher,
+      fetcher: widget.cancelRefreshRequests
+          ? (page) => widget.fetcher(page)
+          : widget.fetcher,
+      cancelRefreshRequests: widget.cancelRefreshRequests,
+      retainItemsOnRefresh: widget.retainItemsOnRefresh,
       duplicateIdentity: widget.duplicateIdentity,
       duplicateCheckMode: widget.duplicateCheckMode,
       pageMode:
@@ -139,6 +154,8 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
       initialPage: widget.initialPage,
       onRefresh: widget.onRefresh,
       selectionKeysBuilder: widget.selectionKeysBuilder,
+      retainItemsOnContinuationError:
+          ref.readConfigAuth.booruType == BooruType.rule34video,
     );
   }
 

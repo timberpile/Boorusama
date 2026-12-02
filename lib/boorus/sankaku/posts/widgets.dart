@@ -5,6 +5,7 @@ import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../core/configs/config/providers.dart';
+import '../../../core/configs/config/types.dart';
 import '../../../core/posts/details_parts/src/toolbars/viewer_toolbar_profile_actions.dart';
 import '../../../core/posts/details/types.dart';
 import '../../../core/posts/details_parts/types.dart';
@@ -121,10 +122,10 @@ class SankakuUploaderPostsSection extends ConsumerWidget {
 }
 
 final kSankakuPostDetailsUIBuilder = PostDetailsUIBuilder(
-  viewerToolbarProfileActions: (ref, auth) => standardViewerToolbarActions(
+  viewerToolbarProfileActions: (ref, profile) => standardViewerToolbarActions(
     ref,
-    auth,
-    favorite: ref.watch(sankakuCanFavoriteProvider(auth)),
+    profile.auth,
+    favorite: ref.watch(sankakuCanFavoriteProvider(profile.auth)),
   ),
   preview: {
     DetailsPart.info: (context) =>

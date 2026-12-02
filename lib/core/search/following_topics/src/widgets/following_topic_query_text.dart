@@ -6,6 +6,7 @@ import 'package:kurumi/material.dart';
 
 import '../../../../../boorus/nhentai/search/query.dart';
 import '../../../../../boorus/nhentai/tags/presentation.dart';
+import '../../../../../boorus/rule34video/search/query.dart';
 import '../../../../boorus/booru/types.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../tags/categories/providers.dart';
@@ -39,7 +40,8 @@ class FollowingTopicQueryText extends StatelessWidget {
     return Consumer(
       builder: (context, ref, _) {
         final isNhentai = profile.booruType == BooruType.nhentai;
-        final resolved = isNhentai
+        final isRule34Video = profile.booruType == BooruType.rule34video;
+        final resolved = isNhentai || isRule34Video
             ? null
             : ref
                   .watch(topicQueryTagCategoriesProvider((profile, query)))
@@ -55,6 +57,21 @@ class FollowingTopicQueryText extends StatelessWidget {
               colors[token.raw] = ref
                   .watch(booruChipColorsProvider)
                   .fromColor(color);
+            }
+            continue;
+          }
+          if (isRule34Video) {
+            if (Rule34VideoSearchTerm.parse(token.raw) case final term?) {
+              if (term.displayName case final name?) {
+                labels[token.raw] = '${token.operator}$name';
+              }
+              final category = rule34VideoSuggestionCategory(term.kind);
+              final color = ref.watch(tagColorProvider((profile, category)));
+              if (color != null) {
+                colors[token.raw] = ref
+                    .watch(booruChipColorsProvider)
+                    .fromColor(color);
+              }
             }
             continue;
           }

@@ -39,6 +39,13 @@ class FollowingTopicHiveObjectAdapter
       runtimeRevision: fields[13] == null ? 0 : (fields[13] as num).toInt(),
       queryStructure: fields[15] as Object?,
       localSource: fields[19],
+      orderedPostWindow: fields[20] is List
+          ? (fields[20] as List)
+                .whereType<int>()
+                .where((id) => id > 0)
+                .take(50)
+                .toList()
+          : null,
       adaptiveIntervalMilliseconds: switch (fields[16]) {
         final int milliseconds
             when milliseconds >= 21600000 && milliseconds <= 604800000 =>
@@ -55,7 +62,7 @@ class FollowingTopicHiveObjectAdapter
   @override
   void write(BinaryWriter writer, FollowingTopicHiveObject obj) {
     writer
-      ..writeByte(20)
+      ..writeByte(21)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -95,7 +102,9 @@ class FollowingTopicHiveObjectAdapter
       ..writeByte(18)
       ..write(obj.lastMaterialEditAt)
       ..writeByte(19)
-      ..write(obj.localSource);
+      ..write(obj.localSource)
+      ..writeByte(20)
+      ..write(obj.orderedPostWindow);
   }
 
   @override

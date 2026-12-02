@@ -1,3 +1,6 @@
+import '../../../../../boorus/rule34video/search/query.dart';
+import '../../../../../boorus/rule34video/client_provider.dart';
+import '../../../../../boorus/rule34video/rule34video_repository.dart';
 import 'following_topic_config_provider.dart';
 import 'following_topic_refresh_source_provider.dart';
 import '../../../../groups/folder_tree.dart';
@@ -149,6 +152,17 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
   SearchRefreshService _service(FollowingTopicRepository repository) =>
       _refreshService ??
       SearchRefreshService(
+        resolveRule34VideoNames: (config, query) =>
+            Rule34VideoQuery.resolveNames(
+              query,
+              (kind, name) => ref
+                  .read(rule34VideoClientProvider(config.auth))
+                  .suggest(
+                    kind: kind,
+                    query: name,
+                    cancelToken: ApiRequestContext.current().cancelToken,
+                  ),
+            ),
         repository: repository,
         resolvePostRepository: (config) =>
             ref.read(originAwarePostRepoProvider(config)),
@@ -250,11 +264,11 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
       for (final id in feed.sourceIds)
         if (searches[id] case final search?) search.query,
     ];
-    final known = existing.map(normalizeSearchIdentity).toSet();
-    final additions = [
-      for (final query in parseBulkSearchQueries(rawQueries))
-        if (known.add(normalizeSearchIdentity(query))) query,
-    ];
+    final additions = parseBulkSearchQueries(
+      rawQueries,
+      literal: _rule34VideoTopicProfile(feed.profileId),
+      existing: existing,
+    );
     if (additions.isEmpty) return 0;
     _validateFeedQueries(feed.profileId, additions);
     await repository.saveFeed(
@@ -280,15 +294,16 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
       throw StateError('Folder not found');
     }
     final destinationIds = organization.directIds(folderId).toSet();
-    final known = {
-      for (final search in await repository.getAll())
-        if (search.profileId == profileId && destinationIds.contains(search.id))
-          normalizeSearchIdentity(search.query),
-    };
-    final additions = [
-      for (final query in parseBulkSearchQueries(rawQueries))
-        if (known.add(normalizeSearchIdentity(query))) query,
-    ];
+    final additions = parseBulkSearchQueries(
+      rawQueries,
+      literal: _rule34VideoTopicProfile(profileId),
+      existing: [
+        for (final search in await repository.getAll())
+          if (search.profileId == profileId &&
+              destinationIds.contains(search.id))
+            search.query,
+      ],
+    );
     if (additions.isEmpty) return 0;
 
     final created = <String>[];
@@ -371,21 +386,17 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
     };
     final identity = normalizeSearchIdentity(query);
     if (identity.isEmpty) throw const FormatException('Empty feed query');
+    final literal = _rule34VideoTopicProfile(profileId);
+    bool matches(String item) => literal
+        ? sameRule34VideoFollowQuery(item, query)
+        : normalizeSearchIdentity(item) == identity;
     final queries = [
       for (final id in feed.sourceIds)
         if (byId[id] case final search?) search.query,
     ];
     final updated = following
-        ? {
-            ...queries,
-            if (!queries.any(
-              (item) => normalizeSearchIdentity(item) == identity,
-            ))
-              query,
-          }.toList()
-        : queries
-              .where((item) => normalizeSearchIdentity(item) != identity)
-              .toList();
+        ? [...queries, if (!queries.any(matches)) query]
+        : queries.where((item) => !matches(item)).toList();
     if (updated.length == queries.length) return feed;
     if (updated.isEmpty) {
       await repository.deleteFeed(feed.id);
@@ -1019,7 +1030,9 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
           (search) =>
               destinationIds.contains(search.id) &&
               search.profileId == profileId &&
-              normalizeSearchIdentity(search.query) == identity,
+              (_rule34VideoTopicProfile(profileId)
+                  ? sameRule34VideoFollowQuery(search.query, query)
+                  : normalizeSearchIdentity(search.query) == identity),
         )
         .firstOrNull;
     final topic = switch (existing) {
@@ -1094,7 +1107,9 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
       final topic = topics[placement.itemId];
       if (topic != null &&
           topic.profileId == profileId &&
-          normalizeSearchIdentity(topic.query) == identity) {
+          (_rule34VideoTopicProfile(profileId)
+              ? sameRule34VideoFollowQuery(topic.query, query)
+              : normalizeSearchIdentity(topic.query) == identity)) {
         existingByFolder[placement.folderId] = topic;
       }
     }
@@ -1189,6 +1204,13 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
       refresh: await refresh(id),
     );
   }
+
+  bool _rule34VideoTopicProfile(String id) => ref
+      .read(booruConfigProvider)
+      .any(
+        (profile) =>
+            profile.id == id && profile.auth.booruType == BooruType.rule34video,
+      );
 
   Future<({FollowingTopic topic, bool material})> editLocally(
     String id, {
@@ -1542,6 +1564,15 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
           canStart: () =>
               (inherited.canStart?.call() ?? true) &&
               !_pausedProfileRefreshes.containsKey(config.id) &&
+              (config.auth.booruType != BooruType.rule34video ||
+                  (rule34VideoAllowsExplicit(config.search.filter) &&
+                      ref
+                          .read(booruConfigProvider)
+                          .any(
+                            (profile) =>
+                                profile.id == config.id &&
+                                profile.search == config.search,
+                          ))) &&
               (_mirrors.isReceived(id) || topic.localSource != null
                   ? ref
                             .read(
@@ -2051,13 +2082,31 @@ final class _SourceRefreshOperation {
         ]);
 }
 
-List<String> parseBulkSearchQueries(String raw) {
-  final seen = <String>{};
+List<String> parseBulkSearchQueries(
+  String raw, {
+  bool literal = false,
+  Iterable<String> existing = const [],
+}) {
+  final lines = raw.split(RegExp(r'\r?\n')).map((line) => line.trim());
+  if (literal) {
+    final seen = existing.toList();
+    final additions = <String>[];
+    for (final line in lines) {
+      if (line.isEmpty ||
+          seen.any((query) => sameRule34VideoFollowQuery(query, line))) {
+        continue;
+      }
+      seen.add(line);
+      additions.add(line);
+    }
+    return additions;
+  }
+  final seen = existing.map(normalizeSearchIdentity).toSet();
   return [
-    for (final line in raw.split(RegExp(r'\r?\n')))
+    for (final line in lines)
       if (normalizeSearchIdentity(line) case final identity
           when identity.isNotEmpty && seen.add(identity))
-        line.trim(),
+        line,
   ];
 }
 

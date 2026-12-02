@@ -1,3 +1,5 @@
+import '../../../../../boorus/rule34video/rule34video_repository.dart';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
@@ -306,6 +308,10 @@ class _FollowingFolderPreviewStrip extends ConsumerWidget {
 
       final config = ref.watch(followingTopicConfigProvider(topic.id));
       if (config == null || config.anonymousReadScope?.isCurrent == false) {
+        continue;
+      }
+      if (config.auth.booruType == BooruType.rule34video &&
+          !rule34VideoAllowsExplicit(config.search.filter)) {
         continue;
       }
       if (config.auth.booruType == BooruType.nhentai) {

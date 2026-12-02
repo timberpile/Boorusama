@@ -7,6 +7,7 @@ import 'package:material_symbols_icons/symbols.dart';
 // Project imports:
 import '../../../../../boorus/nhentai/search/query.dart';
 import '../../../../../boorus/nhentai/tags/presentation.dart';
+import '../../../../../boorus/rule34video/search/query.dart';
 import '../../../../../foundation/utils/flutter_utils.dart';
 import '../../../../boorus/booru/types.dart';
 import '../../../../configs/config/types.dart';
@@ -14,6 +15,9 @@ import '../../../../tags/categories/providers.dart';
 import '../../../../tags/tag/colors.dart';
 import '../../../../tags/tag/providers.dart';
 import '../../../../themes/colors/providers.dart';
+import '../../../options/labels.dart';
+import '../../../options/providers.dart';
+import '../../../options/search_option.dart';
 import '../../../queries/types.dart';
 import '../../../selected_tags/types.dart';
 import '../pages/selected_tag_edit_dialog.dart';
@@ -27,6 +31,7 @@ class SelectedTagChip extends StatelessWidget {
     this.onUpdated,
     this.onTap,
     this.tagColor,
+    this.metatagLabel,
     this.tagLabel,
     this.textScaler,
   });
@@ -36,6 +41,7 @@ class SelectedTagChip extends StatelessWidget {
   final void Function(String tag)? onUpdated;
   final VoidCallback? onTap;
   final Color? tagColor;
+  final String? metatagLabel;
   final String? tagLabel;
   final TextScaler? textScaler;
 
@@ -52,7 +58,7 @@ class SelectedTagChip extends StatelessWidget {
 
   Widget _buildChip(BuildContext context, KurumiChipColors? colors) {
     final hasOperator = tagSearchItem.operator != FilterOperator.none;
-    final hasMeta = tagSearchItem.metatag != null;
+    final metatag = metatagLabel ?? tagSearchItem.metatag;
     final isRaw = tagSearchItem.isRaw;
     final colorScheme = Kurumi.themeOf(context).colorScheme;
     final tagColors = TagColors.fromBrightness(colorScheme.brightness);
@@ -105,7 +111,8 @@ class SelectedTagChip extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           textScaler: textScaler ?? TextScaler.noScaling,
           text: TextSpan(
-            style: const TextStyle(
+            style: TextStyle(
+              fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
               fontWeight: FontWeight.w600,
             ),
             children: [
@@ -128,9 +135,9 @@ class SelectedTagChip extends StatelessWidget {
                   },
                   style: TextStyle(color: tagColors.copyright),
                 ),
-              if (hasMeta)
+              if (metatag != null)
                 TextSpan(
-                  text: '${tagSearchItem.metatag}: ',
+                  text: '$metatag: ',
                   style: TextStyle(
                     color: tagColors.meta,
                     fontWeight: FontWeight.w700,
@@ -156,8 +163,27 @@ class SelectedTagChip extends StatelessWidget {
   }
 }
 
+/// Supplies the option labels for search surfaces with their own catalog.
+class SearchOptionChipScope extends InheritedWidget {
+  const SearchOptionChipScope({
+    required this.capabilities,
+    required super.child,
+    super.key,
+  });
+  final SearchCapabilities capabilities;
+
+  static SearchCapabilities? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<SearchOptionChipScope>()
+      ?.capabilities;
+
+  @override
+  bool updateShouldNotify(SearchOptionChipScope oldWidget) =>
+      capabilities != oldWidget.capabilities;
+}
+
 /// Uses supplied metadata or the local category cache for this exact profile.
-/// Raw syntax and metatag values are not ordinary tags and remain neutral.
+/// Guided options use their display labels. Raw and unknown syntax keep their
+/// existing presentation.
 class CategoryAwareSelectedTagChip extends ConsumerWidget {
   const CategoryAwareSelectedTagChip({
     required this.auth,
@@ -178,17 +204,35 @@ class CategoryAwareSelectedTagChip extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final option = tagSearchItem.isRaw
+        ? null
+        : selectedSearchOptionLabel(
+            context,
+            SearchOptionChipScope.maybeOf(context) ??
+                ref.watch(searchCapabilitiesProvider(auth)),
+            stripFilterOperator(
+              tagSearchItem.originalTag,
+              tagSearchItem.operator,
+            ),
+          );
     final ordinary = !tagSearchItem.isRaw && tagSearchItem.metatag == null;
     final nativeTag = ordinary && auth.booruType == BooruType.nhentai
         ? NhentaiSearchTerm.qualifiedTag(tagSearchItem.originalTag)
         : null;
-    final category = !ordinary || nativeTag != null
+    final videoTag = auth.booruType == BooruType.rule34video
+        ? Rule34VideoSearchTerm.parse(tagSearchItem.originalTag)
+        : null;
+    final category = videoTag != null
+        ? rule34VideoSuggestionCategory(videoTag.kind)
+        : !ordinary || nativeTag != null || option != null
         ? null
         : tagSearchItem.category ??
               ref
                   .watch(booruTagTypeProvider((auth, tagSearchItem.rawTag)))
                   .valueOrNull;
-    final color = nativeTag != null
+    final color = option != null
+        ? TagColors.fromBrightness(Kurumi.themeOf(context).brightness).meta
+        : nativeTag != null
         ? NhentaiTagSection.fromSource(nativeTag.type).color(context, ref, auth)
         : category == null
         ? null
@@ -196,7 +240,8 @@ class CategoryAwareSelectedTagChip extends ConsumerWidget {
     return SelectedTagChip(
       tagSearchItem: tagSearchItem,
       tagColor: color,
-      tagLabel: nativeTag?.name,
+      metatagLabel: option?.title,
+      tagLabel: option?.value ?? nativeTag?.name ?? videoTag?.displayName,
       textScaler: textScaler,
       onDeleted: onDeleted,
       onUpdated: onUpdated,

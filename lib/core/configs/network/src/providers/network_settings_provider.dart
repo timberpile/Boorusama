@@ -7,7 +7,9 @@ import '../../../config/types.dart';
 
 final networkSettingsProvider =
     Provider.family<NetworkSettings, BooruConfigAuth>(
-      (ref, config) => config.booruType == BooruType.nhentai
+      (ref, config) =>
+          config.booruType == BooruType.nhentai ||
+              config.booruType == BooruType.rule34video
           ? const NetworkSettings()
           : config.networkSettings ?? const NetworkSettings(),
     );

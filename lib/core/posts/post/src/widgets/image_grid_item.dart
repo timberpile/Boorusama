@@ -44,6 +44,9 @@ class ImageGridItem extends StatelessWidget {
     this.leadingIcons,
     this.splashColor,
     this.allowImageActions = false,
+    this.title,
+    this.captionVerticalPadding = 4,
+    this.captionHeight,
   });
 
   final AutoScrollOptions? autoScrollOptions;
@@ -65,6 +68,64 @@ class ImageGridItem extends StatelessWidget {
   final List<Widget>? leadingIcons;
   final Color? splashColor;
   final bool allowImageActions;
+  final String? title;
+  final double captionVerticalPadding;
+  final double? captionHeight;
+
+  static const _captionHorizontalPadding = 4.0;
+  static const _captionMaxLines = 2;
+
+  static double captionExtent(
+    BuildContext context, {
+    double verticalPadding = 4,
+  }) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: 'M',
+        style: Kurumi.themeOf(context).textTheme.labelSmall,
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final extent =
+        (painter.preferredLineHeight * _captionMaxLines).ceilToDouble() +
+        verticalPadding * 2;
+    painter.dispose();
+    return extent;
+  }
+
+  static double captionExtentForTitles(
+    BuildContext context,
+    Iterable<String?> titles, {
+    required double width,
+    required double verticalPadding,
+  }) {
+    final style = DefaultTextStyle.of(context).style.merge(
+      Kurumi.themeOf(context).textTheme.labelSmall,
+    );
+    final textWidth = (width - _captionHorizontalPadding * 2).clamp(
+      0.0,
+      double.infinity,
+    );
+    final painter = TextPainter(
+      maxLines: _captionMaxLines,
+      ellipsis: '…',
+      locale: Localizations.maybeLocaleOf(context),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    var height = 0.0;
+    for (final title in titles) {
+      final caption = title?.trim();
+      if (caption == null || caption.isEmpty) continue;
+      painter
+        ..text = TextSpan(text: caption, style: style)
+        ..layout(maxWidth: textWidth);
+      if (painter.height > height) height = painter.height;
+    }
+    painter.dispose();
+    return height == 0 ? 0 : height.ceilToDouble() + verticalPadding * 2;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -78,69 +139,112 @@ class ImageGridItem extends StatelessWidget {
       ),
       child: Material(
         color: Colors.transparent,
-        child: Stack(
-          children: [
-            _buildImage(context),
-            Positioned.fill(
-              child: LayoutBuilder(
-                builder: (context, tileConstraints) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Bound metadata without clipping the quick-action burst.
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: tileConstraints.maxHeight,
-                      ),
-                      child: ClipRect(
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 1, left: 1),
-                          child: _buildOverlayIcon(context),
+        child: _withCaption(
+          context,
+          Stack(
+            children: [
+              _buildImage(context),
+              Positioned.fill(
+                child: LayoutBuilder(
+                  builder: (context, tileConstraints) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Bound metadata without clipping the quick-action burst.
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: tileConstraints.maxHeight,
                         ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: LayoutBuilder(
-                          builder: (context, constraints) => Row(
-                            children: [
-                              if (scoreWidget != null)
-                                ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: constraints.maxWidth,
-                                  ),
-                                  child: ClipRect(
-                                    child: Align(
-                                      widthFactor: 1,
-                                      alignment: Alignment.bottomLeft,
-                                      child: scoreWidget,
-                                    ),
-                                  ),
-                                ),
-                              Expanded(
-                                child: Padding(
-                                  padding: EdgeInsets.only(
-                                    left: scoreWidget == null ? 0 : 4,
-                                  ),
-                                  child: Align(
-                                    alignment: Alignment.bottomRight,
-                                    child: hideOverlay
-                                        ? null
-                                        : quickActionButton,
-                                  ),
-                                ),
-                              ),
-                            ],
+                        child: ClipRect(
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 1, left: 1),
+                            child: _buildOverlayIcon(context),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) => Row(
+                              children: [
+                                if (scoreWidget != null)
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxWidth: constraints.maxWidth,
+                                    ),
+                                    child: ClipRect(
+                                      child: Align(
+                                        widthFactor: 1,
+                                        alignment: Alignment.bottomLeft,
+                                        child: scoreWidget,
+                                      ),
+                                    ),
+                                  ),
+                                Expanded(
+                                  child: Padding(
+                                    padding: EdgeInsets.only(
+                                      left: scoreWidget == null ? 0 : 4,
+                                    ),
+                                    child: Align(
+                                      alignment: Alignment.bottomRight,
+                                      child: hideOverlay
+                                          ? null
+                                          : quickActionButton,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
+      ),
+    );
+  }
+
+  Widget _withCaption(BuildContext context, Widget thumbnail) {
+    final caption = title?.trim();
+    final hasCaption = caption != null && caption.isNotEmpty;
+    if (!hasCaption && (captionHeight ?? 0) == 0) return thumbnail;
+    return LayoutBuilder(
+      builder: (context, constraints) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (constraints.hasBoundedHeight)
+            Expanded(child: thumbnail)
+          else
+            thumbnail,
+          SizedBox(
+            height:
+                captionHeight ??
+                captionExtent(context, verticalPadding: captionVerticalPadding),
+            child: hasCaption
+                ? InkWell(
+                    onTap: onTap,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: _captionHorizontalPadding,
+                        vertical: captionVerticalPadding,
+                      ),
+                      child: Text(
+                        caption,
+                        style: Kurumi.themeOf(context).textTheme.labelSmall,
+                        maxLines: _captionMaxLines,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  )
+                : null,
+          ),
+        ],
       ),
     );
   }

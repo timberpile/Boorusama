@@ -3,6 +3,7 @@ import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../../boorus/rule34video/search/options.dart';
 import '../../configs/config/types.dart';
 import 'entity_suggestions.dart';
 import 'labels.dart';
@@ -99,7 +100,7 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
     _unit = firstUnit;
     _lastUnit = lastUnit;
     if (widget.option.choices.any((choice) => choice.value == value) &&
-        RegExp(r'^[a-z_]+$').hasMatch(value)) {
+        RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*$').hasMatch(value)) {
       _special = value;
     }
   }
@@ -182,6 +183,9 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
 
   String _unitLabel(String unit) => switch (unit) {
     'h' => context.t.search_options.hours,
+    'min' => context.t.search_options.minutes,
+    's' when widget.option is Rule34VideoDurationOption =>
+      context.t.search_options.seconds,
     'd' => context.t.search_options.days,
     'w' => context.t.search_options.weeks,
     'mo' => context.t.search_options.months,
@@ -211,6 +215,32 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
   Widget build(BuildContext context) {
     final option = widget.option;
     final t = context.t.search_options;
+    if (option is Rule34VideoTypesOption) {
+      final selected = _value.isEmpty || _value == 'all'
+          ? <String>{}
+          : _value.split(',').toSet();
+      return SearchOptionChoices(
+        children: [
+          for (final choice in option.choices)
+            FilterChip(
+              label: Text(searchOptionChoiceLabel(context, choice)),
+              selected: choice.value == 'all'
+                  ? selected.isEmpty
+                  : selected.contains(choice.value),
+              onSelected: (checked) => _change(() {
+                if (choice.value == 'all') {
+                  selected.clear();
+                } else if (checked) {
+                  selected.add(choice.value);
+                } else {
+                  selected.remove(choice.value);
+                }
+                _load(selected.isEmpty ? 'all' : selected.join(','));
+              }),
+            ),
+        ],
+      );
+    }
     if (option.input == SearchOptionInput.choice) {
       return SearchOptionChoices(
         children: [

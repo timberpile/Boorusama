@@ -23,10 +23,12 @@ class SelectedTagListWithData extends ConsumerWidget {
     required this.config,
     super.key,
     this.flexibleBorderPosition = true,
+    this.siteLocal = false,
   });
 
   final SelectedTagController controller;
   final bool flexibleBorderPosition;
+  final bool siteLocal;
   final BooruConfig config;
 
   @override
@@ -97,11 +99,13 @@ class SelectedTagListWithData extends ConsumerWidget {
                       ),
                     );
                   },
-                  onBulkDownload: (tags) => goToBulkDownloadPage(
-                    context,
-                    tags.map((e) => e.toString()).toList(),
-                    ref: ref,
-                  ),
+                  onBulkDownload: siteLocal
+                      ? null
+                      : (tags) => goToBulkDownloadPage(
+                          context,
+                          tags.map((e) => e.toString()).toList(),
+                          ref: ref,
+                        ),
                 )
               : const SizedBox.shrink();
         },

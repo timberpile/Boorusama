@@ -110,6 +110,7 @@ void main() {
     structure: null,
     revision: 0,
     attemptedAt: null,
+    baselineTopicId: null,
   );
   Post preview(String url) {
     final original = testSearchPost(1, null);

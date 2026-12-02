@@ -1,3 +1,4 @@
+import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/search/following_topics/src/widgets/following_topic_card.dart';
 import 'package:boorusama/core/search/following_topics/src/widgets/following_topic_folder_card.dart';
 
@@ -175,6 +176,13 @@ class FollowingTopicHarness {
     repository = HiveFollowingTopicRepository(
       box: box,
       organizationBox: organizationBox,
+      usesLiteralSearch: (id) =>
+          profiles?.any(
+            (profile) =>
+                profile.id == id &&
+                profile.auth.booruType == BooruType.rule34video,
+          ) ??
+          false,
     );
     container = ProviderContainer(
       overrides: [

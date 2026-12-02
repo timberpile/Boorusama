@@ -1,3 +1,7 @@
+import 'package:booru_clients/rule34video.dart';
+import 'package:boorusama/boorus/rule34video/posts.dart';
+import 'package:boorusama/boorus/rule34video/rule34video_repository.dart';
+import 'package:boorusama/core/boorus/engine/providers.dart';
 import 'package:boorusama/boorus/gelbooru_v2/posts/post_codec.dart';
 import 'package:boorusama/boorus/gelbooru_v2/posts/post_data.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
@@ -587,6 +591,117 @@ void main() {
       ]);
     },
   );
+
+  test(
+    'Rule34Video bulk and feed editing keep distinct literal queries',
+    () async {
+      final profile = BooruConfig.fromJson({
+        ...BooruConfig.defaultConfig(
+          booruType: BooruType.rule34video,
+          url: 'https://rule34video.com/',
+          customDownloadFileNameFormat: null,
+        ).toJson(),
+        'id': testProfile.id,
+      });
+      harness.dispose();
+      harness = FollowingTopicHarness(
+        profiles: [profile],
+        overrides: [
+          booruRepoProvider.overrideWith(
+            (ref, _) => Rule34VideoRepository(ref: ref),
+          ),
+        ],
+      );
+      final repository = harness.repository;
+      await harness.container.read(followingTopicsProvider.future);
+      final notifier = harness.container.read(followingTopicsProvider.notifier);
+      final feed = await notifier.saveFeed(
+        profileId: profile.id,
+        name: 'Literal searches',
+        queries: ['two  words'],
+      );
+      const batch = 'two  words\ntwo words';
+      expect(
+        await notifier.bulkAddToFeed(feedId: feed.id, rawQueries: batch),
+        1,
+      );
+      expect(
+        await notifier.bulkFollowToFolder(
+          profileId: profile.id,
+          folderId: null,
+          rawQueries: batch,
+        ),
+        2,
+      );
+      final reopened = (await repository.getFeeds()).single;
+      final existing = {
+        for (final search in await repository.getAll()) search.id: search.query,
+      };
+      expect(reopened.sourceIds.map((id) => existing[id]), [
+        'two  words',
+        'two words',
+      ]);
+      final edited = await notifier.setFeedFollowing(
+        feedId: feed.id,
+        profileId: profile.id,
+        query: 'two  words',
+        following: false,
+      );
+      expect(edited!.sourceIds.map((id) => existing[id]), ['two words']);
+    },
+  );
+
+  test('an unchanged source refresh keeps the other source and updates shared rows in place', () {
+    StoredPostSnapshot video(int id, {String title = 'Video'}) =>
+        feedPostSnapshotFromPost(
+          rule34VideoPostFromItem(
+            Rule34VideoItem(
+              id: id,
+              title: title,
+              detailPath: '/video/$id/fixture/',
+            ),
+          ),
+          dataCodec: const Rule34VideoPostCodec(),
+        );
+    for (final order in [
+      ['a', 'b'],
+      ['b', 'a'],
+    ]) {
+      final rows = {
+        'a': [video(3), video(2)],
+        'b': [video(1), video(3)],
+      };
+      var feed = TopicFeed(
+        id: 'feed',
+        profileId: testProfile.id,
+        name: 'Feed',
+        sourceIds: const ['a', 'b'],
+        maxPosts: 2,
+      );
+      for (final source in order) {
+        feed = feed.merge(rows[source]!, sourceId: source);
+      }
+      expect(feed.posts.map(feedPostId), [1, 3]);
+      feed = TopicFeed.fromJson(feed.toJson()).merge(
+        [video(3, title: 'Updated'), video(2)],
+        sourceId: 'a',
+        orderedNewCount: 0,
+      );
+      expect(feed.posts.map(feedPostId), [1, 3]);
+      final shared = feed.posts.last;
+      expect(shared.custom['title'], 'Updated');
+      expect(
+        feed.postSources[feedPostIdentity(shared)],
+        containsAll(['a', 'b']),
+      );
+      feed = feed.merge(
+        [video(7), video(3), video(2)],
+        sourceId: 'a',
+        orderedNewCount: 1,
+      );
+      expect(feed.posts.map(feedPostId), [7, 1]);
+    }
+  });
 
   test('following and unfollowing changes only the selected feed', () async {
     final notifier = harness.container.read(

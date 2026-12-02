@@ -5,8 +5,11 @@ import 'package:kurumi/material.dart';
 import '../../boorus/danbooru/users/user/providers.dart';
 import '../../boorus/navigation_capabilities.dart';
 import '../../boorus/nhentai/availability.dart';
+import '../../boorus/rule34video/account/session.dart';
+import '../../boorus/rule34video/account/automatic_sign_in.dart';
 import '../../boorus/shimmie2/favorites/providers.dart';
 import '../../foundation/boot/providers.dart';
+import '../boorus/booru/types.dart';
 import '../boorus/engine/providers.dart';
 import '../configs/config/providers.dart';
 import '../configs/config/types.dart';
@@ -21,6 +24,16 @@ final navigationProfilesProvider = Provider<List<BooruConfig>>(
   (ref) => ref.watch(orderedProfileConfigsProvider),
 );
 
+bool _hasRule34VideoAccount(Ref ref, BooruConfig config) {
+  if (config.auth.booruType != BooruType.rule34video) return false;
+  // Keep the profile session lifecycle attached even when Favorites is closed.
+  ref.watch(rule34VideoSessionProvider(config.id));
+  return ref
+          .watch(rule34VideoCredentialAccountProvider(config.id))
+          .valueOrNull !=
+      null;
+}
+
 final navigationCapabilitiesProvider =
     Provider<List<ProfileNavigationCapabilities>>(
       (ref) => [
@@ -28,6 +41,7 @@ final navigationCapabilitiesProvider =
           describeEngineNavigation(
             config: config,
             nhentaiAvailable: ref.watch(nhentaiAvailableProvider),
+            rule34VideoSignedIn: _hasRule34VideoAccount(ref, config),
             loginDetails: ref.watch(booruLoginDetailsProvider(config.auth)),
             hasFavoritesBuilder:
                 ref

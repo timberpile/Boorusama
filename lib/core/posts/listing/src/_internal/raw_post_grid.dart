@@ -340,7 +340,7 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                         slivers: [
                           ...?widget.sliverHeaders,
                           ConditionalValueListenableBuilder(
-                            valueListenable: refreshing,
+                            valueListenable: controller.refreshingNotifier,
                             useFalseChildAsCache: true,
                             trueChild: const SliverSizedBox.shrink(),
                             falseChild: Consumer(
@@ -388,7 +388,9 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                             ),
                           widget.body,
                           if (pageMode == PageMode.infinite &&
-                              widget.showLoadMoreButton)
+                              widget.showLoadMoreButton &&
+                              (widget.refreshAtStart ||
+                                  controller.hasLoadedPage))
                             _buildLoadMore(colorScheme),
                           if (pageMode == PageMode.paginated)
                             ConditionalValueListenableBuilder(
@@ -457,32 +459,36 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                   constraints.precedingScrollExtent >
                   constraints.viewportMainAxisExtent;
 
-              return switch (canScroll) {
-                true => const SliverSizedBox.shrink(),
-                false => SliverPadding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 24,
-                    horizontal: 16,
-                  ),
-                  sliver: SliverToBoxAdapter(
-                    child: Center(
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(120, 40),
+              return ValueListenableBuilder(
+                valueListenable: controller.continuationError,
+                builder: (context, error, _) => canScroll && error == null
+                    ? const SliverSizedBox.shrink()
+                    : SliverPadding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 24,
+                          horizontal: 16,
                         ),
-                        onPressed: () => controller.fetchMore(
-                          onNoMoreData: () {
-                            showNoMoreDataMessage();
-                          },
-                        ),
-                        child: Text(
-                          context.t.infinite_scroll.load_more,
+                        sliver: SliverToBoxAdapter(
+                          child: Center(
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(120, 40),
+                              ),
+                              onPressed: () => controller.fetchMore(
+                                onNoMoreData: () {
+                                  showNoMoreDataMessage();
+                                },
+                              ),
+                              child: Text(
+                                error == null
+                                    ? context.t.infinite_scroll.load_more
+                                    : context.t.generic.action.retry,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                ),
-              };
+              );
             },
           ),
           _ => const SliverSizedBox.shrink(),

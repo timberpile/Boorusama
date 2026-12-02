@@ -20,6 +20,8 @@ import 'nhentai/search/page.dart';
 import 'pixiv/explore/widgets.dart';
 import 'pixiv/following/page.dart';
 import 'shimmie2/extensions/page.dart';
+import 'rule34video/account/collections_page.dart';
+import 'rule34video/account/subscriptions_page.dart';
 import 'szurubooru/pools/widgets.dart';
 
 /// This optional fork registry leaves the upstream BooruBuilder API intact.
@@ -68,6 +70,8 @@ Widget buildEngineNavigationPage(
     NhentaiPopularPage(config: config),
   ),
   'pixiv.following-artists' => PixivFollowingArtistsPage(config: config),
+  'rule34video.subscriptions' => const Rule34VideoSubscriptionsPage(),
+  'rule34video.playlists' => const Rule34VideoMyPlaylistsPage(),
   'shimmie2.extensions' => const Shimmie2ExtensionsPage(),
   'szurubooru.pools' => const SzurubooruPoolPage(),
   _ => _toolHost(

@@ -14,6 +14,7 @@ import '../../../../../boorus/danbooru/posts/search/src/widgets/danbooru_metatag
 import '../../../../../foundation/app_update/widgets.dart';
 import '../../../../../foundation/utils/flutter_utils.dart';
 import '../../../../../boorus/nhentai/search/query.dart';
+import '../../../../../boorus/rule34video/search/query.dart';
 import '../../../../boorus/booru/types.dart';
 import '../../../../configs/config/providers.dart';
 import '../../../../tags/autocompletes/types.dart';
@@ -110,9 +111,10 @@ class _DesktopSearchbarState extends ConsumerState<DesktopSearchbar> {
       },
       onChanged: (value) {
         final suggestions = ref.read(
-          suggestionsNotifierProvider(config).notifier,
+          suggestionsForAuthProvider(config).notifier,
         );
-        if (config.booruType == BooruType.nhentai) {
+        if (config.booruType == BooruType.nhentai ||
+            config.booruType == BooruType.rule34video) {
           _nativeSuggestions = suggestions;
         }
         suggestions.getSuggestions(value);
@@ -154,10 +156,15 @@ class _DesktopSearchbarState extends ConsumerState<DesktopSearchbar> {
     final term = auth.booruType == BooruType.nhentai
         ? NhentaiSearchTerm.trailing(text)
         : null;
-    final value = '${term?.operator ?? getFilterOperator(text)}${tag.value}';
+    final rule34Video = auth.booruType == BooruType.rule34video
+        ? rule34VideoTrailingTerm(text)
+        : null;
+    final before = term?.before ?? rule34Video?.before;
+    final value =
+        '${term?.operator ?? rule34Video?.operator ?? getFilterOperator(text)}${tag.value}';
     selectedTagController.addTag(
-      term != null && term.before.trim().isNotEmpty
-          ? TagSearchItem.raw(tag: '${term.before}$value')
+      before != null && before.trim().isNotEmpty
+          ? TagSearchItem.raw(tag: '$before$value')
           : TagSearchItem.fromString(
               value,
               category: tag.category,

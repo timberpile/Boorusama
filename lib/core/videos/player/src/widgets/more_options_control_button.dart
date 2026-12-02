@@ -10,7 +10,12 @@ import 'package:kurumi/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 // Project imports:
+import '../../../../../boorus/rule34video/viewer/providers.dart';
 import '../../../../../foundation/platform.dart';
+import '../../../../boorus/booru/types.dart';
+import '../../../../configs/config/providers.dart';
+import '../../../../configs/config/types.dart';
+import '../../../../configs/manage/providers.dart';
 import '../../../../posts/post/types.dart';
 import '../../../../settings/routes.dart';
 import '../../../lock/providers.dart';
@@ -65,6 +70,7 @@ class DesktopVideoOptionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Kurumi.themeOf(context).colorScheme;
+    final container = ProviderScope.containerOf(context, listen: false);
 
     return AnchorPopover(
       controller: popoverController,
@@ -83,24 +89,29 @@ class DesktopVideoOptionButton extends StatelessWidget {
           padding: const EdgeInsets.symmetric(
             vertical: 4,
           ),
-          child: Consumer(
-            builder: (_, ref, _) {
-              final screenLockNotifier = ref.watch(screenLockProvider.notifier);
+          child: UncontrolledProviderScope(
+            container: container,
+            child: Consumer(
+              builder: (_, ref, _) {
+                final screenLockNotifier = ref.watch(
+                  screenLockProvider.notifier,
+                );
 
-              return DesktopVideoOptionSheet(
-                speed: speed,
-                onSpeedChanged: onSpeedChanged,
-                onLock: () {
-                  popoverController.hide();
-                  screenLockNotifier.lock();
-                },
-                onOpenSettings: () {
-                  popoverController.hide();
-                  openImageViewerSettingsPage(ref);
-                },
-                post: post,
-              );
-            },
+                return DesktopVideoOptionSheet(
+                  speed: speed,
+                  onSpeedChanged: onSpeedChanged,
+                  onLock: () {
+                    popoverController.hide();
+                    screenLockNotifier.lock();
+                  },
+                  onOpenSettings: () {
+                    popoverController.hide();
+                    openImageViewerSettingsPage(ref);
+                  },
+                  post: post,
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -145,6 +156,12 @@ class MobileVideoOptionsButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final screenLockNotifier = ref.watch(screenLockProvider.notifier);
+    final config = post.origin.booruType == BooruType.rule34video
+        ? ref.watchConfig
+        : null;
+    final viewer = config == null
+        ? null
+        : ref.watch(rule34VideoViewerScopeProvider);
 
     return Tooltip(
       message: context.t.settings.settings,
@@ -155,33 +172,65 @@ class MobileVideoOptionsButton extends ConsumerWidget {
           customBorder: const CircleBorder(),
           onTap: () => Kurumi.showModalBottomSheet(
             context: context,
-            builder: (_) => VideoOptionContainer(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(12),
-              ),
-              child: MobileVideoOptionSheet(
-                value: speed,
-                onSpeedChanged: () {
-                  Navigator.of(context).pop();
-                  Kurumi.showModalBottomSheet(
-                    context: context,
-                    builder: (_) => PlaybackSpeedActionSheet(
-                      onChanged: onSpeedChanged,
-                    ),
-                  );
-                },
-                onOpenSettings: () {
-                  Navigator.of(context).pop();
-                  openImageViewerSettingsPage(ref);
-                },
-                onLock: () {
-                  Navigator.of(context).pop();
-                  screenLockNotifier.lock();
-                },
-                post: post,
-              ),
-            ),
+            isScrollControlled: true,
+            useSafeArea: true,
+            builder: (_) {
+              final sheet = VideoOptionContainer(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(12),
+                ),
+                child: MobileVideoOptionSheet(
+                  value: speed,
+                  onSpeedChanged: () {
+                    Navigator.of(context).pop();
+                    Kurumi.showModalBottomSheet(
+                      context: context,
+                      isScrollControlled: true,
+                      useSafeArea: true,
+                      builder: (_) => SafeArea(
+                        top: false,
+                        child: SingleChildScrollView(
+                          child: PlaybackSpeedActionSheet(
+                            onChanged: onSpeedChanged,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                  onOpenSettings: () {
+                    Navigator.of(context).pop();
+                    openImageViewerSettingsPage(ref);
+                  },
+                  onLock: () {
+                    Navigator.of(context).pop();
+                    screenLockNotifier.lock();
+                  },
+                  post: post,
+                ),
+              );
+              final content = SafeArea(
+                top: false,
+                child: SingleChildScrollView(child: sheet),
+              );
+              // A modal route is a sibling of the viewer and loses its local
+              // profile, including when opened from mixed Bookmarks.
+              return config == null
+                  ? content
+                  : ProviderScope(
+                      overrides: [
+                        rule34VideoViewerScopeProvider.overrideWithValue(
+                          viewer,
+                        ),
+                        currentReadOnlyBooruConfigProvider.overrideWithValue(
+                          config,
+                        ),
+                        currentReadOnlyBooruConfigAuthProvider
+                            .overrideWithValue(config.auth),
+                      ],
+                      child: content,
+                    );
+            },
           ),
           child: const KurumiHoverAwareContainer(
             child: Icon(

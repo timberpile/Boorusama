@@ -2,11 +2,17 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
 
 import 'package:boorusama/core/backups/export_import/import/import_journal.dart';
 import 'package:boorusama/core/backups/export_import/import/import_plan.dart';
+import 'package:boorusama/core/backups/export_import/import/import_recovery_service.dart';
 import 'package:boorusama/core/backups/export_import/import/import_transaction.dart';
 import 'package:boorusama/core/backups/export_import/import/search_runtime_snapshot.dart';
+import 'package:boorusama/core/hive/following_topic_hive_adapter.dart';
+import 'package:boorusama/core/hive/hive_registrar.g.dart';
+import 'package:boorusama/core/search/following_topics/src/data/hive/following_topic_hive_object.dart';
+import 'package:boorusama/core/search/following_topics/src/data/hive/following_topic_repository_hive.dart';
 import 'package:boorusama/core/search/following_topics/types.dart';
 import 'package:boorusama/core/search/following_topics/src/services/conservative_refresh_policy.dart';
 import 'package:boorusama/foundation/filesystem.dart';
@@ -27,6 +33,7 @@ void main() {
       id: 'independent',
       profileId: '00000000-0000-4000-8000-000000000004',
       query: 'rating:safe cats',
+      orderedPostWindow: const [42, 10],
       autoUpdateEnabled: false,
       newPostCountEstimate: 7,
       newPostCountIsLowerBound: true,
@@ -106,6 +113,12 @@ void main() {
 
   test('round trips every search and feed runtime field', () {
     expect(expected.feeds.single.cacheGeneration, 3);
+    expect(
+      expected.searches
+          .firstWhere((row) => row.id == 'independent')
+          .orderedPostWindow,
+      [42, 10],
+    );
     final decoded = const SearchRuntimeSnapshotCodec().decode(
       const SearchRuntimeSnapshotCodec().encode(expected),
     );
@@ -162,6 +175,90 @@ void main() {
     );
   });
 
+  test('reads legacy and empty ordered windows and rejects invalid IDs', () {
+    const codec = SearchRuntimeSnapshotCodec();
+    final json = jsonDecode(codec.encode(expected)) as Map;
+    final rows = json['searches'] as List;
+    final row = rows.cast<Map>().firstWhere(
+      (row) => row['id'] == 'independent',
+    );
+    List<int>? window() => codec
+        .decode(jsonEncode(json))
+        .searches
+        .firstWhere((row) => row.id == 'independent')
+        .orderedPostWindow;
+
+    row.remove('orderedPostWindow');
+    expect(window(), isNull);
+    row['orderedPostWindow'] = [];
+    expect(window(), isEmpty);
+    row['orderedPostWindow'] = [42, 42];
+    expect(window, throwsFormatException);
+  });
+
+  test(
+    'startup recovery restores the ordered window in reopened Hive',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'ordered_recovery_',
+      );
+      addTearDown(() async {
+        await Hive.close();
+        await directory.delete(recursive: true);
+      });
+      Hive.init(directory.path);
+      Hive.registerAdapters();
+      Hive.registerAdapter(FollowingTopicHiveObjectAdapter());
+
+      Future<SearchRuntimeSnapshotService> open() async =>
+          SearchRuntimeSnapshotService(
+            HiveFollowingTopicRepository(
+              box: await Hive.openBox<FollowingTopicHiveObject>('topics'),
+              organizationBox: await Hive.openBox<dynamic>('organization'),
+            ),
+          );
+
+      const fs = IoFileSystem();
+      final store = ImportJournalStore(fs: fs, rootPath: directory.path);
+      final transaction = ImportTransaction(store: store, fs: fs);
+      final beforeRestart = await open();
+      await beforeRestart.restore(expected);
+      final runtime = _RuntimeImportSource(
+        service: beforeRestart,
+        fs: fs,
+        failRestore: true,
+      );
+      final failing = FakeImportSource('later', fs, failApply: true);
+      await expectLater(
+        transaction.execute(
+          transactionId: 'interrupted',
+          plan: buildValidatedPlan(['pinned_searches', 'later']),
+          sources: {'pinned_searches': runtime, 'later': failing},
+        ),
+        throwsA(isA<ImportRollbackException>()),
+      );
+      expect((await beforeRestart.capture()).searches, isEmpty);
+      await Hive.close();
+
+      final afterRestart = await open();
+      final recovery = await ImportRecoveryService(
+        store: store,
+        transaction: transaction,
+        sources: () => {
+          'pinned_searches': _RuntimeImportSource(
+            service: afterRestart,
+            fs: fs,
+          ),
+          'later': failing,
+        },
+      ).recoverPending();
+      expect(recovery.failures, isEmpty);
+      expect(recovery.recoveredTransactionIds, ['interrupted']);
+      await Hive.close();
+      expect(await (await open()).capture(), expected);
+    },
+  );
+
   test('restores searches, feed caches, and organization exactly', () async {
     await service.restore(SearchRuntimeSnapshot.empty());
 
@@ -194,10 +291,15 @@ void main() {
 }
 
 final class _RuntimeImportSource implements ImportTransactionSource {
-  const _RuntimeImportSource({required this.service, required this.fs});
+  const _RuntimeImportSource({
+    required this.service,
+    required this.fs,
+    this.failRestore = false,
+  });
 
   final SearchRuntimeSnapshotService service;
   final AppFileSystem fs;
+  final bool failRestore;
 
   @override
   String get id => 'pinned_searches';
@@ -223,6 +325,7 @@ final class _RuntimeImportSource implements ImportTransactionSource {
 
   @override
   Future<void> restore(String rollbackPath) async {
+    if (failRestore) throw StateError('Interrupted before runtime rollback');
     await service.restore(
       const SearchRuntimeSnapshotCodec().decode(
         await fs.readString(rollbackPath),

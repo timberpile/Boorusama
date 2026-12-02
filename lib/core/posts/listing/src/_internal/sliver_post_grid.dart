@@ -6,10 +6,12 @@ import 'package:kurumi/material.dart';
 import 'package:sliver_masonry_grid/sliver_masonry_grid.dart';
 
 // Project imports:
+import '../../../../../boorus/rule34video/search/query.dart';
 import '../../../../../foundation/error_monitor.dart';
 import '../../../../errors/types.dart';
 import '../../../../widgets/widgets.dart';
 import '../../../post/types.dart';
+import '../../../post/src/widgets/image_grid_item.dart';
 import '../../widgets.dart';
 import '../types/image_list_type.dart';
 import '../widgets/post_grid_controller.dart';
@@ -33,6 +35,8 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
     this.showRule34ChallengeRecovery = false,
     this.displayItemCount,
     this.emptyBuilder,
+    this.hasCaptions = false,
+    this.compactErrors = false,
   });
 
   final PostGridController<T> postController;
@@ -40,6 +44,8 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
   /// Typed display projection; the controller retains only actual Posts.
   final int? displayItemCount;
   final WidgetBuilder? emptyBuilder;
+  final bool hasCaptions;
+  final bool compactErrors;
   final EdgeInsetsGeometry? padding;
   final ImageListType? listType;
   final double? spacing;
@@ -71,6 +77,14 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
 
             return SliverToBoxAdapter(
               child: switch (error) {
+                final AppError e
+                    when compactErrors &&
+                        (e.type == AppErrorType.loadDataFromServerFailed ||
+                            e.type == AppErrorType.cannotReachServer) =>
+                  _CompactListingError(
+                    message: errorTranslator.translateAppError(context, e),
+                    retry: _onErrorRetry,
+                  ),
                 final AppError e => ErrorBox(
                   errorMessage: errorTranslator.translateAppError(context, e),
                   onRetry: switch (e.type) {
@@ -87,6 +101,11 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
                     _ => null,
                   },
                 ),
+                final RateLimitedError e when compactErrors =>
+                  _CompactListingError(
+                    message: errorTranslator.translateServerError(context, e),
+                    retry: _onErrorRetry,
+                  ),
                 final ServerError e => Column(
                   children: [
                     const SizedBox(height: 24),
@@ -152,6 +171,21 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
                   ],
                 ),
                 RequestCancelledError() => const SizedBox.shrink(),
+                UnknownError(
+                  error: Rule34VideoQueryException(:final problem),
+                ) =>
+                  ErrorBox(
+                    errorMessage: switch (problem) {
+                      Rule34VideoQueryProblem.unresolved =>
+                        context.t.search_options.rule34video_unresolved_tag,
+                      Rule34VideoQueryProblem.ambiguous =>
+                        context.t.search_options.rule34video_ambiguous_tag,
+                      Rule34VideoQueryProblem.invalidFilter =>
+                        context.t.search_options.rule34video_invalid_filters,
+                      Rule34VideoQueryProblem.tooMany =>
+                        context.t.search_options.rule34video_too_many_filters,
+                    },
+                  ),
                 final UnknownError e => ErrorBox(
                   errorMessage: e.error.toString(),
                 ),
@@ -159,7 +193,7 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
             );
           }
 
-          return ValueListenableBuilder(
+          final grid = ValueListenableBuilder(
             valueListenable: postController.refreshingNotifier,
             builder: (_, refreshing, _) {
               return refreshing
@@ -175,12 +209,39 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
                   : _buildGrid(context);
             },
           );
+          if (!compactErrors) return grid;
+          return ValueListenableBuilder(
+            valueListenable: postController.refreshError,
+            builder: (context, error, child) {
+              final message = switch (error) {
+                null || RequestCancelledError() => null,
+                final ServerError e => errorTranslator.translateServerError(
+                  context,
+                  e,
+                ),
+                _ => context.t.rule34video.subscriptions_load_failed,
+              };
+              if (message == null) return child!;
+              return SliverMainAxisGroup(
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: _CompactListingError(
+                      message: message,
+                      retry: _onErrorRetry,
+                    ),
+                  ),
+                  child!,
+                ],
+              );
+            },
+            child: grid,
+          );
         },
       ),
     );
   }
 
-  void _onErrorRetry() => postController.refresh();
+  void _onErrorRetry() => postController.refresh(maintainPage: compactErrors);
 
   Widget _buildGrid(BuildContext context) {
     final constraints = PostGridConstraints.of(context);
@@ -205,17 +266,30 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
                     childCount: itemCount,
                     itemBuilder: itemBuilder,
                   ),
-                  _ => SliverGrid(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      childAspectRatio: aspectRatio ?? 1,
-                      crossAxisCount: crossAxisCount,
-                      mainAxisSpacing: spacing ?? 4,
-                      crossAxisSpacing: spacing ?? 4,
-                    ),
-                    delegate: SliverChildBuilderDelegate(
-                      itemBuilder,
-                      childCount: itemCount,
-                    ),
+                  _ => SliverLayoutBuilder(
+                    builder: (context, constraints) {
+                      final gap = spacing ?? 4;
+                      final width =
+                          (constraints.crossAxisExtent -
+                              gap * (crossAxisCount - 1)) /
+                          crossAxisCount;
+                      return SliverGrid(
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          childAspectRatio: aspectRatio ?? 1,
+                          crossAxisCount: crossAxisCount,
+                          mainAxisSpacing: gap,
+                          crossAxisSpacing: gap,
+                          mainAxisExtent: hasCaptions
+                              ? width / (aspectRatio ?? 1) +
+                                    ImageGridItem.captionExtent(context)
+                              : null,
+                        ),
+                        delegate: SliverChildBuilderDelegate(
+                          itemBuilder,
+                          childCount: itemCount,
+                        ),
+                      );
+                    },
                   ),
                 }
               : SliverToBoxAdapter(
@@ -242,3 +316,34 @@ String? translateServerError(BuildContext context, ServerError error) =>
         _ => null,
       },
     };
+
+class _CompactListingError extends StatelessWidget {
+  const _CompactListingError({required this.message, required this.retry});
+
+  final String message;
+  final VoidCallback retry;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(24),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Icons.cloud_off_outlined,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+        const SizedBox(height: 8),
+        Semantics(
+          liveRegion: true,
+          child: Text(message, textAlign: TextAlign.center),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton(
+          onPressed: retry,
+          child: Text(context.t.generic.action.retry),
+        ),
+      ],
+    ),
+  );
+}

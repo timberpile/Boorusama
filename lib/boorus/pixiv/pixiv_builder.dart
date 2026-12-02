@@ -110,12 +110,12 @@ class PixivBuilder extends BaseBooruBuilder {
   /// part of the details UI.
   @override
   final postDetailsUIBuilder = PostDetailsUIBuilder(
-    viewerToolbarProfileActions: (ref, auth) => standardViewerToolbarActions(
+    viewerToolbarProfileActions: (ref, profile) => standardViewerToolbarActions(
       ref,
-      auth,
+      profile.auth,
       favorite:
-          auth.anonymousReadScope == null &&
-          pixivAuthenticatedUserId(auth) != null,
+          profile.auth.anonymousReadScope == null &&
+          pixivAuthenticatedUserId(profile.auth) != null,
     ),
     preview: {
       DetailsPart.toolbar: (context) => const PixivPostFavoriteToolbar(),

@@ -1,3 +1,6 @@
+import '../../../../../boorus/rule34video/search/query.dart';
+import '../../../../boorus/booru/types.dart';
+
 import 'package:flutter/widgets.dart';
 
 import '../../../../configs/config/types.dart';
@@ -16,7 +19,10 @@ class TopicSearchOrigin {
     SearchQueryStructure? structure,
   ) =>
       profile.id != profileId ||
-      normalizeSearchIdentity(topic.query) != normalizeSearchIdentity(query) ||
+      (profile.auth.booruType == BooruType.rule34video
+          ? !sameRule34VideoFollowQuery(topic.query, query)
+          : normalizeSearchIdentity(topic.query) !=
+                normalizeSearchIdentity(query)) ||
       topic.queryStructure != structure;
 }
 

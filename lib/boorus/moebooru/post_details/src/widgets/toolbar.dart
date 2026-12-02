@@ -17,15 +17,18 @@ import '../../../moebooru.dart';
 
 ViewerToolbarProfileActions moebooruViewerToolbarActions(
   Ref ref,
-  BooruConfigAuth auth,
-) => ref.watch(moebooruProvider).supportsFavorite(auth.url)
-    ? standardViewerToolbarActions(
-        ref,
-        auth,
-        favorite: ref.watch(moebooruLoginDetailsProvider(auth)).hasLogin(),
-        visibleCount: 4,
-      )
-    : standardViewerToolbarActions(ref, auth);
+  BooruConfig profile,
+) {
+  final auth = profile.auth;
+  return ref.watch(moebooruProvider).supportsFavorite(auth.url)
+      ? standardViewerToolbarActions(
+          ref,
+          auth,
+          favorite: ref.watch(moebooruLoginDetailsProvider(auth)).hasLogin(),
+          visibleCount: 4,
+        )
+      : standardViewerToolbarActions(ref, auth);
+}
 
 class MoebooruPostDetailsActionToolbar extends ConsumerWidget {
   const MoebooruPostDetailsActionToolbar({

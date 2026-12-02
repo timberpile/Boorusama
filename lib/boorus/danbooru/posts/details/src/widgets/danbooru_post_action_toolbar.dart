@@ -26,8 +26,9 @@ import '../../../votes/providers.dart';
 
 ViewerToolbarProfileActions danbooruViewerToolbarActions(
   Ref ref,
-  BooruConfigAuth auth,
+  BooruConfig profile,
 ) {
+  final auth = profile.auth;
   final hasLogin = ref.watch(danbooruLoginDetailsProvider(auth)).hasLogin();
   return (
     visibleCount: hasLogin ? 7 : 4,

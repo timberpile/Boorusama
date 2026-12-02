@@ -138,6 +138,26 @@ void main() {
         ],
       );
 
+      const video = DownloadActivity(
+        id: 'protected',
+        kind: DownloadActivityKind.single,
+        phase: DownloadActivityPhase.completed,
+        label: 'video.mp4',
+        completionSource: DownloadCompletionSource.network,
+        ownsCompletionNotification: true,
+      );
+      harness.setActivities([video]);
+      await tester.pump();
+      await tester.pump();
+      harness.setActivities([video]);
+      await tester.pump();
+      expect(
+        harness.notificationEvents.where(
+          (event) => event == 'singleComplete:video.mp4:false:null',
+        ),
+        hasLength(1),
+      );
+
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
     },

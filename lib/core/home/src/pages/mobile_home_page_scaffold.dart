@@ -7,6 +7,7 @@ import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../announcements/widgets.dart';
+import '../../../boorus/booru/types.dart';
 import '../../../configs/config/providers.dart';
 import '../../../posts/count/widgets.dart';
 import '../../../posts/listing/widgets.dart';
@@ -45,7 +46,9 @@ class _MobileHomePageScaffoldState
 
     selectedTagController = SelectedTagController(
       metatagExtractor: ref.read(metatagExtractorProvider(ref.readConfigAuth)),
-      preserveOriginalQuery: widget.preserveOriginalQuery,
+      preserveOriginalQuery:
+          widget.preserveOriginalQuery ||
+          ref.readConfigAuth.booruType == BooruType.rule34video,
     );
   }
 

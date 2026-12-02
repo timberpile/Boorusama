@@ -227,7 +227,15 @@ class BackgroundDownloader implements DownloadService {
     final skipExisting = options.skipIfExists ?? false;
     if (skipExisting && fs.fileExistsSync(path)) return DownloadSkipped(info);
     await fs.createDirectory(dirname(path), recursive: true);
-    final staging = join(dirname(path), '.boorusama-${task.taskId}.part');
+    // Android media directories validate the filename extension when creating
+    // a file, including hidden staging files.
+    final mediaExtension = (options.metadata?.isVideo ?? false)
+        ? extension(path)
+        : '';
+    final staging = join(
+      dirname(path),
+      '.boorusama-${task.taskId}.part$mediaExtension',
+    );
     try {
       if (!transfer.isCurrent()) throw StateError('Download unavailable');
       await transfer.write(staging);

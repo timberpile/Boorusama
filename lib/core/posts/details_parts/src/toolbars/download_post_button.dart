@@ -43,6 +43,11 @@ class DownloadPostButton extends ConsumerStatefulWidget {
     if (auth.anonymousReadScope != null) return null;
     final access = watchContentMediaAccess(ref, auth, post: post);
     if (!access.allowed) return null;
+    final sources = ref.watch(downloadSourceProvider(auth));
+    if (sources is ReactiveDownloadSourceProvider &&
+        (sources.watchDownloadSources(ref, post)?.isEmpty ?? false)) {
+      return null;
+    }
     final key = access.key;
     bool current() =>
         context.mounted &&
@@ -99,15 +104,22 @@ class _DownloadPostButtonState extends ConsumerState<DownloadPostButton> {
     final downloadSources = ref.watch(
       downloadSourceProvider(ref.watchConfigAuth),
     );
-    final sources = downloadSources?.getDownloadSources(
-      context,
-      widget.post,
-    );
-    final hasAlternatives = sources?.isNotEmpty ?? false;
+    final reactive = downloadSources is ReactiveDownloadSourceProvider;
+    final sources = switch (downloadSources) {
+      final ReactiveDownloadSourceProvider source =>
+        source.watchDownloadSources(ref, widget.post),
+      _ => downloadSources?.getDownloadSources(context, widget.post),
+    };
+    if (reactive && (sources?.isEmpty ?? false)) return const SizedBox.shrink();
+    final hasAlternatives = (sources?.length ?? 0) > (reactive ? 1 : 0);
+    final qualityTitle = reactive
+        ? context.t.video_player.video_quality
+        : context.t.settings.download.quality;
 
     return _PopupMenuButton(
       enable: hasAlternatives,
       controller: _controller,
+      qualityTitle: qualityTitle,
       items: [
         ...?sources?.map(
           (e) => KurumiPopupMenuItem(
@@ -132,7 +144,7 @@ class _DownloadPostButtonState extends ConsumerState<DownloadPostButton> {
                 },
                 trailing: hasAlternatives
                     ? IconButton(
-                        tooltip: context.t.settings.download.quality,
+                        tooltip: qualityTitle,
                         onPressed: _controller.show,
                         icon: const Icon(Icons.chevron_right),
                       )
@@ -157,12 +169,14 @@ class _PopupMenuButton extends ConsumerWidget {
     required this.controller,
     required this.enable,
     required this.child,
+    required this.qualityTitle,
   });
 
   final List<Widget> items;
   final Widget child;
   final AnchorController controller;
   final bool enable;
+  final String qualityTitle;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -177,7 +191,7 @@ class _PopupMenuButton extends ConsumerWidget {
           children: [
             Padding(
               padding: const EdgeInsets.all(8),
-              child: Text(context.t.settings.download.quality),
+              child: Text(qualityTitle),
             ),
             const SizedBox(width: 200, child: Divider()),
             Container(

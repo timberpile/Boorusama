@@ -1,7 +1,9 @@
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../boorus/rule34video/search/options.dart';
 import 'search_option.dart';
+import '../../../foundation/utils/duration_utils.dart';
 
 /// Native field punctuation must not become punctuation in generated i18n keys.
 String searchOptionLocalizationKey(String key) =>
@@ -25,23 +27,6 @@ String searchOptionTitle(BuildContext context, SearchOption option) {
     'search_options.labels.${option.kind.name}',
     option.key,
   );
-}
-
-String searchOptionDescription(BuildContext context, SearchOption option) {
-  final key =
-      option.descriptionKey ??
-      (option.kind == SearchOptionKind.metadata ? option.input.name : null);
-  return key != null
-      ? _label(
-          context,
-          'search_options.ext.descriptions.${searchOptionLocalizationKey(key)}',
-          '${option.key}:…',
-        )
-      : _label(
-          context,
-          'search_options.descriptions.${option.kind.name}',
-          context.t.search_options.descriptions.native,
-        );
 }
 
 String searchOptionChoiceLabel(
@@ -70,4 +55,58 @@ String searchOptionChoiceLabel(
     return '$fieldLabel · $direction';
   }
   return _label(context, 'search_options.ext.labels.$key', choice.value);
+}
+
+/// Resolves the selected query without changing what is stored or submitted.
+({String title, String value})? selectedSearchOptionLabel(
+  BuildContext context,
+  SearchCapabilities capabilities,
+  String unsignedQuery,
+) {
+  final selection = capabilities.contextFor(unsignedQuery);
+  if (selection == null) return null;
+  final option = selection.option;
+  if (option.kind == SearchOptionKind.native ||
+      !option.accepts(selection.value)) {
+    return null;
+  }
+
+  final values = option is Rule34VideoTypesOption
+      ? selection.value.split(',')
+      : [selection.value];
+  final labels = values.map((value) {
+    for (final choice in option.choices) {
+      if (choice.value == value) {
+        return searchOptionChoiceLabel(context, choice);
+      }
+    }
+    if (option.input == SearchOptionInput.text) {
+      return value.replaceAll('_', ' ');
+    }
+    if (option is Rule34VideoDurationOption) {
+      final match = RegExp(r'^(>=|<=)?(.*)$').firstMatch(value)!;
+      final values = match[2]!.split('..');
+      final formatted = [
+        for (final part in values)
+          if (int.tryParse(part) case final seconds?)
+            formatReadableDuration(context, Duration(seconds: seconds)),
+      ];
+      final operator = switch (match[1]) {
+        '>=' => '≥ ',
+        '<=' => '≤ ',
+        _ when values.length == 2 && values.first.isEmpty => '≤ ',
+        _ when values.length == 2 && values.last.isEmpty => '≥ ',
+        _ => '',
+      };
+      if (formatted.isNotEmpty) return operator + formatted.join('–');
+    }
+    return value
+        .replaceFirst(RegExp('^>='), '≥ ')
+        .replaceFirst(RegExp('^<='), '≤ ')
+        .replaceFirst('..', '–');
+  });
+  return (
+    title: searchOptionTitle(context, option),
+    value: labels.join(', '),
+  );
 }

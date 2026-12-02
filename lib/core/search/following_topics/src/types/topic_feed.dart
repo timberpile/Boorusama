@@ -215,9 +215,11 @@ class TopicFeed extends Equatable {
   TopicFeed merge(
     List<StoredPostSnapshot> incoming, {
     String? sourceId,
+    int? orderedNewCount,
     Map<String, FeedSeriesMembership> seriesMemberships = const {},
   }) {
     final byId = {for (final post in posts) feedPostIdentity(post): post};
+    final existingKeys = byId.keys.toSet();
     final sources = <String, Set<String>>{
       for (final entry in postSources.entries) entry.key: entry.value.toSet(),
     };
@@ -228,7 +230,36 @@ class TopicFeed extends Equatable {
         sources.putIfAbsent(key, () => <String>{}).add(sourceId);
       }
     }
-    final merged = byId.values.toList()
+    bool siteOrdered(StoredPostSnapshot post) =>
+        post.origin.booruTypeId == BooruType.rule34video.id &&
+        feedPostCreatedAt(post) == null;
+    final ordered = incoming.where(siteOrdered).toList();
+    // An initialized source publishes only the prefix newer than its prior
+    // window. Its overlap can refresh rows and provenance in place.
+    final initialized =
+        sourceId != null && initializedSourceIds.contains(sourceId);
+    final overlap = sourceId == null
+        ? -1
+        : ordered.indexWhere((post) {
+            final key = feedPostIdentity(post);
+            return initialized
+                ? postSources[key]?.contains(sourceId) ?? false
+                : existingKeys.contains(key);
+          });
+    final prefixLength = overlap < 0 ? ordered.length : overlap;
+    final newCount = initialized
+        ? orderedNewCount ?? prefixLength
+        : prefixLength;
+    final orderedKeys = {
+      for (final post in ordered.take(newCount))
+        if (feedPostIdentity(post) case final key
+            when !existingKeys.contains(key))
+          key,
+      ...posts.where(siteOrdered).map(feedPostIdentity),
+      // Older overlap can fill spare capacity without displacing retained posts.
+      ...ordered.map(feedPostIdentity),
+    };
+    final merged = byId.values.where((post) => !siteOrdered(post)).toList()
       ..sort((a, b) {
         final date = (feedPostCreatedAt(b) ?? _epoch).compareTo(
           feedPostCreatedAt(a) ?? _epoch,
@@ -239,6 +270,7 @@ class TopicFeed extends Equatable {
             ? id
             : feedPostIdentity(b).compareTo(feedPostIdentity(a));
       });
+    merged.addAll(orderedKeys.map((id) => byId[id]!).where(siteOrdered));
     final retained = merged.take(maxPosts).toList();
     final keys = retained.map(feedPostIdentity).toSet();
     return copyWith(

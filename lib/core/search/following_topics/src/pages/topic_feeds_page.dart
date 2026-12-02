@@ -1,3 +1,5 @@
+import '../../../../../boorus/rule34video/rule34video_repository.dart';
+
 import '../../../../configs/config/providers.dart';
 import '../../../../content/content_access.dart';
 import '../../../../content/content_access_provider.dart';
@@ -1167,7 +1169,7 @@ class _CachedFeedGridState extends ConsumerState<_CachedFeedGrid> {
               ? -1
               : a.compareTo(b);
         }
-        return compareFeedHistoryPosts(left, right);
+        return _history.comparePosts(left, right);
       }
 
       if (!controller.reorderLoadedItems(compare) ||
@@ -1276,7 +1278,11 @@ class _CachedFeedGridState extends ConsumerState<_CachedFeedGrid> {
       ],
       fetchPage: (source, page) async {
         final owner = ref.read(followingTopicConfigProvider(source.id));
-        if (owner == null) throw StateError('Feed source profile unavailable');
+        if (owner == null ||
+            (owner.auth.booruType == BooruType.rule34video &&
+                !rule34VideoAllowsExplicit(owner.search.filter))) {
+          throw StateError('Feed source profile unavailable');
+        }
         final adapter = ref
             .read(booruRepoProvider(owner.auth))
             ?.searchRefreshQueryAdapter(owner.auth);
@@ -1295,25 +1301,30 @@ class _CachedFeedGridState extends ConsumerState<_CachedFeedGrid> {
             (error) => throw StateError('$error'),
             (posts) => posts,
           );
-          bool current() =>
-              mounted &&
-              generation == _historyGeneration &&
-              _historyStarted &&
-              !widget.filter.isActive &&
-              feedSeriesSameActor(
-                ref.read(followingTopicConfigProvider(source.id)),
-                owner,
-              ) &&
-              (ref
-                      .read(followingTopicsProvider)
-                      .valueOrNull
-                      ?.topics
-                      .any(
-                        (latest) =>
-                            latest.id == source.id &&
-                            latest.runtimeRevision == source.runtimeRevision,
-                      ) ??
-                  false);
+          bool current() {
+            if (!mounted ||
+                generation != _historyGeneration ||
+                !_historyStarted ||
+                widget.filter.isActive) {
+              return false;
+            }
+            final live = ref.read(followingTopicConfigProvider(source.id));
+            return live != null &&
+                feedSeriesSameActor(live, owner) &&
+                (live.auth.booruType != BooruType.rule34video ||
+                    rule34VideoAllowsExplicit(live.search.filter)) &&
+                (ref
+                        .read(followingTopicsProvider)
+                        .valueOrNull
+                        ?.topics
+                        .any(
+                          (latest) =>
+                              latest.id == source.id &&
+                              latest.runtimeRevision == source.runtimeRevision,
+                        ) ??
+                    false);
+          }
+
           var metadata = <String, FeedSeriesMembership>{};
           try {
             metadata = await enrichFeedSeries(

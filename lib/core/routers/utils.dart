@@ -3,11 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
+import '../../boorus/rule34video/viewer/comments.dart';
 import '../../foundation/display.dart';
 import '../boorus/engine/providers.dart';
 import '../comments/routes.dart';
 import '../configs/config/providers.dart';
 import '../configs/config/types.dart';
+import '../content/content_media_access.dart';
 import '../posts/post/types.dart';
 import '../router.dart';
 import '../tags/favorites/providers.dart';
@@ -72,12 +74,26 @@ void goToCommentPage(BuildContext context, WidgetRef ref, Post post) {
 
   if (builder == null) return;
 
+  // The new route has its own scope and can outlive the selected video.
+  final source = readRule34VideoCommentSource(ref, post, config);
+  if (source != null &&
+      source.access == null &&
+      ref.read(contentAccessRequiredProvider)) {
+    return;
+  }
+
   showCommentPage(
     context,
     config: config,
     settings: const RouteSettings(
       name: RouterPageConstant.comment,
     ),
-    builder: (context, useAppBar) => builder(context, useAppBar, post),
+    builder: (context, useAppBar) => source == null
+        ? builder(context, useAppBar, post)
+        : Rule34VideoCommentPage(
+            post: post,
+            useAppBar: useAppBar,
+            source: source,
+          ),
   );
 }

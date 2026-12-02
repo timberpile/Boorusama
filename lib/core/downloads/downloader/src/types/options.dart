@@ -1,11 +1,14 @@
 // Package imports:
 import 'package:equatable/equatable.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' show join;
 
 // Project imports:
 import '../../../../configs/config/types.dart';
+import '../../../../posts/post/types.dart';
 import '../../../../settings/types.dart';
 import '../../../sidecar/types.dart';
+import '../../../urls/types.dart';
 import 'download_network_policy.dart';
 import 'metadata.dart';
 
@@ -14,6 +17,21 @@ typedef ProtectedDownloadTransfer = ({
   Future<void> Function(String destination) write,
   bool Function() isCurrent,
 });
+
+/// A source whose short-lived media address is private to its byte transfer.
+/// The source returned here is a durable identity for naming and diagnostics.
+/// Preparation reads policy through the downloader's operation scope.
+abstract interface class ProtectedDownloadFileUrlExtractor
+    implements DownloadFileUrlExtractor {
+  Future<({DownloadUrlData source, ProtectedDownloadTransfer transfer})?>
+  prepareProtectedDownload({
+    required Ref ref,
+    required Post post,
+    required String quality,
+    required DownloadNetworkConstraint constraint,
+    required bool Function() isCurrent,
+  });
+}
 
 class DownloadOptions extends Equatable {
   const DownloadOptions({

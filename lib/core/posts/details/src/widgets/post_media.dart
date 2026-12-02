@@ -1,3 +1,6 @@
+// Dart imports:
+import 'dart:async';
+
 // Package imports:
 import 'package:cache_manager/cache_manager.dart';
 import 'package:extended_image/extended_image.dart';
@@ -5,7 +8,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
+import '../../../../../boorus/rule34video/posts.dart';
+import '../../../../../boorus/rule34video/viewer/providers.dart';
+import '../../../../../boorus/rule34video/viewer/widgets.dart';
 import '../../../../../foundation/loggers.dart';
+import '../../../../configs/config/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/network/providers.dart';
 import '../../../../content/content_media_access.dart';
@@ -54,6 +61,7 @@ class PostMedia<T extends Post> extends ConsumerWidget {
     this.onImageSize,
     super.key,
     this.isPageSettled = false,
+    this.pageIndex,
     this.detailsImageBuilder,
     this.presentationConfig,
   });
@@ -74,6 +82,7 @@ class PostMedia<T extends Post> extends ConsumerWidget {
   final Size? contentSize;
   final ValueChanged<Size>? onImageSize;
   final bool isPageSettled;
+  final int? pageIndex;
   final PostDetailsImageBuilder? detailsImageBuilder;
   final BooruConfig? presentationConfig;
 
@@ -98,12 +107,101 @@ class PostMedia<T extends Post> extends ConsumerWidget {
 
     if (!automaticMediaLoadingEnabled) {
       return BlockedMediaPlaceholder(
-        aspectRatio: post.isVideo
+        aspectRatio: post.booruData is Rule34VideoPostData
+            ? null
+            : post.isVideo
             ? videoAspectRatioBuilder?.call(post) ??
                   post.effectiveVideoAspectRatio
             : mediaAspectRatioBuilder?.call(post) ??
                   post.effectiveSampleAspectRatio,
         isVideo: post.isVideo,
+      );
+    }
+
+    if (post.booruData is Rule34VideoPostData) {
+      final request = watchRule34VideoViewerRequest(
+        ref,
+        post,
+        presentationConfig ?? ref.watchConfig,
+      );
+      final poster = _buildImage(context, heroTag);
+      if (request == null) return Center(child: poster);
+
+      final route = ModalRoute.of(context);
+      final routeActive =
+          NavigationActivity.of(context) && (route?.isCurrent ?? true);
+      // The video options sheet covers the viewer with a popup. Keep its
+      // active resolution available while the sheet is using it, but do not
+      // start work when the viewer is behind a popup.
+      final ownsSelectionChrome =
+          context
+              .dependOnInheritedWidgetOfExactType<NavigationActivity>()
+              ?.selectionChromeActive ??
+          false;
+      final blockedByNavigation =
+          context
+              .dependOnInheritedWidgetOfExactType<NavigationIntentScope>()
+              ?.notifier
+              ?.value ??
+          false;
+      final ownsPopup =
+          (route?.isActive ?? false) &&
+          ownsSelectionChrome &&
+          !blockedByNavigation;
+      final detailsController = details.controller;
+      return ListenableBuilder(
+        listenable: Listenable.merge([
+          detailsController.currentPage,
+          controller.precisePage,
+        ]),
+        builder: (_, _) {
+          final page = detailsController.currentPage.value;
+          final selected = detailsController.postAtPage(page);
+          final active =
+              isPageSettled &&
+              (pageIndex == null || pageIndex == page) &&
+              selected != null &&
+              postViewerIdentity(selected) == postViewerIdentity(post);
+          final precise = controller.precisePage.value;
+          final entering =
+              pageIndex != null &&
+              pageIndex != page &&
+              precise != null &&
+              (precise - pageIndex!).abs() < 0.999;
+          return Rule34VideoMedia(
+            key: ValueKey(request),
+            request: request,
+            post: post,
+            poster: poster,
+            canStart: active && routeActive,
+            canRetain: active && (routeActive || ownsPopup),
+            canPrepare: entering && routeActive && !blockedByNavigation,
+            aspectRatio: post.videoThumbnailAspectRatio,
+            onAspectRatio: pageIndex == null
+                ? null
+                : (ratio) {
+                    if (detailsController.postAtPage(pageIndex!)
+                        case final latest?
+                        when postViewerIdentity(latest) ==
+                            postViewerIdentity(post)) {
+                      controller.setVideoAspectRatio(pageIndex!, ratio);
+                    }
+                  },
+            heroTag: heroTag,
+            onPosition: (current, total) => detailsController
+                .onCurrentPositionChanged(current, total, post),
+            onPlayerCreated: (player) {
+              onVideoFrameChanged?.call(false);
+              detailsController.onBooruVideoPlayerCreated(player, post);
+            },
+            onPlayerDisposed: () {
+              onVideoFrameChanged?.call(false);
+              detailsController.onBooruVideoPlayerDisposed(post);
+            },
+            onFrameRendered: () => onVideoFrameChanged?.call(true),
+            play: () => unawaited(detailsController.playVideo(post)),
+          );
+        },
       );
     }
 

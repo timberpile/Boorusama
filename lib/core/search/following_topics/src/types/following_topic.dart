@@ -33,7 +33,11 @@ class FollowingTopic extends Equatable {
     this.newPostCountEstimate,
     this.newPostCountIsLowerBound = false,
     this.historyEnd,
-  }) : queryStructure = switch (queryStructure) {
+    List<int>? orderedPostWindow,
+  }) : orderedPostWindow = orderedPostWindow == null
+           ? null
+           : List.unmodifiable(orderedPostWindow.take(50)),
+       queryStructure = switch (queryStructure) {
          final SearchQueryStructure structure
              when structure.matchesCanonicalQuery(query) =>
            structure,
@@ -92,6 +96,7 @@ class FollowingTopic extends Equatable {
   final int? newPostCountEstimate;
   final bool newPostCountIsLowerBound;
   final FeedHistoryEnd? historyEnd;
+  final List<int>? orderedPostWindow;
 
   String get displayName => name ?? query;
   bool get hasNewPosts => unreadCount > 0;
@@ -108,6 +113,7 @@ class FollowingTopic extends Equatable {
     createdAt,
     previews,
     recentPostIdentities,
+    orderedPostWindow,
     unreadCount,
     lastAttemptAt,
     lastSuccessfulCheckAt,

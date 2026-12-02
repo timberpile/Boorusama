@@ -544,6 +544,7 @@ class _PostDetailsItemState<T extends Post>
                                 : null),
                         controller: pageViewController,
                         isPageSettled: _isPageSettled,
+                        pageIndex: widget.index,
                         detailsImageBuilder: widget.detailsImageBuilder,
                         presentationConfig: widget.presentationConfig,
                       );

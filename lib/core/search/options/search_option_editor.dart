@@ -131,7 +131,6 @@ class _SearchOptionEditorState extends State<SearchOptionEditor> {
                   ),
                 ],
               ),
-              Text(searchOptionDescription(context, option)),
               const SizedBox(height: 8),
               if (option.supportsExclusion || _exclude) ...[
                 SearchOptionChoices(

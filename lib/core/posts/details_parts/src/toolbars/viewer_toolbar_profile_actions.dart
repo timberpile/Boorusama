@@ -19,7 +19,7 @@ typedef ViewerToolbarProfileActions = ({
 typedef ViewerToolbarProfileActionsBuilder =
     ViewerToolbarProfileActions Function(
       Ref ref,
-      BooruConfigAuth auth,
+      BooruConfig profile,
     );
 
 final standardViewerFavoriteAvailableProvider = Provider.autoDispose
@@ -59,7 +59,7 @@ final viewerToolbarProfileLayoutProvider = Provider.autoDispose
           .viewerToolbarProfileActions;
       final definition = custom == null
           ? standardViewerToolbarActions(ref, auth)
-          : custom(ref, auth);
+          : custom(ref, profile);
       final config = profile.viewerConfigs;
       final viewer = config != null && config.enable
           ? config.settings

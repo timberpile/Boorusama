@@ -5,6 +5,8 @@ import '../../../../../boorus/nhentai/galleries/information.dart';
 import '../../../../../boorus/nhentai/galleries/mapper.dart';
 import '../../../../../boorus/nhentai/galleries/related.dart';
 import '../../../../../boorus/pixiv/works/work_creator_avatar.dart';
+import '../../../../../boorus/rule34video/account/toolbar.dart';
+import '../../../../../boorus/rule34video/viewer/providers.dart';
 
 import 'package:foundation/performance.dart';
 
@@ -94,7 +96,7 @@ typedef PostRecoveryBuilder = PostRecoveryCallback? Function(
   BooruConfig config,
 );
 
-class MixedPostDetailsPage extends StatefulWidget {
+class MixedPostDetailsPage extends ConsumerStatefulWidget {
   const MixedPostDetailsPage({
     required this.posts,
     required this.initialIndex,
@@ -137,13 +139,15 @@ class MixedPostDetailsPage extends StatefulWidget {
   final PostDetailsLiveSource? liveSource;
 
   @override
-  State<MixedPostDetailsPage> createState() => _MixedPostDetailsPageState();
+  ConsumerState<MixedPostDetailsPage> createState() =>
+      _MixedPostDetailsPageState();
 }
 
-class _MixedPostDetailsPageState extends State<MixedPostDetailsPage> {
+class _MixedPostDetailsPageState extends ConsumerState<MixedPostDetailsPage> {
   static const _emptyPageBudget = 3;
   static const _emptyPageCooldown = Duration(milliseconds: 150);
 
+  final _viewerIdentity = Rule34VideoViewerCache();
   late final ViewerEntrySequence? _sequence = widget.entries == null
       ? null
       : ViewerEntrySequence(widget.entries!);
@@ -168,6 +172,7 @@ class _MixedPostDetailsPageState extends State<MixedPostDetailsPage> {
 
   @override
   void dispose() {
+    _viewerIdentity.close();
     widget.liveSource?.changes.removeListener(_onLiveSourceChanged);
     widget.entrySource?.changes.removeListener(_onEntrySourceChanged);
     super.dispose();
@@ -279,33 +284,52 @@ class _MixedPostDetailsPageState extends State<MixedPostDetailsPage> {
       mounted && (ModalRoute.of(context)?.isCurrent ?? true);
 
   @override
-  Widget build(BuildContext context) => PerformanceScreenScope(
-    screen: PerfScreen.postViewer,
-    priority: 2,
-    child: PostDetailsScope<Post>(
-      initialIndex: widget.initialIndex,
-      initialThumbnailUrl: widget.initialThumbnailUrl,
-      posts: _posts,
-      sequence: _sequence,
-      dislclaimer: widget.disclaimer,
-      scrollController: widget.scrollController,
-      child: _MixedPostDetailsView(
-        sequence: _sequence,
-        onEntryDisplayed: widget.onEntryDisplayed,
-        fallbackUiBuilderDecorator: widget.fallbackUiBuilderDecorator,
-        postRecoveryBuilder: widget.postRecoveryBuilder,
-        fallbackConfig: widget.fallbackConfig,
-        nextLoading: _searchingForVisiblePost || (_source?.loading() ?? false),
-        nextFailed:
-            (_source?.hasMore() ?? false) && (_source?.failed() ?? false),
-        nextCanLoad: _needsManualLoadMore && (_source?.hasMore() ?? false),
-        onRetryNext: _retryLoading,
-        onLoadMoreNext: _continueLoading,
-        onPageChanged: _loadNearEnd,
-        mediaWrapper: widget.mediaWrapper,
+  Widget build(BuildContext context) {
+    ref.listen(booruConfigProvider, (before, after) {
+      final profiles = {for (final profile in after) profile.id: profile};
+      for (final old in before ?? const <BooruConfig>[]) {
+        if (old.auth.booruType != BooruType.rule34video) continue;
+        final current = profiles[old.id];
+        if (current?.auth != old.auth ||
+            current?.search.filter != old.search.filter) {
+          _viewerIdentity.forgetProfile(old.id);
+        }
+      }
+    });
+    return PerformanceScreenScope(
+      screen: PerfScreen.postViewer,
+      priority: 2,
+      child: ProviderScope(
+        overrides: [
+          rule34VideoViewerScopeProvider.overrideWithValue(_viewerIdentity),
+        ],
+        child: PostDetailsScope<Post>(
+          initialIndex: widget.initialIndex,
+          initialThumbnailUrl: widget.initialThumbnailUrl,
+          posts: _posts,
+          sequence: _sequence,
+          dislclaimer: widget.disclaimer,
+          scrollController: widget.scrollController,
+          child: _MixedPostDetailsView(
+            sequence: _sequence,
+            onEntryDisplayed: widget.onEntryDisplayed,
+            fallbackUiBuilderDecorator: widget.fallbackUiBuilderDecorator,
+            postRecoveryBuilder: widget.postRecoveryBuilder,
+            fallbackConfig: widget.fallbackConfig,
+            nextLoading:
+                _searchingForVisiblePost || (_source?.loading() ?? false),
+            nextFailed:
+                (_source?.hasMore() ?? false) && (_source?.failed() ?? false),
+            nextCanLoad: _needsManualLoadMore && (_source?.hasMore() ?? false),
+            onRetryNext: _retryLoading,
+            onLoadMoreNext: _continueLoading,
+            onPageChanged: _loadNearEnd,
+            mediaWrapper: widget.mediaWrapper,
+          ),
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _MixedPostDetailsView extends ConsumerStatefulWidget {
@@ -910,6 +934,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
             posts: details?.posts ?? const [],
             sequence: widget.sequence,
             isMediaGroupAt: _hasMediaPager,
+            fallbackConfig: widget.fallbackConfig,
             child: ListenableBuilder(
               listenable: Listenable.merge([
                 pager.currentPage,
@@ -940,13 +965,20 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
                       children: [_buildGroupViewer(context, details)],
                     ),
                   ),
-                  builder: (context, ref, presentation) => _buildViewer(
-                    context,
-                    ref,
-                    activeDetails!,
-                    presentation,
-                    regularDetails: details,
-                  ),
+                  builder: (context, ref, presentation) {
+                    final viewer = _buildViewer(
+                      context,
+                      ref,
+                      activeDetails!,
+                      presentation,
+                      regularDetails: details,
+                    );
+                    return Rule34VideoViewerAccount(
+                      profile: presentation.effectiveConfig,
+                      post: presentation.context.post,
+                      child: viewer,
+                    );
+                  },
                 );
               },
             ),

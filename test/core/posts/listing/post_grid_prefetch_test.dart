@@ -14,6 +14,33 @@ import 'package:foundation/foundation.dart';
 import '../../../support/fakes/test_post.dart';
 
 void main() {
+  testWidgets('scroll-only timelines leave a short page to manual load more', (
+    tester,
+  ) async {
+    final h = _Harness(scrollOnly: true);
+    await h.mount(tester);
+    await h.reply(tester, count: 1, more: true);
+    await tester.drag(find.byType(ListView), const Offset(0, -100));
+    await h.advance(tester);
+    expect(h.pages, [1]);
+
+    final manual = h.controller.fetchMore();
+    await h.advance(tester);
+    expect(h.pages, [1, 2]);
+    await h.reply(tester, count: 8, more: true);
+    await manual;
+    h.scroll.jumpTo(100);
+    await h.advance(tester);
+    expect(h.pages, [1, 2]);
+
+    await tester.drag(find.byType(ListView), const Offset(0, -100));
+    await h.advance(tester);
+    expect(h.pages, [1, 2, 3]);
+    await h.reply(tester, count: 1, more: true);
+    await h.advance(tester);
+    expect(h.pages, [1, 2, 3]);
+  });
+
   testWidgets('starts at two remaining viewports and coalesces requests', (
     tester,
   ) async {
@@ -380,7 +407,7 @@ PostGridController<Post> _controller(
 );
 
 class _Harness {
-  _Harness({PageMode pageMode = PageMode.infinite}) {
+  _Harness({PageMode pageMode = PageMode.infinite, this.scrollOnly = false}) {
     controller = _controller((page) {
       pages.add(page);
       final response = Completer<PostResult<Post>>();
@@ -390,6 +417,7 @@ class _Harness {
   }
 
   late final PostGridController<Post> controller;
+  final bool scrollOnly;
   final scroll = ScrollController();
   final active = ValueNotifier(true);
   final automatic = ValueNotifier(true);
@@ -431,6 +459,7 @@ class _Harness {
                     valueListenable: automatic,
                     builder: (_, allowed, inner) => PostGridPrefetch(
                       enabled: allowed,
+                      scrollOnly: scrollOnly,
                       controller: controller,
                       scrollController: scroll,
                       child: inner!,

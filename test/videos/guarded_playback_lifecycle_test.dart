@@ -67,7 +67,9 @@ class _Player extends Fake implements BooruPlayer {
   var disposed = false;
   var initializes = 0;
   var switches = 0;
+  var seeks = 0;
   var looping = false;
+  bool? playingAfterSwitch;
   @override
   final ValueNotifier<bool> firstFrameRendered = ValueNotifier(false);
   @override
@@ -96,6 +98,7 @@ class _Player extends Fake implements BooruPlayer {
     firstFrameRendered.value = false;
     this.source = source;
     looping = false;
+    isPlaying = playingAfterSwitch ?? isPlaying;
   }
 
   @override
@@ -109,16 +112,17 @@ class _Player extends Fake implements BooruPlayer {
   var position = Duration.zero;
   @override
   Future<void> seek(Duration position) async {
+    seeks++;
     this.position = position;
     _positions.add(position);
   }
 
   @override
-  final double aspectRatio;
+  double aspectRatio;
   @override
-  final int? width;
+  int? width;
   @override
-  final int? height;
+  int? height;
   @override
   final Duration duration;
   @override
@@ -792,6 +796,75 @@ void main() {
       expect(player.looping, isTrue);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets('a rendition switch retains position and playback intent', (
+    tester,
+  ) async {
+    final player = _Player(duration: const Duration(seconds: 10));
+    Widget video(int quality) => _app(
+      BooruVideo(
+        url: 'video/$quality.mp4',
+        aspectRatio: 1,
+        preservePositionOnSourceChange: true,
+        playerFactory: (_) => player,
+      ),
+    );
+    await tester.pumpWidget(video(360));
+    await tester.pumpAndSettle();
+    const previous = Duration(seconds: 3);
+    player.position = previous;
+    player.playingAfterSwitch = true;
+    await tester.pumpWidget(video(720));
+    await tester.pumpAndSettle();
+    expect(player.switches, 1);
+    expect(player.seeks, 1);
+    expect(player.position, previous);
+    expect(player.isPlaying, isFalse);
+
+    player.isPlaying = true;
+    player.playingAfterSwitch = false;
+    await tester.pumpWidget(video(1080));
+    await tester.pumpAndSettle();
+    expect(player.switches, 2);
+    expect(player.position, previous);
+    expect(player.isPlaying, isTrue);
+  });
+
+  testWidgets(
+    'native dimensions replace a provisional ratio on the first frame',
+    (
+      tester,
+    ) async {
+      final player = _Player();
+      var revealed = false;
+      await tester.pumpWidget(
+        _app(
+          BooruVideo(
+            url: 'video/360.mp4',
+            aspectRatio: 2,
+            preservePositionOnSourceChange: true,
+            playerFactory: (_) => player,
+            onFrameRendered: () => revealed = true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final surface = find.text('local-player');
+      final center = tester.getCenter(surface);
+      expect(tester.getSize(surface).aspectRatio, 2);
+      expect(revealed, isFalse);
+
+      player.width = 360;
+      player.height = 720;
+      player.aspectRatio = 0.5;
+      player.firstFrameRendered.value = true;
+      await tester.pump();
+
+      expect(tester.getSize(surface).aspectRatio, closeTo(0.5, 0.01));
+      expect(tester.getCenter(surface), center);
+      expect(revealed, isTrue);
     },
   );
 

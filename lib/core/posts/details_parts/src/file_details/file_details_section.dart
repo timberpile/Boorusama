@@ -1,3 +1,5 @@
+import '../../../../../foundation/utils/duration_utils.dart';
+
 // Package imports:
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:foundation/foundation.dart';
@@ -124,8 +126,9 @@ class FileDetailsSection extends StatelessWidget {
           if (post.isVideo && post.duration > 0)
             FileDetailTile(
               title: context.t.post.detail.duration,
-              valueLabel: context.t.time.counters.second(
-                n: post.duration.toInt(),
+              valueLabel: formatReadableDuration(
+                context,
+                Duration(seconds: post.duration.toInt()),
               ),
             ),
           ?uploader,

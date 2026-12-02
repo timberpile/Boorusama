@@ -30,6 +30,7 @@ import '../../../../../foundation/permissions.dart';
 import '../../../../../foundation/platform.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/network/providers.dart';
+import '../../../../configs/network/types.dart';
 import '../../../../ddos/handler/providers.dart';
 import '../../../../download_activity/activity.dart';
 import '../../../../http/client/types.dart';
@@ -126,7 +127,8 @@ class DownloadNotifier extends FamilyNotifier<void, DownloadNotifierParams> {
     }
 
     // ensure that the booru supports bulk download
-    if (!arg.canDownloadMultipleFiles()) {
+    if (arg.downloadFileUrlExtractor is ProtectedDownloadFileUrlExtractor ||
+        !arg.canDownloadMultipleFiles()) {
       final context = ref
           .read(appNavigationProvider)
           .navigatorKey
@@ -188,6 +190,11 @@ Future<DownloadTaskInfo?> _download(
   bool Function()? isCurrent,
 }) async {
   if (!(isCurrent?.call() ?? true)) return null;
+  final protectedExtractor = switch (params.downloadFileUrlExtractor) {
+    final ProtectedDownloadFileUrlExtractor extractor => extractor,
+    _ => null,
+  };
+  if (protectedExtractor != null && overrideUrl != null) return null;
   var downloadable = requestedPost;
   final requestedQuality =
       quality ??
@@ -243,7 +250,7 @@ Future<DownloadTaskInfo?> _download(
       (downloadable.isRealbooru &&
           effectiveQuality == 'original' &&
           !downloadable.hasOriginalMedia);
-  final urlData = unavailable
+  final ordinaryUrlData = unavailable || protectedExtractor != null
       ? null
       : overrideUrl != null
       ? DownloadUrlData.urlOnly(overrideUrl, resolvedQuality: effectiveQuality)
@@ -261,27 +268,9 @@ Future<DownloadTaskInfo?> _download(
     return null;
   }
 
-  if (urlData == null || urlData.url.isEmpty) {
-    logger.error('Single Download', 'No download url found, aborting...');
-    final context = ref.read(appNavigationProvider).navigatorKey.currentContext;
-    final message =
-        (context?.t ?? Translations()).post.action.share_media_unavailable;
-    ref
-        .read(immediateDownloadActivitiesProvider.notifier)
-        .recordImmediateOutcome(
-          DownloadFailure(
-            GenericDownloadError(
-              savedPath: const None(),
-              fileName: downloadable.sitePostId ?? downloadable.id.toString(),
-              message: message,
-            ),
-          ),
-          label: downloadable.sitePostId ?? downloadable.id.toString(),
-          thumbnailUrl: downloadable.thumbnailImageUrl,
-        );
-    if (context != null && context.mounted) {
-      showDownloadErrorToast(context, message);
-    }
+  if (protectedExtractor == null &&
+      (ordinaryUrlData == null || ordinaryUrlData.url.isEmpty)) {
+    _showDownloadUnavailable(ref, logger, downloadable);
     return null;
   }
 
@@ -297,6 +286,22 @@ Future<DownloadTaskInfo?> _download(
 
   Future<DownloadTaskInfo?> download() async {
     if (!(isCurrent?.call() ?? true)) return null;
+    final prepared = protectedExtractor == null || unavailable
+        ? null
+        : await protectedExtractor.prepareProtectedDownload(
+            ref: ref,
+            post: downloadable,
+            quality: effectiveQuality,
+            constraint: resolvedNetworkConstraint,
+            isCurrent: () => isCurrent?.call() ?? true,
+          );
+    if (!(isCurrent?.call() ?? true)) return null;
+    final urlData = prepared?.source ?? ordinaryUrlData;
+    if (urlData == null || urlData.url.isEmpty) {
+      _showDownloadUnavailable(ref, logger, downloadable);
+      return null;
+    }
+    if (prepared != null && !prepared.transfer.isCurrent()) return null;
     final fileNameFuture = bulkMetadata != null
         ? fileNameBuilder.generateForBulkDownload(
             params.settings,
@@ -319,18 +324,21 @@ Future<DownloadTaskInfo?> _download(
     );
     if (!(isCurrent?.call() ?? true)) return null;
 
-    final network = ref.read(networkSettingsProvider(params.auth));
-    final request = network.resolveMedia(
-      urlData.url,
-      // Source-bound work carries an explicit actor guard. Ordinary extractor
-      // flows retain their existing destination-specific cookie contract.
-      sourceUrl: isCurrent == null ? null : params.auth.url,
-      headers: {
-        ...headers,
-        if (urlData.cookie != null)
-          AppHttpHeaders.cookieHeader: urlData.cookie!,
-      },
-    );
+    final request = prepared != null
+        ? MediaRequest.resolve(urlData.url, overrides: const [])
+        : ref
+              .read(networkSettingsProvider(params.auth))
+              .resolveMedia(
+                urlData.url,
+                // Source-bound work carries an explicit actor guard. Ordinary extractor
+                // flows retain their existing destination-specific cookie contract.
+                sourceUrl: isCurrent == null ? null : params.auth.url,
+                headers: {
+                  ...headers,
+                  if (urlData.cookie != null)
+                    AppHttpHeaders.cookieHeader: urlData.cookie!,
+                },
+              );
     final destination = DownloadOptions.fromSettings(
       params.settings,
       config: downloadConfig,
@@ -359,21 +367,26 @@ Future<DownloadTaskInfo?> _download(
     if (!claims.claim(admissionId)) return null;
     try {
       final isNhentai = params.auth.booruType == BooruType.nhentai;
-      final bypassHeaders = isNhentai
+      final bypassHeaders = isNhentai || prepared != null
           ? const <String, String>{}
           : await ref.read(bypassDdosHeadersProvider(request.url).future);
-      final protectedTransfer = isNhentai
-          ? await _galleryDownloadTransfer(
-              ref,
-              downloadable,
-              params.auth,
-              request.url,
-              resolvedNetworkConstraint,
-              isCurrent,
-            )
-          : null;
+      final protectedTransfer =
+          prepared?.transfer ??
+          (isNhentai
+              ? await _galleryDownloadTransfer(
+                  ref,
+                  downloadable,
+                  params.auth,
+                  request.url,
+                  resolvedNetworkConstraint,
+                  isCurrent,
+                )
+              : null);
       if (isNhentai && protectedTransfer == null) return null;
-      if (!(isCurrent?.call() ?? true)) return null;
+      if (!(isCurrent?.call() ?? true) ||
+          !(protectedTransfer?.isCurrent() ?? true)) {
+        return null;
+      }
 
       final result = await service.download(
         DownloadOptions.fromSettings(
@@ -387,7 +400,7 @@ Future<DownloadTaskInfo?> _download(
                   quality: urlData.resolvedQuality ?? 'custom',
                   site: params.auth.url,
                   postUrl:
-                      postUrl ??
+                      (prepared == null ? postUrl : null) ??
                       ref
                           .read(postLinkGeneratorProvider(params.auth))
                           .getLink(downloadable),
@@ -412,7 +425,9 @@ Future<DownloadTaskInfo?> _download(
           headers: {
             ...request.headers,
             ...bypassHeaders,
-            if (!request.overridden && urlData.cookie != null)
+            if (prepared == null &&
+                !request.overridden &&
+                urlData.cookie != null)
               AppHttpHeaders.cookieHeader: urlData.cookie!,
           },
           customPath: downloadPath,
@@ -500,6 +515,28 @@ Future<DownloadTaskInfo?> _download(
 
     return info;
   }
+}
+
+void _showDownloadUnavailable(Ref ref, Logger logger, Post post) {
+  logger.error('Single Download', 'No download url found, aborting...');
+  final context = ref.read(appNavigationProvider).navigatorKey.currentContext;
+  final message =
+      (context?.t ?? Translations()).post.action.share_media_unavailable;
+  final label = post.sitePostId ?? post.id.toString();
+  ref
+      .read(immediateDownloadActivitiesProvider.notifier)
+      .recordImmediateOutcome(
+        DownloadFailure(
+          GenericDownloadError(
+            savedPath: const None(),
+            fileName: label,
+            message: message,
+          ),
+        ),
+        label: label,
+        thumbnailUrl: post.thumbnailImageUrl,
+      );
+  showDownloadErrorToast(context, message);
 }
 
 var _metadataSkippedToastShown = false;

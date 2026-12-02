@@ -117,12 +117,26 @@ final class SearchRuntimeSnapshotCodec {
     'lastAttemptAt': search.lastAttemptAt?.toIso8601String(),
     'lastSuccessfulCheckAt': search.lastSuccessfulCheckAt?.toIso8601String(),
     'highestSeenPostId': search.highestSeenPostId,
+    'orderedPostWindow': ?search.orderedPostWindow,
     'lastErrorKind': search.lastErrorKind?.name,
     'adaptiveIntervalMilliseconds':
         search.adaptiveState.interval.inMilliseconds,
     'emptyAutomaticStreak': search.adaptiveState.consecutiveEmptyAutomatic,
     'lastMaterialEditAt': search.lastMaterialEditAt?.toIso8601String(),
   };
+
+  static List<int>? _orderedWindow(Object? value) {
+    if (value == null) return null;
+    if (value is! List ||
+        value.length > 50 ||
+        value.any(
+          (item) => item is! int || item <= 0 || item > 9007199254740991,
+        ) ||
+        value.toSet().length != value.length) {
+      throw const FormatException('Invalid ordered post window');
+    }
+    return value.cast<int>();
+  }
 
   static FollowingTopic _searchFromJson(Object? value) {
     if (value is! Map) {
@@ -180,6 +194,7 @@ final class SearchRuntimeSnapshotCodec {
       lastAttemptAt: _optionalDate(value, 'lastAttemptAt'),
       lastSuccessfulCheckAt: _optionalDate(value, 'lastSuccessfulCheckAt'),
       highestSeenPostId: _optionalInt(value, 'highestSeenPostId'),
+      orderedPostWindow: _orderedWindow(value['orderedPostWindow']),
       lastErrorKind: _optionalErrorKind(value, 'lastErrorKind'),
       runtimeRevision: runtimeRevision,
       adaptiveState: AdaptiveRefreshState(

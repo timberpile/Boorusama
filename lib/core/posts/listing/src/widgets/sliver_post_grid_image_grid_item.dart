@@ -44,6 +44,7 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
     this.leadingIcons,
     this.selectionEnabled = true,
     this.showRelatedBadge = true,
+    this.title,
   });
 
   final T post;
@@ -59,6 +60,7 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
   final bool showRelatedBadge;
   final List<Widget>? leadingIcons;
   final BooruConfigAuth config;
+  final String? title;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -111,6 +113,7 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
         children: [
           ImageGridItem(
             leadingIcons: leadingIcons,
+            title: title,
             borderRadius: BorderRadius.circular(imageBorderRadius),
             isGif: post.showsGifBadge,
             isAI: post.isAI,

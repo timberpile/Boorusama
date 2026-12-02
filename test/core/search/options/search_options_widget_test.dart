@@ -1,3 +1,5 @@
+import 'package:booru_clients/rule34video.dart';
+import 'package:boorusama/boorus/rule34video/search/options.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/search/options/collapsible_search_section.dart';
@@ -5,7 +7,11 @@ import 'package:boorusama/core/search/options/providers.dart';
 import 'package:boorusama/core/search/options/search_option_editor.dart';
 import 'package:boorusama/core/search/options/search_suggestion_panel.dart';
 import 'package:boorusama/core/search/search/src/widgets/search_controller.dart';
+import 'package:boorusama/core/search/search/src/widgets/selected_tag_chip.dart';
 import 'package:boorusama/core/search/selected_tags/selected_tag_controller.dart';
+import 'package:boorusama/core/search/selected_tags/types.dart';
+import 'package:boorusama/core/themes/colors/providers.dart';
+import 'package:boorusama/core/themes/colors/src/utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
@@ -14,6 +20,78 @@ import 'package:kurumi/kurumi.dart';
 import '../following_topics/following_topic_test_utils.dart';
 
 void main() {
+  testWidgets(
+    'selected video filters use localized values and a colored chip',
+    (
+      tester,
+    ) async {
+      final auth = BooruConfig.defaultConfig(
+        booruType: BooruType.rule34video,
+        url: 'https://rule34video.example',
+        customDownloadFileNameFormat: null,
+      ).auth;
+      final chipColors = BooruChipColors.colorScheme(
+        ColorScheme.fromSeed(seedColor: Colors.blue),
+      );
+      final harness = FollowingTopicHarness(
+        overrides: [booruChipColorsProvider.overrideWithValue(chipColors)],
+      );
+      addTearDown(harness.dispose);
+      harness.container
+          .read(rule34VideoTypesProvider(auth).notifier)
+          .state = const [
+        Rule34VideoType(id: 11, label: 'Animated'),
+        Rule34VideoType(id: 20, label: 'Live action'),
+      ];
+      final tags = [
+        TagSearchItem.fromString('quality:fullHd'),
+        TagSearchItem.fromString('type:11,20'),
+        TagSearchItem.fromString('duration:60..300'),
+        const TagSearchItem.raw(tag: 'quality:fullHd'),
+      ];
+      await harness.pump(
+        tester,
+        Scaffold(
+          body: Column(
+            children: [
+              for (final tag in tags)
+                CategoryAwareSelectedTagChip(auth: auth, tagSearchItem: tag),
+            ],
+          ),
+        ),
+      );
+      final selected = tester
+          .widgetList<SelectedTagChip>(find.byType(SelectedTagChip))
+          .toList();
+      expect(selected[0].metatagLabel, 'Quality');
+      expect(selected[0].tagLabel, 'Full HD 1080p+');
+      expect(selected[1].metatagLabel, 'Type');
+      expect(selected[1].tagLabel, 'Animated, Live action');
+      final context = tester.element(find.byType(SelectedTagChip).first);
+      expect(
+        selected[2].tagLabel,
+        context.t['search_options.ext.values.rule34video_one_to_five'],
+      );
+      expect(selected[3].tagLabel, isNull);
+      expect(selected[3].tagColor, isNull);
+      expect(selected.map((chip) => chip.tagSearchItem.originalTag), [
+        'quality:fullHd',
+        'type:11,20',
+        'duration:60..300',
+        'quality:fullHd',
+      ]);
+      final chips = tester.widgetList<KurumiMaterialChip>(
+        find.byType(KurumiMaterialChip),
+      );
+      final background = chipColors
+          .fromColor(selected[0].tagColor)
+          ?.backgroundColor;
+      expect(background, isNotNull);
+      expect(chips.first.backgroundColor, background);
+      expect(chips.last.backgroundColor, isNot(background));
+    },
+  );
+
   testWidgets('keyboard option selection waits for IME composition to finish', (
     tester,
   ) async {
@@ -152,6 +230,7 @@ void main() {
             .t
             .search_options;
         expect(find.text('age:>2mo'), findsOneWidget);
+        expect(find.text(t.descriptions.uploaded), findsNothing);
         expect(
           tester
               .widget<EditableText>(

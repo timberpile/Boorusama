@@ -308,6 +308,7 @@ extension _FollowingMirrorStorage on HiveFollowingTopicRepository {
         lastAttemptAt: local.lastAttemptAt,
         lastSuccessfulCheckAt: local.lastSuccessfulCheckAt,
         highestSeenPostId: local.highestSeenPostId,
+        orderedPostWindow: local.orderedPostWindow,
         lastErrorKind: local.lastErrorKind,
         adaptiveState: local.adaptiveState,
         lastMaterialEditAt: local.lastMaterialEditAt,

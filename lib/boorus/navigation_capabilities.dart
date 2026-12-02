@@ -20,6 +20,7 @@ ProfileNavigationCapabilities describeEngineNavigation({
   int? knownUserId,
   bool? knownShimmieFavorites,
   bool nhentaiAvailable = false,
+  bool rule34VideoSignedIn = false,
 }) {
   const available = NavigationAvailability.available;
   const requiresAccount = NavigationAvailability.requiresAccount;
@@ -131,6 +132,20 @@ ProfileNavigationCapabilities describeEngineNavigation({
             : requiresAccount,
       ),
     ],
+    BooruType.rule34video => [
+      tool(
+        'rule34video.subscriptions',
+        (c) => c.t.rule34video.subscriptions,
+        Symbols.subscriptions,
+        rule34VideoSignedIn ? available : requiresAccount,
+      ),
+      tool(
+        'rule34video.playlists',
+        (c) => c.t.rule34video.my_playlists,
+        Symbols.playlist_play,
+        rule34VideoSignedIn ? available : requiresAccount,
+      ),
+    ],
     BooruType.nhentai when nhentaiAvailable && isNhentaiProfile(config.auth) =>
       [
         tool('nhentai.random', (c) => c.t.explore.random, Symbols.shuffle),
@@ -166,6 +181,8 @@ ProfileNavigationCapabilities describeEngineNavigation({
           BooruType.nhentai
               when nhentaiAvailable && isNhentaiProfile(config.auth) =>
             account,
+          BooruType.rule34video =>
+            rule34VideoSignedIn ? available : requiresAccount,
           BooruType.sankaku =>
             config.login != null ? available : requiresAccount,
           BooruType.animePictures =>

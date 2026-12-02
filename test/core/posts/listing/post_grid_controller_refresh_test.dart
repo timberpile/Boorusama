@@ -68,6 +68,37 @@ void main() {
     },
   );
 
+  test(
+    'a retained refresh keeps results and pagination if the request fails',
+    () async {
+      final listing = _GatedListing(retainItemsOnRefresh: true);
+      final controller = listing.controller;
+      final initial = controller.refresh();
+      listing.complete(0, [TestPost(id: 1)]);
+      await initial;
+
+      final refresh = controller.refresh();
+      expect(controller.refreshing, isTrue);
+      expect(controller.items.map((post) => post.id), [1]);
+      expect(controller.count.value, 1);
+      listing.fail(1);
+      await refresh;
+
+      expect(controller.items.map((post) => post.id), [1]);
+      expect(controller.count.value, 1);
+      expect(controller.hasLoadedPage, isTrue);
+      expect(controller.errors.value, isNull);
+      expect(controller.refreshError.value, isA<AppError>());
+
+      final retry = controller.refresh();
+      listing.complete(2, [TestPost(id: 2), TestPost(id: 3)]);
+      await retry;
+      expect(controller.items.map((post) => post.id), [2, 3]);
+      expect(controller.count.value, 2);
+      expect(controller.refreshError.value, isNull);
+    },
+  );
+
   test('a refresh requested mid-fetch replaces the stale result', () async {
     final listing = _GatedListing();
     final controller = listing.controller;
@@ -114,7 +145,7 @@ Future<void> _settle() => Future<void>.delayed(Duration.zero);
 
 /// A listing whose fetches stay pending until the test completes them.
 final class _GatedListing {
-  _GatedListing() {
+  _GatedListing({bool retainItemsOnRefresh = false}) {
     controller = PostGridController<Post>(
       fetcher: (page) {
         final completer = Completer<Either<BooruError, PostResult<Post>>>();
@@ -126,6 +157,7 @@ final class _GatedListing {
       mountedChecker: () => true,
       duplicateTracker: PostDuplicateTracker(),
       onError: (_) {},
+      retainItemsOnRefresh: retainItemsOnRefresh,
     );
     addTearDown(controller.dispose);
   }
@@ -137,4 +169,13 @@ final class _GatedListing {
 
   void complete(int fetch, List<Post> posts) =>
       _pending[fetch].complete(Either.of(testPostResult(posts)));
+
+  void fail(int fetch) => _pending[fetch].complete(
+    Either.left(
+      AppError(
+        type: AppErrorType.loadDataFromServerFailed,
+        message: 'Fixture read failed',
+      ),
+    ),
+  );
 }

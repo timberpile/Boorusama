@@ -1,3 +1,6 @@
+import '../../../../../boorus/rule34video/rule34video_repository.dart';
+import '../../../../../boorus/rule34video/search/query.dart';
+
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -5,6 +8,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../../foundation/loggers.dart';
 import '../../../../boorus/engine/providers.dart';
+import '../../../../boorus/booru/types.dart';
+import 'following_topics_notifier.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../content/content_access_provider.dart';
 import '../../../../developer_options/providers.dart';
@@ -29,6 +34,7 @@ typedef UntrackedTopicPreviewKey = ({
   SearchQueryStructure? structure,
   int revision,
   DateTime? attemptedAt,
+  String? baselineTopicId,
 });
 
 /// The Topic card and its parent Folder choose the same preview and cache key
@@ -42,6 +48,25 @@ final untrackedTopicPreviewKeyProvider = Provider.autoDispose
       final auth = config.auth;
       if (ref.watch(followingTopicGalleryRefreshSourceProvider(auth)) != null) {
         return null;
+      }
+      if (auth.booruType == BooruType.rule34video &&
+          config.anonymousReadScope == null) {
+        if (!rule34VideoAllowsExplicit(config.search.filter) ||
+            rule34VideoRequiresNameLookup(topic.query)) {
+          return null;
+        }
+        return topic.orderedPostWindow == null &&
+                (topic.lastErrorKind == null ||
+                    topic.lastErrorKind == SearchRefreshErrorKind.unsupported)
+            ? (
+                config: config,
+                query: topic.query,
+                structure: topic.queryStructure,
+                revision: topic.runtimeRevision,
+                attemptedAt: topic.lastAttemptAt,
+                baselineTopicId: topic.id,
+              )
+            : null;
       }
       if (config.anonymousReadScope == null &&
           topic.lastErrorKind != SearchRefreshErrorKind.unsupported &&
@@ -58,6 +83,7 @@ final untrackedTopicPreviewKeyProvider = Provider.autoDispose
         structure: topic.queryStructure,
         revision: topic.runtimeRevision,
         attemptedAt: topic.lastAttemptAt,
+        baselineTopicId: null,
       );
     });
 
@@ -66,6 +92,25 @@ final untrackedTopicPreviewKeyProvider = Provider.autoDispose
 final untrackedTopicPreviewProvider = FutureProvider.autoDispose
     .family<List<String>, UntrackedTopicPreviewKey>((ref, key) async {
       if (!ref.watch(automaticMediaLoadingEnabledProvider)) return const [];
+      if (key.baselineTopicId case final id?) {
+        final token = CancelToken();
+        final topics = ref.read(followingTopicsProvider.notifier);
+        ref.onDispose(token.cancel);
+        // Share the source's ordinary refresh operation with the scheduler or
+        // Check Now, so the preview cannot start a duplicate listing request.
+        await Future<void>.value();
+        if (token.isCancelled) return const [];
+        final outcome = await topics.refresh(
+          id,
+          requestClass: ApiRequestClass.preload,
+          cancelToken: token,
+        );
+        return switch (outcome) {
+          SearchRefreshSucceeded(:final topic) =>
+            topic.previews.map((preview) => preview.thumbnailUrl).toList(),
+          _ => const [],
+        };
+      }
       final repository = ref.watch(originAwarePostRepoProvider(key.config));
       final loader = ref.watch(topicPreviewLoaderProvider);
       final token = CancelToken();

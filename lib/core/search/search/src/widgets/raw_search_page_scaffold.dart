@@ -68,11 +68,23 @@ class RawSearchPageScaffold<T extends Post> extends ConsumerStatefulWidget {
     this.itemBuilder,
     this.resultGridBuilder,
     this.nativeResultBuilder,
+    this.siteLocal = false,
+    this.refreshAtStart = true,
+    this.retainResultsOnRefresh = false,
+    this.gridHeaderBuilder,
   });
 
   final NativeSearchResultBuilder? nativeResultBuilder;
 
   final SearchParams params;
+  final bool siteLocal;
+  final bool refreshAtStart;
+  final bool retainResultsOnRefresh;
+  final Widget Function(
+    PostGridController<T>,
+    SelectionModeController,
+  )?
+  gridHeaderBuilder;
 
   String? get initialQuery => params.query;
   int? get initialPage => params.page;
@@ -176,17 +188,21 @@ class _SearchPageScaffoldState<T extends Post>
         query,
         queryType: widget.params.queryType,
       );
-      ref
-          .read(searchHistoryProvider.notifier)
-          .addHistoryFromController(_tagsController, ref.readConfigAuth);
+      if (!widget.siteLocal) {
+        ref
+            .read(searchHistoryProvider.notifier)
+            .addHistoryFromController(_tagsController, ref.readConfigAuth);
+      }
     } else if (widget.params.tags case final SearchTagSet tags) {
       _controller.skipToResultWithTags(
         tags,
         queryType: widget.params.queryType,
       );
-      ref
-          .read(searchHistoryProvider.notifier)
-          .addHistoryFromController(_tagsController, ref.readConfigAuth);
+      if (!widget.siteLocal) {
+        ref
+            .read(searchHistoryProvider.notifier)
+            .addHistoryFromController(_tagsController, ref.readConfigAuth);
+      }
     }
     _restoredQuery = _controller.tagString.value;
 
@@ -563,6 +579,8 @@ class _SearchPageScaffoldState<T extends Post>
                 // Each applied query owns its requests and pagination. Replacing this
                 // scope logically cancels old work without waiting for the server.
                 key: ValueKey(query),
+                cancelRefreshRequests: widget.siteLocal,
+                retainItemsOnRefresh: widget.retainResultsOnRefresh,
                 fetcher: (page) => widget.fetcher(
                   page,
                   _controller.tagsController,
@@ -595,6 +613,11 @@ class _SearchPageScaffoldState<T extends Post>
       child: SafeArea(
         bottom: false,
         child: PostGrid<T>(
+          refreshAtStart: widget.refreshAtStart,
+          header: widget.gridHeaderBuilder?.call(
+            controller,
+            _selectionModeController,
+          ),
           gridBuilder: widget.resultGridBuilder == null
               ? null
               : (context, itemBuilder) =>
@@ -602,6 +625,8 @@ class _SearchPageScaffoldState<T extends Post>
           selectionModeController: _selectionModeController,
           scrollController: _scrollController,
           controller: controller,
+          fillShortPages: widget.siteLocal,
+          compactErrors: widget.siteLocal,
           itemBuilder: widget.itemBuilder != null
               ? (context, index, scrollController, useHero) {
                   return widget.itemBuilder!(

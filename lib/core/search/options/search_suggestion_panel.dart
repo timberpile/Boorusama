@@ -1,3 +1,4 @@
+import 'package:booru_clients/rule34video.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
@@ -5,12 +6,16 @@ import 'package:kurumi/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../boorus/nhentai/search/query.dart';
+import '../../../boorus/rule34video/rule34video_repository.dart';
+import '../../../boorus/rule34video/search/query.dart';
 import '../../boorus/booru/types.dart';
 import '../../boorus/engine/providers.dart';
+import '../../configs/config/providers.dart';
 import '../../configs/config/types.dart';
 import '../../tags/autocompletes/types.dart';
 import '../search/src/widgets/search_controller.dart';
 import '../suggestions/providers.dart';
+import '../suggestions/suggestions_notifier.dart';
 import '../suggestions/selected_tag_suggestions.dart';
 import '../suggestions/tag_suggestion_item.dart';
 import 'labels.dart';
@@ -18,6 +23,7 @@ import 'catalog/aliases.dart';
 import 'providers.dart';
 import 'search_option.dart';
 import 'search_option_editor.dart';
+import 'search_option_choices.dart';
 import 'search_option_matching.dart';
 import 'search_options_section.dart';
 
@@ -29,6 +35,7 @@ class SearchSuggestionPanel extends ConsumerWidget {
     this.tagSuggestionConfig,
     this.tagSuggestions,
     this.allowRawQuery = true,
+    this.siteLocal = false,
     super.key,
   });
 
@@ -38,6 +45,7 @@ class SearchSuggestionPanel extends ConsumerWidget {
   final BooruConfigAuth? tagSuggestionConfig;
   final List<AutocompleteData> Function(String draft)? tagSuggestions;
   final bool allowRawQuery;
+  final bool siteLocal;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => ListenableBuilder(
@@ -49,12 +57,20 @@ class SearchSuggestionPanel extends ConsumerWidget {
     builder: (context, _) {
       final query = controller.textController.text;
       final capabilities = ref.watch(searchCapabilitiesProvider(config));
+      final isRule34Video = config.booruType == BooruType.rule34video;
+      final allowLiveSuggestions =
+          !isRule34Video ||
+          rule34VideoCanSuggest(config, ref.watchConfigSearch);
       final nativeTerm = config.booruType == BooruType.nhentai
           ? NhentaiSearchTerm.trailing(query)
           : null;
+      final rule34VideoTerm = isRule34Video
+          ? rule34VideoTrailingTerm(query)
+          : null;
       final current =
-          config.booruType == BooruType.nhentai &&
-              !NhentaiSearchTerm.isSingle(query)
+          siteLocal ||
+              config.booruType == BooruType.nhentai &&
+                  !NhentaiSearchTerm.isSingle(query)
           ? null
           : capabilities.contextFor(query);
       final rows = <({Widget child, VoidCallback pick, bool isOption})>[];
@@ -166,7 +182,7 @@ class SearchSuggestionPanel extends ConsumerWidget {
         );
       } else {
         final clean = query.trim().replaceFirst(RegExp('^-'), '').toLowerCase();
-        if (clean.isNotEmpty && !clean.contains(':')) {
+        if (!siteLocal && clean.isNotEmpty && !clean.contains(':')) {
           final exclude = query.trim().startsWith('-');
           final matches = matchSearchOptions(
             options: ref
@@ -193,9 +209,10 @@ class SearchSuggestionPanel extends ConsumerWidget {
         }
         final tagConfig = tagSuggestionConfig ?? config;
         final tags = withoutSelectedTagSuggestions(
-          suggestions:
-              tagSuggestions?.call(query) ??
-              ref.watch(suggestionProvider((tagConfig, query))),
+          suggestions: allowLiveSuggestions
+              ? tagSuggestions?.call(query) ??
+                    ref.watch(suggestionProvider((tagConfig, query)))
+              : const [],
           selectedTags: tagSuggestions == null
               ? controller.tagsController.tags
               : controller.tagsController.tags.where(
@@ -209,10 +226,11 @@ class SearchSuggestionPanel extends ConsumerWidget {
             ?.tagSuggestionItemBuilder;
         for (final tag in tags) {
           void pick() {
-            if (nativeTerm case final term?) {
+            final leading = nativeTerm?.before ?? rule34VideoTerm?.before;
+            if (leading != null) {
               controller.tapNativeSuggestion(
-                '${term.operator}${tag.value}',
-                before: term.before,
+                '${nativeTerm?.operator ?? rule34VideoTerm!.operator}${tag.value}',
+                before: leading,
                 category: tag.category,
               );
             } else {
@@ -256,6 +274,41 @@ class SearchSuggestionPanel extends ConsumerWidget {
           );
         }
       }
+      if (isRule34Video && allowLiveSuggestions) {
+        final failure = ref.watch(
+          liveSuggestionFailureProvider((config, query)),
+        );
+        if (failure != null) {
+          addRow(
+            label: switch (failure) {
+              LiveSuggestionFailure.accessDenied =>
+                context.t.search.errors.access_denied,
+              LiveSuggestionFailure.rateLimited =>
+                context.t.search.errors.rate_limited,
+              LiveSuggestionFailure.unavailable =>
+                context.t.generic.errors.unknown,
+            },
+            pick: () => ref
+                .read(suggestionsForAuthProvider(config).notifier)
+                .getSuggestions(query),
+          );
+        } else if (isEligibleRule34VideoSuggestion(rule34VideoTerm) &&
+            current == null &&
+            (ref
+                    .watch(suggestionsForAuthProvider(config))
+                    .getSuggestionsFor(query.trimLeft())
+                    ?.isEmpty ??
+                false)) {
+          rows.add((
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Text(context.t.search_options.rule34video_no_tag_matches),
+            ),
+            pick: () {},
+            isOption: false,
+          ));
+        }
+      }
       if (allowRawQuery && query.trim().isNotEmpty) {
         addRow(
           label: query,
@@ -286,7 +339,15 @@ class SearchSuggestionPanel extends ConsumerWidget {
           pick: controller.submitRaw,
         );
       }
-      if (rows.isEmpty) return const SizedBox.shrink();
+      final picker =
+          allowLiveSuggestions && isRule34Video && rule34VideoTerm != null
+          ? _Rule34VideoSuggestionPicker(
+              config: config,
+              query: query,
+              explicitKind: rule34VideoTerm.kind,
+            )
+          : null;
+      if (rows.isEmpty && picker == null) return const SizedBox.shrink();
       final listbox = controller.suggestionsListbox;
       return KurumiListbox(
         controller: listbox,
@@ -300,33 +361,83 @@ class SearchSuggestionPanel extends ConsumerWidget {
         child: ListView.builder(
           reverse: reverse,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          itemCount: rows.length,
-          itemBuilder: (context, index) => ListenableBuilder(
-            listenable: listbox,
-            builder: (context, child) {
-              final item = KurumiListboxItem(
-                active: listbox.active == index,
-                child: child!,
-              );
-              if (!rows[index].isOption) return item;
-              final colors = Kurumi.themeOf(context).colorScheme;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Material(
-                  color: colors.surfaceContainerLow,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    side: BorderSide(color: colors.outlineVariant),
+          itemCount: rows.length + (picker == null ? 0 : 1),
+          itemBuilder: (context, row) {
+            if (picker != null && row == 0) return picker;
+            final index = row - (picker == null ? 0 : 1);
+            return ListenableBuilder(
+              listenable: listbox,
+              builder: (context, child) {
+                final item = KurumiListboxItem(
+                  active: listbox.active == index,
+                  child: child!,
+                );
+                if (!rows[index].isOption) return item;
+                final colors = Kurumi.themeOf(context).colorScheme;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Material(
+                    color: colors.surfaceContainerLow,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      side: BorderSide(color: colors.outlineVariant),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: item,
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: item,
-                ),
-              );
-            },
-            child: rows[index].child,
-          ),
+                );
+              },
+              child: rows[index].child,
+            );
+          },
         ),
       );
     },
   );
+}
+
+class _Rule34VideoSuggestionPicker extends ConsumerWidget {
+  const _Rule34VideoSuggestionPicker({
+    required this.config,
+    required this.query,
+    required this.explicitKind,
+  });
+
+  final BooruConfigAuth config;
+  final String query;
+  final Rule34VideoTermKind? explicitKind;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = suggestionsForAuthProvider(config);
+    final chosen =
+        explicitKind ??
+        Rule34VideoTermKind.values.asNameMap()[ref.watch(
+          provider.select((state) => state.category),
+        )] ??
+        Rule34VideoTermKind.tag;
+    final text = context.t.search_options;
+    return SearchOptionChoices(
+      children: [
+        for (final kind in Rule34VideoTermKind.values)
+          ChoiceChip(
+            label: Text(switch (kind) {
+              Rule34VideoTermKind.tag => text.rule34video_picker_tag,
+              Rule34VideoTermKind.character =>
+                text.rule34video_picker_character,
+              Rule34VideoTermKind.category => text.rule34video_picker_category,
+              Rule34VideoTermKind.artist => text.rule34video_picker_artist,
+            }),
+            selected: chosen == kind,
+            onSelected: explicitKind != null
+                ? null
+                : (_) {
+                    ref.read(provider.notifier)
+                      ..setCategory(kind.name)
+                      ..getSuggestions(query);
+                  },
+          ),
+      ],
+    );
+  }
 }

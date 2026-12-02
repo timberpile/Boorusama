@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:kurumi/material.dart';
 
 import '../../../../navigation/destination_activity.dart';
@@ -14,12 +15,18 @@ class PostGridPrefetch extends StatefulWidget {
     required this.scrollController,
     required this.child,
     this.enabled = true,
+    this.scrollOnly = false,
+    this.onHidden,
+    this.canContinue,
     super.key,
   });
   final TimelineContinuationController controller;
   final ScrollController scrollController;
   final Widget child;
   final bool enabled;
+  final bool scrollOnly;
+  final VoidCallback? onHidden;
+  final bool Function()? canContinue;
   @override
   State<PostGridPrefetch> createState() => _PostGridPrefetchState();
 }
@@ -32,6 +39,7 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
   late int _lastManualContinuation;
   late int _lastContinuationDispatch;
   var _attached = true;
+  var _scrollDemand = false;
   var _navigationActive = false;
   late bool _foreground;
   ModalRoute<dynamic>? _route;
@@ -63,6 +71,10 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
     super.didChangeDependencies();
     _navigationActive = NavigationActivity.of(context);
     _route = ModalRoute.of(context);
+    if (!_navigationActive || !(_route?.isCurrent ?? true)) {
+      _scrollDemand = false;
+      widget.onHidden?.call();
+    }
     _schedule();
   }
 
@@ -73,6 +85,7 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
         widget.scrollController != oldWidget.scrollController) {
       _detach(oldWidget);
       _layoutRequests = 0;
+      _scrollDemand = false;
       _automaticRequest = null;
       _attach();
       _schedule();
@@ -87,6 +100,10 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     if (_foreground) _schedule();
+    if (!_foreground) {
+      _scrollDemand = false;
+      widget.onHidden?.call();
+    }
   }
 
   @override
@@ -106,6 +123,9 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
     final manual = widget.controller.manualContinuationRevision;
     final dispatch = widget.controller.continuationDispatchRevision;
     if (manual != _lastManualContinuation) _automaticRequest = null;
+    if (dispatch != _lastContinuationDispatch || widget.controller.refreshing) {
+      _scrollDemand = false;
+    }
     if (manual != _lastManualContinuation ||
         widget.controller.refreshing ||
         (widget.controller.loadingMore && _automaticRequest == null)) {
@@ -137,10 +157,27 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
 
   void _scrolled() {
     if (widget.scrollController.positions.length != 1) return;
-    // Include keyboard, wheel and programmatic scrolling. Layout corrections
-    // do not notify ScrollController; metrics changes retain the fill budget.
+    // Layout corrections do not notify ScrollController; metrics changes retain
+    // the fill budget. The scroll-only policy checks user movement separately.
     _layoutRequests = 0;
     _schedule();
+  }
+
+  bool _recordScroll(ScrollUpdateNotification notification) {
+    if (!widget.scrollOnly ||
+        notification.depth != 0 ||
+        (notification.scrollDelta ?? 0) <= 0 ||
+        widget.controller.loadingMore ||
+        widget.scrollController.positions.length != 1) {
+      return false;
+    }
+    final position = widget.scrollController.position;
+    if (notification.dragDetails != null ||
+        position.userScrollDirection == ScrollDirection.reverse) {
+      _scrollDemand = true;
+      _schedule();
+    }
+    return false;
   }
 
   bool _canStart() {
@@ -154,11 +191,15 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
         !widget.controller.hasMore ||
         widget.controller.errors.value != null ||
         widget.controller.pageMode != PageMode.infinite ||
-        widget.scrollController.positions.length != 1) {
+        !(widget.canContinue?.call() ?? true) ||
+        widget.scrollController.positions.length != 1 ||
+        (widget.scrollOnly && !_scrollDemand)) {
       return false;
     }
     final position = widget.scrollController.position;
     return position.hasContentDimensions &&
+        (!widget.scrollOnly ||
+            position.maxScrollExtent > position.minScrollExtent) &&
         position.viewportDimension > 0 &&
         position.extentAfter <= position.viewportDimension * 2;
   }
@@ -208,6 +249,9 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
           }
           return false;
         },
-        child: widget.child,
+        child: NotificationListener<ScrollUpdateNotification>(
+          onNotification: _recordScroll,
+          child: widget.child,
+        ),
       );
 }

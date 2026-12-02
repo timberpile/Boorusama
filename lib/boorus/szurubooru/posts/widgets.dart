@@ -25,21 +25,24 @@ import 'providers.dart';
 
 ViewerToolbarProfileActions szurubooruViewerToolbarActions(
   Ref ref,
-  BooruConfigAuth auth,
-) => (
-  visibleCount: 5,
-  actions: [
-    if (ref.watch(szurubooruLoginDetailsProvider(auth)).hasLogin()) ...const [
-      ViewerToolbarAction.favorite,
-      ViewerToolbarAction.upvote,
-      ViewerToolbarAction.downvote,
+  BooruConfig profile,
+) {
+  final auth = profile.auth;
+  return (
+    visibleCount: 5,
+    actions: [
+      if (ref.watch(szurubooruLoginDetailsProvider(auth)).hasLogin()) ...const [
+        ViewerToolbarAction.favorite,
+        ViewerToolbarAction.upvote,
+        ViewerToolbarAction.downvote,
+      ],
+      ViewerToolbarAction.bookmark,
+      if (auth.anonymousReadScope == null) ViewerToolbarAction.download,
+      ViewerToolbarAction.share,
+      ViewerToolbarAction.comments,
     ],
-    ViewerToolbarAction.bookmark,
-    if (auth.anonymousReadScope == null) ViewerToolbarAction.download,
-    ViewerToolbarAction.share,
-    ViewerToolbarAction.comments,
-  ],
-);
+  );
+}
 
 class SzurubooruPostActionToolbar extends ConsumerWidget {
   const SzurubooruPostActionToolbar({super.key});

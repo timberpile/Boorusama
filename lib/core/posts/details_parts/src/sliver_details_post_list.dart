@@ -23,29 +23,35 @@ class SliverDetailsPostList extends ConsumerWidget {
   const SliverDetailsPostList({
     required this.title,
     this.subtitle,
+    this.childPadding = const EdgeInsets.symmetric(horizontal: 8),
+    this.compact = false,
     required this.onTap,
     required this.child,
     super.key,
   });
 
+  final bool compact;
   final String title;
   final String? subtitle;
+  final EdgeInsetsGeometry childPadding;
   final Widget child;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return SliverPadding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: compact
+          ? const EdgeInsets.only(top: 4)
+          : const EdgeInsets.symmetric(vertical: 8),
       sliver: MultiSliver(
         children: [
           SliverToBoxAdapter(
             child: Material(
               color: Colors.transparent,
               child: Padding(
-                padding: const EdgeInsets.symmetric(
+                padding: EdgeInsets.symmetric(
                   horizontal: 4,
-                  vertical: 8,
+                  vertical: compact ? 4 : 8,
                 ),
                 child: InkWell(
                   onTap: onTap,
@@ -57,6 +63,7 @@ class SliverDetailsPostList extends ConsumerWidget {
                       contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                       visualDensity: VisualDensity.compact,
                       minVerticalPadding: 0,
+                      minTileHeight: compact ? 48 : null,
                       trailing: const Icon(
                         Symbols.arrow_right_alt,
                       ),
@@ -75,7 +82,7 @@ class SliverDetailsPostList extends ConsumerWidget {
             ),
           ),
           SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: childPadding,
             sliver: child,
           ),
         ],

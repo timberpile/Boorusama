@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../boorus/rule34video/search/options.dart';
 import '../../boorus/booru/types.dart';
 import '../../configs/config/types.dart';
 import '../../tags/configs/providers.dart';
@@ -22,6 +23,13 @@ import 'search_option.dart';
 
 final searchCapabilitiesProvider =
     Provider.family<SearchCapabilities, BooruConfigAuth>((ref, config) {
+      if (config.booruType == BooruType.rule34video) {
+        return SearchCapabilities(
+          rule34VideoSearchOptions(
+            ref.watch(rule34VideoTypesProvider(config)),
+          ),
+        );
+      }
       final capabilities = capabilitiesFor(config.booruType, config.url);
       if (config.booruType != BooruType.danbooru) return capabilities;
       final aliases = searchOptionAliasesFor(config.booruType);

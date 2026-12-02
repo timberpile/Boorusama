@@ -16,6 +16,7 @@ class PreviewPostList<T extends Post> extends StatelessWidget {
     required this.imageUrl,
     super.key,
     this.physics,
+    this.cardBuilder,
     this.imageBuilder,
     this.width,
     this.height,
@@ -24,6 +25,7 @@ class PreviewPostList<T extends Post> extends StatelessWidget {
   final List<T> posts;
   final ScrollPhysics? physics;
   final void Function(int index) onTap;
+  final Widget Function(T item, VoidCallback onTap)? cardBuilder;
   final Widget Function(T item)? imageBuilder;
   final String Function(T item) imageUrl;
   final double? width;
@@ -43,29 +45,31 @@ class PreviewPostList<T extends Post> extends StatelessWidget {
 
             return Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: ImageGridItem(
-                isGif: post.isGif,
-                isAI: post.isAI,
-                isAnimated: post.isAnimated,
-                isTranslated: post.isTranslated,
-                onTap: () => onTap(index),
-                image: imageBuilder != null
-                    ? imageBuilder!(post)
-                    : Consumer(
-                        builder: (_, ref, _) => BooruImage(
-                          config: ref.watchConfigAuth,
-                          forceCover: true,
-                          aspectRatio: 0.6,
-                          imageUrl: imageUrl(post),
-                          placeholderUrl: post.thumbnailImageUrl,
-                          placeholderAspectRatio: 0.6,
-                          fit: BoxFit.cover,
-                          imageWidth: post.width,
-                          imageHeight: post.height,
-                          decodeAtLayoutSize: true,
-                        ),
-                      ),
-              ),
+              child:
+                  cardBuilder?.call(post, () => onTap(index)) ??
+                  ImageGridItem(
+                    isGif: post.isGif,
+                    isAI: post.isAI,
+                    isAnimated: post.isAnimated,
+                    isTranslated: post.isTranslated,
+                    onTap: () => onTap(index),
+                    image: imageBuilder != null
+                        ? imageBuilder!(post)
+                        : Consumer(
+                            builder: (_, ref, _) => BooruImage(
+                              config: ref.watchConfigAuth,
+                              forceCover: true,
+                              aspectRatio: 0.6,
+                              imageUrl: imageUrl(post),
+                              placeholderUrl: post.thumbnailImageUrl,
+                              placeholderAspectRatio: 0.6,
+                              fit: BoxFit.cover,
+                              imageWidth: post.width,
+                              imageHeight: post.height,
+                              decodeAtLayoutSize: true,
+                            ),
+                          ),
+                  ),
             );
           },
         ),

@@ -13,13 +13,15 @@ class UpvotePostButton extends StatelessWidget {
     required this.voteState,
     required this.onUpvote,
     required this.onRemoveUpvote,
+    this.label,
     this.menuItem = false,
     super.key,
   });
 
   final bool menuItem;
   final VoteState voteState;
-  final void Function() onUpvote;
+  final String? label;
+  final void Function()? onUpvote;
   final void Function()? onRemoveUpvote;
 
   VoidCallback? get action => switch (voteState) {
@@ -29,6 +31,7 @@ class UpvotePostButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final title = label ?? context.t.post.action.upvote;
     final icon = Icon(
       Symbols.arrow_upward,
       color: voteState.isUpvoted ? context.colors.upvoteColor : null,
@@ -37,14 +40,14 @@ class UpvotePostButton extends StatelessWidget {
       return Semantics(
         toggled: voteState.isUpvoted,
         child: KurumiPopupMenuItem(
-          title: Text(context.t.post.action.upvote),
+          title: Text(title),
           icon: icon,
           onTap: action,
         ),
       );
     }
     return KurumiTooltip(
-      message: context.t.post.action.upvote,
+      message: title,
       child: IconButton(
         icon: icon,
         splashRadius: 16,
@@ -59,13 +62,15 @@ class DownvotePostButton extends StatelessWidget {
     required this.voteState,
     required this.onDownvote,
     required this.onRemoveDownvote,
+    this.label,
     this.menuItem = false,
     super.key,
   });
 
   final bool menuItem;
   final VoteState voteState;
-  final void Function() onDownvote;
+  final String? label;
+  final void Function()? onDownvote;
   final void Function()? onRemoveDownvote;
 
   VoidCallback? get action => switch (voteState) {
@@ -75,6 +80,7 @@ class DownvotePostButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final title = label ?? context.t.post.action.downvote;
     final icon = Icon(
       Symbols.arrow_downward,
       color: voteState.isDownvoted ? context.colors.downvoteColor : null,
@@ -83,14 +89,14 @@ class DownvotePostButton extends StatelessWidget {
       return Semantics(
         toggled: voteState.isDownvoted,
         child: KurumiPopupMenuItem(
-          title: Text(context.t.post.action.downvote),
+          title: Text(title),
           icon: icon,
           onTap: action,
         ),
       );
     }
     return KurumiTooltip(
-      message: context.t.post.action.downvote,
+      message: title,
       child: IconButton(
         icon: icon,
         splashRadius: 16,

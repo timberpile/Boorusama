@@ -22,6 +22,7 @@ import 'package:selection_mode/selection_mode.dart';
 
 // Project imports:
 import '../../../../../foundation/html.dart';
+import '../../../../boorus/booru/types.dart';
 import '../../../../boorus/engine/providers.dart';
 import '../../../../configs/config/providers.dart';
 import '../../../../configs/config/types.dart';
@@ -74,6 +75,8 @@ class PostGrid<T extends Post> extends ConsumerStatefulWidget {
     this.cacheExtent,
     this.automaticContinuationEnabled = true,
     this.refreshAtStart = true,
+    this.fillShortPages = false,
+    this.compactErrors = false,
   });
 
   final List<Widget>? sliverHeaders;
@@ -102,6 +105,8 @@ class PostGrid<T extends Post> extends ConsumerStatefulWidget {
   /// Cached feeds do not opt into remote history until the user requests it.
   final bool automaticContinuationEnabled;
   final bool refreshAtStart;
+  final bool fillShortPages;
+  final bool compactErrors;
 
   @override
   ConsumerState<PostGrid<T>> createState() => _PostGridState();
@@ -242,6 +247,7 @@ class _PostGridState<T extends Post> extends ConsumerState<PostGrid<T>> {
                   (context, itemBuilder) => PostGridSliver<T>(
                     postController: widget.controller,
                     itemBuilder: itemBuilder,
+                    compactErrors: widget.compactErrors,
                   ))(
                 context,
                 (context, index) => ValueListenableBuilder(
@@ -275,6 +281,15 @@ class _PostGridState<T extends Post> extends ConsumerState<PostGrid<T>> {
     );
     return PostGridPrefetch(
       enabled: widget.automaticContinuationEnabled,
+      scrollOnly:
+          !widget.fillShortPages &&
+          ref.watchConfigAuth.booruType == BooruType.rule34video,
+      onHidden: widget.controller.retainItemsOnContinuationError
+          ? () => scheduleMicrotask(widget.controller.cancelContinuation)
+          : null,
+      canContinue: () =>
+          (widget.refreshAtStart || widget.controller.hasLoadedPage) &&
+          widget.controller.continuationError.value == null,
       controller: widget.controller,
       scrollController: _autoScrollController,
       child: grid,
@@ -565,6 +580,8 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
     this.controller,
     this.selectionModeController,
     this.additionalControls = const [],
+    this.counterLabel,
+    this.showCounter = true,
     super.key,
   });
 
@@ -573,6 +590,8 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
   final PostGridController<T>? controller;
   final SelectionModeController? selectionModeController;
   final List<Widget> additionalControls;
+  final String? Function(PostGridController<T>)? counterLabel;
+  final bool showCounter;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -622,6 +641,8 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
             ),
             axis: axis,
             postCount: controller.total,
+            counterLabel: counterLabel?.call(controller),
+            showCounter: showCounter,
             initiallyExpanded: axis == Axis.vertical || (expand ?? false),
             onExpansionChanged: axis == Axis.vertical
                 ? (value) => expandNotifier.state = value
@@ -867,6 +888,7 @@ class PostGridSliver<T extends Post> extends ConsumerWidget {
     required this.postController,
     this.displayItemCount,
     this.emptyBuilder,
+    this.compactErrors = false,
     super.key,
   });
 
@@ -874,6 +896,7 @@ class PostGridSliver<T extends Post> extends ConsumerWidget {
   final PostGridController<T> postController;
   final int? displayItemCount;
   final WidgetBuilder? emptyBuilder;
+  final bool compactErrors;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -917,7 +940,9 @@ class PostGridSliver<T extends Post> extends ConsumerWidget {
       postController: postController,
       displayItemCount: displayItemCount,
       emptyBuilder: emptyBuilder,
+      compactErrors: compactErrors,
       errorTranslator: appErrorTranslator,
+      hasCaptions: auth.booruType == BooruType.rule34video,
       showRule34ChallengeRecovery: Uri.tryParse(auth.url)?.host == 'rule34.xxx',
       padding: EdgeInsets.symmetric(
         horizontal: imageGridPadding,

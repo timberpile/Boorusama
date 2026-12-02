@@ -19,6 +19,7 @@ class CommentPageScaffold extends ConsumerStatefulWidget {
     super.key,
     this.commentItemBuilder,
     this.commentsTransformer,
+    this.repository,
     this.singlePage = true,
     this.sortOrders = const {},
     this.initialSortOrder = CommentSortOrder.newest,
@@ -28,6 +29,7 @@ class CommentPageScaffold extends ConsumerStatefulWidget {
   final Widget Function(BuildContext context, Comment comment)?
   commentItemBuilder;
   final List<Comment> Function(List<Comment> comments)? commentsTransformer;
+  final CommentRepository<Comment>? repository;
   final bool useAppBar;
   final bool singlePage;
   final Set<CommentSortOrder> sortOrders;
@@ -56,7 +58,9 @@ class _CommentPageScaffoldState extends ConsumerState<CommentPageScaffold> {
   late final _pagingController = PagingController(
     getNextPageKey: (state) {
       if (state.keys == null) return const InitialCommentPageKey();
-      return state.lastPageIsEmpty ? null : _nextPageKey;
+      return state.lastPageIsEmpty && _nextPageKey is! CursorCommentPageKey
+          ? null
+          : _nextPageKey;
     },
     fetchPage: _fetchPage,
   );
@@ -64,9 +68,11 @@ class _CommentPageScaffoldState extends ConsumerState<CommentPageScaffold> {
   Future<List<Comment>> _fetchPage(CommentPageKey pageKey) async {
     final requestRevision = _queryRevision;
     final requestSortOrder = widget.sortOrders.isEmpty ? null : _sortOrder;
-    final repo = ref.read(
-      commentRepoProvider(ref.watchConfigAuth),
-    );
+    final repo =
+        widget.repository ??
+        ref.read(
+          commentRepoProvider(ref.watchConfigAuth),
+        );
 
     if (repo == null) return [];
 
@@ -174,7 +180,17 @@ class _CommentPageScaffoldState extends ConsumerState<CommentPageScaffold> {
                             child: CircularProgressIndicator.adaptive(),
                           ),
                       noItemsFoundIndicatorBuilder: (context) =>
-                          const NoDataBox(),
+                          state.hasNextPage &&
+                              _nextPageKey is CursorCommentPageKey
+                          ? Center(
+                              child: TextButton(
+                                onPressed: fetchNextPage,
+                                child: Text(
+                                  context.t.infinite_scroll.load_more,
+                                ),
+                              ),
+                            )
+                          : const NoDataBox(),
                       firstPageErrorIndicatorBuilder: (context) => Center(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,

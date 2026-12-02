@@ -16,11 +16,13 @@ final imageListingSettingsProvider = Provider<ImageListingSettings>((ref) {
   final listing = ref.watch(settingsProvider.select((value) => value.listing));
 
   // check if user has set custom settings
-  final listingConfigs = ref.watch(
-    pagePresentationProfileProvider.select((value) => value?.listing),
+  final customListing = ref.watch(
+    pagePresentationProfileProvider.select(
+      (profile) => profile?.listing,
+    ),
   );
 
-  return _effectiveListing(listing, listingConfigs);
+  return _effectiveListing(listing, customListing);
 }, dependencies: [pagePresentationProfileProvider, settingsProvider]);
 
 final hasCustomListingSettingsProvider = Provider<bool>((ref) {

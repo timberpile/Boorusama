@@ -2,6 +2,7 @@ import '../../../../boorus/booru/types.dart';
 import '../../../../../boorus/pixiv/works/work_creator_avatar.dart';
 import '../../../../../boorus/pixiv/ugoira/ugoira_media.dart';
 import '../../../../../boorus/pixiv/ugoira/ugoira_preparation.dart';
+import '../../../../../boorus/rule34video/viewer/providers.dart';
 import '../../../../content/groups/group_metadata.dart';
 
 import 'dart:async';
@@ -34,6 +35,7 @@ import '../../../post/types.dart';
 import '../providers/providers.dart';
 import '../providers/media_group_provider.dart';
 import '../providers/group_reading_provider.dart';
+import '../types/post_details.dart';
 import '../types/viewer_entry.dart';
 import 'post_details_page_view_scope.dart';
 
@@ -43,12 +45,14 @@ class MixedPostDetailsImagePreloader extends ConsumerStatefulWidget {
     required this.posts,
     this.sequence,
     this.isMediaGroupAt,
+    this.fallbackConfig,
     super.key,
   });
 
   final List<Post> posts;
   final ViewerEntrySequence? sequence;
   final bool Function(int index)? isMediaGroupAt;
+  final BooruConfig? fallbackConfig;
   int get pageCount => sequence?.entries.length ?? posts.length;
   Post? postAt(int page) =>
       sequence == null ? posts.elementAtOrNull(page) : sequence!.postAt(page);
@@ -60,7 +64,8 @@ class MixedPostDetailsImagePreloader extends ConsumerStatefulWidget {
 }
 
 class _MixedPostDetailsImagePreloaderState
-    extends ConsumerState<MixedPostDetailsImagePreloader> {
+    extends ConsumerState<MixedPostDetailsImagePreloader>
+    with WidgetsBindingObserver {
   final _subscriptions =
       <ContentPreloadRequest, ProviderSubscription<PreloadManager>>{};
   late final _preloadManager =
@@ -103,11 +108,174 @@ class _MixedPostDetailsImagePreloaderState
   var _wasActive = false;
   var _refreshScheduled = false;
   PixivUgoiraRequest? _preparingNeighbor;
+  ValueNotifier<int?>? _settled;
+  int? _lastSettled;
+  int? _preparationIndex;
+  var _swipeDirection = 1;
+  var _preparationScheduled = false;
+  final _preparationOwner = Object();
+  Rule34VideoViewerRequest? _preparationRequest;
+  ({
+    ProviderSubscription<Rule34VideoViewerController> subscription,
+    Rule34VideoViewerController controller,
+  })?
+  _preparation;
   late int _lastItemCount = widget.pageCount;
 
   PostDetailsPageViewController get _controller => _pageViewController!;
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _scheduleRule34Preparation();
+    } else {
+      _releaseRule34Preparation();
+    }
+  }
+
+  void _scheduleRule34Preparation() {
+    if (_preparationScheduled) return;
+    if (_preparation == null) {
+      final index = _rule34Neighbor();
+      if (index == null ||
+          index < 0 ||
+          index >= widget.pageCount ||
+          widget.postAt(index)?.origin.booruType != BooruType.rule34video) {
+        return;
+      }
+    }
+    _preparationScheduled = true;
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      _preparationScheduled = false;
+      if (mounted) _syncRule34Preparation();
+    });
+    binding.ensureVisualUpdate();
+  }
+
+  int? _rule34Neighbor() {
+    final settled = _settled?.value ?? _lastSettled;
+    if (settled == null || _pageViewController == null) return null;
+    final precise = _controller.precisePage.value ?? settled.toDouble();
+    final offset = precise - settled;
+    final direction = offset.abs() < .001
+        ? _swipeDirection
+        : offset.sign.toInt();
+    return settled + direction;
+  }
+
+  void _rule34PositionChanged() {
+    if (_settled?.value case final page?) {
+      if (_lastSettled case final previous? when previous != page) {
+        _swipeDirection = (page - previous).sign;
+      }
+      _lastSettled = page;
+    }
+    final index = _rule34Neighbor();
+    if (index == _preparationIndex) return;
+    _preparationIndex = index;
+    _scheduleRule34Preparation();
+  }
+
+  void _syncRule34Preparation() {
+    final index = _rule34Neighbor();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (index == null ||
+        index < 0 ||
+        index >= widget.pageCount ||
+        (lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+        !NavigationActivity.of(context) ||
+        ModalRoute.isCurrentOf(context) == false ||
+        !ref.read(automaticMediaLoadingEnabledProvider)) {
+      _releaseRule34Preparation();
+      return;
+    }
+    final post = widget.postAt(index);
+    if (post == null || post.origin.booruType != BooruType.rule34video) {
+      _releaseRule34Preparation();
+      return;
+    }
+    final binding = widget.sequence?.entries[index].source;
+    final access = binding == null
+        ? null
+        : ref.read(viewerSourceAccessProvider(binding));
+    if (binding != null &&
+        (access == null ||
+            ref
+                    .read(
+                      contentPostVisibilityProvider((
+                        access: access.key,
+                        post: post,
+                      )),
+                    )
+                    .asData
+                    ?.value !=
+                true)) {
+      _releaseRule34Preparation();
+      return;
+    }
+    final profiles = ref.read(booruConfigProvider);
+    final config =
+        access?.config ??
+        _configAt(index, post, profiles) ??
+        (binding == null && profiles.contains(widget.fallbackConfig)
+            ? widget.fallbackConfig
+            : null);
+    final request = config == null
+        ? null
+        : rule34VideoViewerRequest(
+            post,
+            config,
+            viewer: ref.read(rule34VideoViewerScopeProvider),
+            access: access?.key,
+          );
+    if (request != _preparationRequest) {
+      final settled = _settled?.value;
+      final promoted =
+          settled != null &&
+          _preparationRequest?.id == widget.postAt(settled)?.id;
+      _releaseRule34Preparation(promoted: promoted);
+      if (request != null) {
+        _preparationRequest = request;
+        final subscription = ref.listenManual(
+          rule34VideoViewerProvider(request).notifier,
+          (_, _) {},
+        );
+        _preparation = (
+          subscription: subscription,
+          controller: subscription.read(),
+        );
+      }
+    }
+    _preparation?.controller.prepare(_preparationOwner);
+  }
+
+  void _releaseRule34Preparation({bool promoted = false}) {
+    final pending = _preparation;
+    if (pending == null) return;
+    _preparation = null;
+    _preparationRequest = null;
+    void release() {
+      pending.controller.stopPreparing(_preparationOwner);
+      pending.subscription.close();
+    }
+
+    // The newly settled media claims playback in this frame's callbacks.
+    if (promoted) {
+      scheduleMicrotask(release);
+    } else {
+      release();
+    }
+  }
+
   void _scheduleRefresh() {
+    _scheduleRule34Preparation();
     if (_refreshScheduled) return;
     _refreshScheduled = true;
     final binding = WidgetsBinding.instance;
@@ -138,22 +306,38 @@ class _MixedPostDetailsImagePreloaderState
     final resumed = active && !_wasActive;
     _wasActive = active;
     if (!active) {
+      _releaseRule34Preparation();
       _metadata.cancel();
       _preloadManager.cancelAll();
+    }
+    final settled = PostDetails.maybeOf<Post>(context)
+        ?.controller
+        .currentSettledPage;
+    if (!identical(_settled, settled)) {
+      _settled?.removeListener(_rule34PositionChanged);
+      _settled = settled;
+      _lastSettled = settled?.value;
+      _swipeDirection = 1;
+      settled?.addListener(_rule34PositionChanged);
     }
     final controller = PostDetailsPageViewScope.of(context);
     if (identical(_pageViewController, controller)) {
       if (resumed) _scheduleRefresh();
+      _scheduleRule34Preparation();
       return;
     }
 
+    _pageViewController?.precisePage.removeListener(_rule34PositionChanged);
     _pageViewController?.currentPage.removeListener(_onPageChanged);
+    _releaseRule34Preparation();
     _metadata.cancel();
     _preloadManager.cancelAll();
     _pageViewController = controller;
     _directionHistory.clear();
     _lastPage = controller.page;
     controller.currentPage.addListener(_onPageChanged);
+    controller.precisePage.addListener(_rule34PositionChanged);
+    _rule34PositionChanged();
     _scheduleRefresh();
   }
 
@@ -457,6 +641,10 @@ class _MixedPostDetailsImagePreloaderState
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _settled?.removeListener(_rule34PositionChanged);
+    _pageViewController?.precisePage.removeListener(_rule34PositionChanged);
+    _releaseRule34Preparation();
     _pageViewController?.currentPage.removeListener(_onPageChanged);
     _metadata.dispose();
     _preloadManager.cancelAll();
@@ -551,12 +739,14 @@ class _MixedPostDetailsImagePreloaderState
       }
     }
     ref.listen(booruConfigProvider, (_, _) => _scheduleRefresh());
+    _scheduleRule34Preparation();
     ref.listen(
       settingsProvider.select((settings) => settings.viewer.postQuality),
       (_, _) => _scheduleRefresh(),
     );
     ref.listen(automaticMediaLoadingEnabledProvider, (_, enabled) {
       if (!enabled) {
+        _releaseRule34Preparation();
         _metadata.cancel();
         _preloadManager.cancelAll();
       } else {

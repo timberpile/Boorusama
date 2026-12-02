@@ -242,6 +242,13 @@ A Penpot screenshot is not a requirement to achieve identical pixels for every d
 
 ## UI change review checklist
 
+Name the existing reference screen in the acceptance criteria. For changed
+Flutter layouts, render the actual widgets at matching phone dimensions and
+theme. Inspect and share the comparison and the affected interaction states
+before handoff. A host-rendered capture can establish layout and hierarchy.
+Check platform input, system chrome, media, and live account behavior with the
+appropriate platform or service separately when those are in scope.
+
 - [ ] Existing similar screen and Kurumi API inspected; reuse/exception recorded.
 - [ ] No redundant widget abstraction or parallel styling implementation introduced.
 - [ ] Semantic color/typography and existing spacing/density conventions followed.

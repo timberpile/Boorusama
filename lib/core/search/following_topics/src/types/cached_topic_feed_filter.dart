@@ -53,10 +53,12 @@ class CachedTopicFeedFilter extends Equatable {
     // Parsing upload timestamps inside the comparator repeats the same work
     // O(n log n) times on the UI isolate. Resolve each timestamp once.
     final dates = Map<StoredPostSnapshot, DateTime?>.identity();
-    for (final snapshot in filtered) {
+    final positions = Map<StoredPostSnapshot, int>.identity();
+    for (final (index, snapshot) in filtered.indexed) {
       dates[snapshot] = _date(snapshot);
+      positions[snapshot] = index;
     }
-    filtered.sort((a, b) => _compareSnapshots(a, b, sort, dates));
+    filtered.sort((a, b) => _compareSnapshots(a, b, sort, dates, positions));
     return filtered;
   }
 
@@ -69,6 +71,7 @@ int _compareSnapshots(
   StoredPostSnapshot b,
   CachedTopicFeedSort sort,
   Map<StoredPostSnapshot, DateTime?> dates,
+  Map<StoredPostSnapshot, int> positions,
 ) {
   if (sort == CachedTopicFeedSort.scoreAscending ||
       sort == CachedTopicFeedSort.scoreDescending) {
@@ -85,6 +88,14 @@ int _compareSnapshots(
   if (aDate != null && bDate != null) {
     final date = aDate.compareTo(bDate);
     if (date != 0) return sort == CachedTopicFeedSort.oldest ? date : -date;
+  } else {
+    final aSiteOrder = a.origin.booruTypeId == BooruType.rule34video.id;
+    final bSiteOrder = b.origin.booruTypeId == BooruType.rule34video.id;
+    if (aSiteOrder && bSiteOrder) {
+      final order = positions[a]!.compareTo(positions[b]!);
+      return sort == CachedTopicFeedSort.oldest ? -order : order;
+    }
+    if (aSiteOrder != bSiteOrder) return aSiteOrder ? 1 : -1;
   }
   final id = _id(b).compareTo(_id(a));
   if (id != 0) return id;

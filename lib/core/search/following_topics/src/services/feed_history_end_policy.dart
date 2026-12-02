@@ -10,13 +10,7 @@ bool confirmsFeedHistoryEnd(
   required int page,
   required int limit,
 }) {
-  if (page < 1 ||
-      limit < 1 ||
-      result.posts.length > limit ||
-      (result.hasMore ?? false) ||
-      (result.maxPage != null && page >= result.maxPage!)) {
-    return false;
-  }
+  if (page < 1 || limit < 1) return false;
   final uri = Uri.tryParse(siteUrl);
   final official =
       uri != null &&
@@ -24,6 +18,15 @@ bool confirmsFeedHistoryEnd(
       !uri.hasPort &&
       (uri.path.isEmpty || uri.path == '/');
   final host = official ? uri.host.toLowerCase() : '';
+  if (booruType == BooruType.rule34video && host == 'rule34video.com') {
+    // The site's raw listing supplies its own page size and forward link.
+    return result.hasMore == false;
+  }
+  if (result.posts.length > limit ||
+      (result.hasMore ?? false) ||
+      (result.maxPage != null && page >= result.maxPage!)) {
+    return false;
+  }
   // These raw endpoints report an empty successful page at the actual end;
   // account/search-depth limits fail requests. Stay below the basic limits.
   final emptyPageContract = switch ((booruType, host)) {
