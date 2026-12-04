@@ -1,6 +1,7 @@
 import '../../../../../foundation/utils/duration_utils.dart';
 
 // Package imports:
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:foundation/foundation.dart';
 import 'package:i18n/i18n.dart';
@@ -10,6 +11,11 @@ import 'package:kurumi/material.dart';
 // Project imports:
 import '../../../../../foundation/clipboard.dart';
 import '../../../../../foundation/display/media_query_utils.dart';
+import '../../../../configs/config/providers.dart';
+import '../../../../configs/config/types.dart';
+import '../../../../content/content_media_access.dart';
+import '../../../details/types.dart';
+import '../../../post/src/data/original_media_size.dart';
 import '../../../post/types.dart';
 import '../../../rating/types.dart';
 import '../_internal/details_widget_frame.dart';
@@ -35,6 +41,43 @@ class FileDetailsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final apiSize = post.detailFacts.originalByteSize;
+    if (apiSize != null ||
+        !post.hasOriginalMedia ||
+        post.origin.sourceHost.isEmpty ||
+        post.detailFacts.originalFormat == null ||
+        InheritedPost.maybeOf<Post>(context) != post) {
+      return _frame(context, apiSize);
+    }
+    return Consumer(
+      builder: (context, ref, _) {
+        final config = ref.watchConfig;
+        final access = watchContentMediaAccess(ref, config.auth, post: post);
+        final target = access.allowed
+            ? OriginalMediaTarget.fromPost(
+                post,
+                config.auth,
+                profileId: access.key?.profileId ?? config.id,
+              )
+            : null;
+        final size = target == null
+            ? null
+            : ref.watch(
+                    originalMediaSizesProvider.select(
+                      (sizes) => sizes[target.key],
+                    ),
+                  ) ??
+                  (target.sharedCache
+                      ? ref
+                            .watch(cachedOriginalMediaSizeProvider(target))
+                            .valueOrNull
+                      : null);
+        return _frame(context, size);
+      },
+    );
+  }
+
+  Widget _frame(BuildContext context, int? size) {
     return DetailsWidgetSeparator(
       child: Theme(
         data: Kurumi.themeOf(context).copyWith(
@@ -47,17 +90,16 @@ class FileDetailsSection extends StatelessWidget {
           dividerColor: Colors.transparent,
         ),
         child: RemoveLeftPaddingOnLargeScreen(
-          child: _buildTile(),
+          child: _buildTile(size),
         ),
       ),
     );
   }
 
-  Widget _buildTile() {
+  Widget _buildTile(int? size) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final facts = post.detailFacts;
-        final size = facts.originalByteSize;
         final width = facts.originalWidth;
         final height = facts.originalHeight;
         final format = facts.originalFormat;

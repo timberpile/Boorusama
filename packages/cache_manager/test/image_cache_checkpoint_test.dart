@@ -41,7 +41,13 @@ void main() {
     revision: index.revision,
     entries: [
       for (final e in index.entries.values)
-        (key: e.key, filename: e.filename, size: e.size, use: e.use),
+        (
+          key: e.key,
+          filename: e.filename,
+          size: e.size,
+          use: e.use,
+          transfer: e.transfer,
+        ),
     ],
   );
 
@@ -60,7 +66,7 @@ void main() {
         stagedPath: staged.path,
         revision: 42,
         entries: <ImageCacheCheckpointEntry>[
-          (key: '日本語', filename: '日本語', size: 9, use: 8),
+          (key: '日本語', filename: '日本語', size: 9, use: 8, transfer: null),
         ],
       );
       // This throws if file creation accidentally moves back to the caller isolate.

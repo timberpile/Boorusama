@@ -35,6 +35,7 @@ import '../../../../videos/cache/prepare_bound_video.dart';
 import '../../../../videos/player/providers.dart';
 import '../../../../videos/player/widgets.dart';
 import '../../../details_pageview/widgets.dart';
+import '../../../post/src/data/original_media_size.dart';
 import '../../../post/types.dart';
 import '../providers/video_url_provider.dart';
 import '../types/post_details.dart';
@@ -252,6 +253,12 @@ class PostMedia<T extends Post> extends ConsumerWidget {
                           cachedBypassDdosHeadersProvider(request.url),
                         ),
                     };
+                    final original = OriginalMediaTarget.fromPost(
+                      post,
+                      config,
+                      profileId:
+                          access.key?.profileId ?? presentationConfig?.id,
+                    );
                     return BooruVideo(
                       key: ValueKey((access.key, request.url)),
                       sourceLoader: access.key == null
@@ -279,6 +286,26 @@ class PostMedia<T extends Post> extends ConsumerWidget {
                                     ? post.fileSize
                                     : null,
                                 cache: ref.read(videoCacheManagerProvider),
+                                onTransfer:
+                                    original != null &&
+                                        original.acceptsUrl(request.url)
+                                    ? (transfer) {
+                                        if (!current()) return;
+                                        unawaited(
+                                          ref
+                                              .read(
+                                                originalMediaSizesProvider
+                                                    .notifier,
+                                              )
+                                              .remember(
+                                                original,
+                                                original.sizeFromTransfer(
+                                                  transfer,
+                                                ),
+                                              ),
+                                        );
+                                      }
+                                    : null,
                               );
                             }),
                       heroTag: heroTag,

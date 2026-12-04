@@ -2,6 +2,8 @@
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 
+bool reportsDisabledRedirects(HttpClientAdapter adapter) => false;
+
 HttpClientAdapter newNativeAdapter({String? userAgent}) {
   return IOHttpClientAdapter();
 }

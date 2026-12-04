@@ -2,12 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-/// Only immutable scalar values cross the isolate boundary, not live entries.
+import 'completed_media_transfer.dart';
+
+/// The worker receives immutable entry data detached from the live index.
 typedef ImageCacheCheckpointEntry = ({
   String key,
   String filename,
   int size,
   int use,
+  CompletedMediaTransfer? transfer,
 });
 
 typedef ImageCacheCheckpointSnapshot = ({
@@ -72,6 +75,7 @@ Future<void> _writeCheckpoint(ImageCacheCheckpointSnapshot snapshot) async {
           'file': entry.filename,
           'size': entry.size,
           'use': entry.use,
+          if (entry.transfer case final value?) 'transfer': value.toJson(),
         },
     ],
   });

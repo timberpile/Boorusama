@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -11,6 +12,7 @@ import '../../../../content/content_access_provider.dart';
 import '../../../../http/client/coordination.dart';
 
 // Package imports:
+import 'package:cache_manager/cache_manager.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,6 +37,7 @@ import '../../../../ddos/handler/providers.dart';
 import '../../../../download_activity/activity.dart';
 import '../../../../http/client/types.dart';
 import '../../../../posts/post/providers.dart';
+import '../../../../posts/post/src/data/original_media_size.dart';
 import '../../../../posts/post/types.dart';
 import '../../../../router.dart';
 import '../../../../settings/types.dart';
@@ -370,6 +373,7 @@ Future<DownloadTaskInfo?> _download(
       final bypassHeaders = isNhentai || prepared != null
           ? const <String, String>{}
           : await ref.read(bypassDdosHeadersProvider(request.url).future);
+      CompletedMediaTransfer? completedTransfer;
       final protectedTransfer =
           prepared?.transfer ??
           (isNhentai
@@ -380,6 +384,7 @@ Future<DownloadTaskInfo?> _download(
                   request.url,
                   resolvedNetworkConstraint,
                   isCurrent,
+                  onTransfer: (value) => completedTransfer = value,
                 )
               : null);
       if (isNhentai && protectedTransfer == null) return null;
@@ -435,6 +440,23 @@ Future<DownloadTaskInfo?> _download(
         ),
       );
 
+      if (result is DownloadCompleted &&
+          completedTransfer != null &&
+          (isCurrent?.call() ?? true) &&
+          (protectedTransfer?.isCurrent() ?? true)) {
+        final target = OriginalMediaTarget.fromPost(
+          downloadable,
+          params.auth,
+          profileId: profileId,
+        );
+        if (target != null && target.acceptsUrl(request.url)) {
+          unawaited(
+            ref
+                .read(originalMediaSizesProvider.notifier)
+                .remember(target, target.sizeFromTransfer(completedTransfer)),
+          );
+        }
+      }
       if (result case DownloadEnqueued(:final info)) {
         final updates = ref
             .read(downloadTaskUpdatesProvider)
@@ -612,8 +634,9 @@ Future<ProtectedDownloadTransfer?> _galleryDownloadTransfer(
   BooruConfigAuth auth,
   String url,
   DownloadNetworkConstraint constraint,
-  bool Function()? isCurrent,
-) async {
+  bool Function()? isCurrent, {
+  required void Function(CompletedMediaTransfer?) onTransfer,
+}) async {
   final profileId = post.origin.profileIdHint;
   if (profileId == null) return null;
   final access = ref.read(contentProfileAccessProvider(profileId));
@@ -684,8 +707,12 @@ Future<ProtectedDownloadTransfer?> _galleryDownloadTransfer(
         await output.close();
         token.cancel();
       }
-      if (await fs.fileSize(path) == 0) {
+      final byteLength = await fs.fileSize(path);
+      if (byteLength == 0) {
         throw StateError('Gallery image is empty');
+      }
+      if (current()) {
+        onTransfer(CompletedMediaTransfer.fromResponse(response, byteLength));
       }
     },
   );

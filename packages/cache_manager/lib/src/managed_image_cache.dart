@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'cache_manager.dart';
+import 'completed_media_transfer.dart';
 
 /// Application image storage. Video continues to use ImageCacheManager directly.
 abstract class ManagedImageCacheManager implements ImageCacheManager {
@@ -12,10 +13,21 @@ abstract class ManagedImageCacheManager implements ImageCacheManager {
   Future<ImageCacheStats> getStats();
 }
 
+/// Optional transfer evidence for existing cache entries. Lookups use the
+/// cache index and file stat rather than loading the payload.
+abstract interface class ImageTransferCache {
+  Stream<String> get completedTransferKeys;
+  Future<CompletedMediaTransfer?> getCompletedTransfer(String key);
+}
+
 abstract class ImageCacheFileLease {
   String get path;
   bool get isRetained;
   Future<void> release();
+}
+
+abstract interface class ImageTransferWrite {
+  void recordCompletedTransfer(CompletedMediaTransfer transfer);
 }
 
 abstract class ImageCacheWriteSession {

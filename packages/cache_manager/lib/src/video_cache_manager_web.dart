@@ -5,6 +5,7 @@ import 'package:background_downloader/background_downloader.dart';
 import 'package:dio/dio.dart';
 
 import 'cache_manager.dart';
+import 'completed_media_transfer.dart';
 import 'cache_utils.dart' as cache_utils;
 import 'memory_cache.dart';
 
@@ -150,6 +151,7 @@ class VideoCacheLease {
   const VideoCacheLease(this.path);
 
   final String path;
+  CompletedMediaTransfer? get transfer => null;
 
   Future<void> release() async {}
 }

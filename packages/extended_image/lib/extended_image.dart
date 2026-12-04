@@ -5,3 +5,4 @@ export 'src/extended_image.dart';
 export 'src/utils.dart';
 export 'package:retriable/retriable.dart';
 export 'src/image_preloader.dart';
+export 'src/image_fetcher.dart' show ImageBytesObserver;

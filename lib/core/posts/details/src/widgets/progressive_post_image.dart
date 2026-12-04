@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:cache_manager/cache_manager.dart';
 import 'package:collection/collection.dart';
@@ -12,6 +13,7 @@ import 'package:kurumi/material.dart';
 import '../../../../../foundation/info/device_info.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/network/providers.dart';
+import '../../../../content/content_access_provider.dart';
 import '../../../../content/content_media_access.dart';
 import '../../../../content/content_media_dio.dart';
 import '../../../../content/content_media_failures.dart';
@@ -22,6 +24,7 @@ import '../../../../images/providers.dart';
 import '../../../../images/booru_image.dart'
     show ErrorPlaceholder, ImageRetryButton;
 import '../../../listing/types.dart';
+import '../../../post/src/data/original_media_size.dart';
 import '../../../post/types.dart';
 import '../types/post_presentation_fallback_reason.dart';
 
@@ -163,7 +166,45 @@ class ProgressivePostImage extends ConsumerWidget {
     final overrideDio = needsOverride && access.key == null
         ? ref.watch(mediaOverrideDioProvider(config))
         : dio;
+    final target = post == null
+        ? null
+        : OriginalMediaTarget.fromPost(
+            post!,
+            config,
+            profileId: access.key?.profileId,
+          );
+    Future<void> rememberOriginal(
+      Uint8List bytes,
+      CompletedMediaTransfer? transfer,
+    ) async {
+      bool current() {
+        if (!context.mounted) return false;
+        final widget = context.widget;
+        return widget is ProgressivePostImage &&
+            widget.config == config &&
+            widget.post == post &&
+            (access.key == null ||
+                identical(
+                  ref.read(contentAccessContextProvider(access.key!)),
+                  access.context,
+                ));
+      }
+
+      if (!current()) return;
+      final sizes = ref.read(originalMediaSizesProvider.notifier);
+      final size = target!.sizeFromTransfer(transfer);
+      if (size != null) {
+        await sizes.remember(target, size);
+        return;
+      }
+      if (ref.read(originalMediaSizesProvider).containsKey(target.key)) return;
+      final verified = await target.sizeFromResidentBytes(bytes);
+      if (current()) await sizes.remember(target, verified);
+    }
+
     return RawProgressivePostImage(
+      originalTarget: target,
+      onOriginalBytes: target == null ? null : rememberOriginal,
       resolveRequest: (url) {
         final request = network.resolveMedia(
           url,
@@ -211,6 +252,8 @@ class RawProgressivePostImage extends StatefulWidget {
     super.key,
     this.headers = const {},
     this.resolveRequest,
+    this.originalTarget,
+    this.onOriginalBytes,
     this.fit,
     this.controller,
     this.platform,
@@ -220,6 +263,10 @@ class RawProgressivePostImage extends StatefulWidget {
     this.onImageSize,
     this.intermediateImageUrls = const [],
   });
+
+  final OriginalMediaTarget? originalTarget;
+  final Future<void> Function(Uint8List, CompletedMediaTransfer?)?
+  onOriginalBytes;
 
   final ({String url, Dio dio, Map<String, String> headers}) Function(String)?
   resolveRequest;
@@ -468,8 +515,22 @@ class _RawProgressivePostImageState extends State<RawProgressivePostImage> {
     final request =
         widget.resolveRequest?.call(url) ??
         (url: url, dio: widget.dio, headers: widget.headers);
+    Uint8List? originalBytes;
+    CompletedMediaTransfer? originalTransfer;
+    final original = widget.originalTarget;
+    final observe = widget.onOriginalBytes;
     final provider = ExtendedImage.network(
       request.url,
+      onBytes:
+          original != null &&
+              original.acceptsUrl(url) &&
+              original.acceptsUrl(request.url) &&
+              observe != null
+          ? (bytes, transfer) {
+              originalBytes = bytes;
+              originalTransfer = transfer;
+            }
+          : null,
       dio: request.dio,
       headers: request.headers,
       cancelToken: token,
@@ -494,6 +555,12 @@ class _RawProgressivePostImageState extends State<RawProgressivePostImage> {
           return;
         }
         candidate.decoded = true;
+        if (originalBytes case final bytes?) {
+          originalBytes = null;
+          if (!token.isCancelled && widget.originalTarget == original) {
+            unawaited(observe!(bytes, originalTransfer));
+          }
+        }
         final size = Size(
           info.image.width.toDouble(),
           info.image.height.toDouble(),
@@ -515,6 +582,7 @@ class _RawProgressivePostImageState extends State<RawProgressivePostImage> {
         });
       },
       onError: (error, stack) {
+        originalBytes = null;
         candidate.failed = true;
         candidate.removeListener();
         // Failed staged providers never attach to ExtendedImage's error

@@ -3,18 +3,23 @@ import 'dart:typed_data';
 import 'package:cache_manager/cache_manager.dart';
 import 'package:dio/dio.dart';
 
+typedef SharedImageResult = ({
+  Uint8List bytes,
+  CompletedMediaTransfer? transfer,
+});
+
 /// Transport identity and scoped cache identity keep different actors apart.
 /// Only pending reads are retained. Each observer owns its cancellation.
 final class SharedImageRead {
   static final _clients =
       Expando<Map<(ImageCacheManager, String, String), _Read>>();
-  static Future<Uint8List?> run({
+  static Future<SharedImageResult> run({
     required Dio dio,
     required ImageCacheManager manager,
     required String key,
     required Map<String, String>? headers,
     required CancelToken? owner,
-    required Future<Uint8List?> Function(CancelToken) load,
+    required Future<SharedImageResult> Function(CancelToken) load,
   }) async {
     final fields = headers?.entries.toList() ?? [];
     fields.sort((a, b) => a.key.compareTo(b.key));
@@ -40,18 +45,18 @@ final class SharedImageRead {
       unawaited(owner.whenCancel.then((_) => detach()));
       if (owner.isCancelled) detach();
     }
-    final result = Future.any<Uint8List?>([
+    final result = Future.any<SharedImageResult>([
       read.result.future,
       if (owner != null)
-        owner.whenCancel.then<Uint8List?>((error) => throw error),
+        owner.whenCancel.then<SharedImageResult>((error) => throw error),
     ]);
     if (existing == null) {
       unawaited(
-        Future<Uint8List?>.sync(() => load(read.cancel)).then<void>(
-          (bytes) {
+        Future<SharedImageResult>.sync(() => load(read.cancel)).then<void>(
+          (value) {
             read.done = true;
             if (identical(reads[identity], read)) reads.remove(identity);
-            read.result.complete(bytes);
+            read.result.complete(value);
           },
           onError: (Object error, StackTrace stack) {
             read.done = true;
@@ -70,7 +75,7 @@ final class SharedImageRead {
 }
 
 class _Read {
-  final result = Completer<Uint8List?>();
+  final result = Completer<SharedImageResult>();
   final cancel = CancelToken();
   final owners = <Object>{};
   var done = false;

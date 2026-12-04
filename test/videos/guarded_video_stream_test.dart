@@ -134,6 +134,48 @@ void main() {
     );
   }
 
+  test('reports only a finished full original video response', () async {
+    final adapter = _Adapter((options, _) async {
+      final ranged = options.headers.containsKey('range');
+      return ResponseBody.fromBytes(
+        ranged ? [1] : [1, 2, 3],
+        ranged ? 206 : 200,
+        headers: {
+          'content-length': [ranged ? '1' : '3'],
+          'content-type': ['video/webm'],
+          if (ranged) 'content-range': ['bytes 0-0/3'],
+        },
+      )..extra[effectiveMediaUriKey] = options.uri;
+    });
+    final dio = _private(adapter, () => true);
+    addTearDown(() => dio.close(force: true));
+    final observed = <CompletedMediaTransfer>[];
+    final prepared = await prepareBoundVideo(
+      url: upstream,
+      namespace: 'private-scope',
+      transport: dio,
+      headers: const {},
+      isCurrent: () => true,
+      cancellation: CancelToken(),
+      fileSize: null,
+      onTransfer: observed.add,
+    );
+    addTearDown(prepared.release!);
+    final client = _client();
+    final uri = Uri.parse(prepared.source.url);
+    final range = await client.getUrl(uri);
+    range.headers.set('Range', 'bytes=0-0');
+    await (await range.close()).drain<void>();
+    expect(observed, isEmpty);
+
+    final original = await client.getUrl(uri);
+    final response = await original.close();
+    expect(await response.fold(0, (size, chunk) => size + chunk.length), 3);
+    expect(observed.single.byteLength, 3);
+    expect(observed.single.responseDigest, mediaUriDigest(Uri.parse(upstream)));
+    expect(adapter.requests.map((request) => request.method), ['GET', 'GET']);
+  });
+
   test(
     'HEAD, seek ranges and redirect stripping stay in the source adapter',
     () async {

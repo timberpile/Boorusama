@@ -1,3 +1,4 @@
+import 'package:cache_manager/cache_manager.dart';
 import 'package:dio/dio.dart';
 
 final class GuardedVideoStream {
@@ -9,6 +10,7 @@ final class GuardedVideoStream {
     required Map<String, String> headers,
     required bool Function() isCurrent,
     required CancelToken cancellation,
+    void Function(CompletedMediaTransfer)? onTransfer,
   }) async => throw UnsupportedError('Guarded native video is unavailable');
   Future<void> close() async {}
 }

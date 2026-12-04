@@ -24,9 +24,15 @@ class PendingImageCacheWrite {
     return PendingImageCacheWrite._(manager, key, session);
   }
 
-  Future<void> save(Uint8List bytes) async {
+  Future<void> save(
+    Uint8List bytes, {
+    CompletedMediaTransfer? transfer,
+  }) async {
     try {
       if (session case final owner?) {
+        if (transfer != null && owner is ImageTransferWrite) {
+          (owner as ImageTransferWrite).recordCompletedTransfer(transfer);
+        }
         await owner.saveBytes(bytes);
       } else if (manager is! ManagedImageCacheManager) {
         await manager.saveFile(key, bytes);

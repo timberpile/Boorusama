@@ -24,6 +24,7 @@ class CustomCachedNetworkAvifImageProvider
     this.cacheKey,
     this.cacheMaxAge,
     this.cacheManager,
+    this.onBytes,
     this.cache = true,
     super.cacheWidth,
     super.cacheHeight,
@@ -33,6 +34,7 @@ class CustomCachedNetworkAvifImageProvider
   final String url;
   final Map<String, String> headers;
   final ImageCacheManager? cacheManager;
+  final ImageBytesObserver? onBytes;
   final bool cache;
   final Dio dio;
   final CancelToken? cancelToken;
@@ -86,16 +88,18 @@ class CustomCachedNetworkAvifImageProvider
         // Cache read/admission failures cannot prevent network pixels.
       }
       if (cachedBytes != null) {
+        onBytes?.call(cachedBytes, null);
         return cachedBytes;
       }
 
-      Future<Uint8List> readNetwork(CancelToken transportToken) async {
+      Future<SharedImageResult> readNetwork(CancelToken transportToken) async {
         PendingImageCacheWrite? write;
         try {
           if (manager != null) {
             write = await PendingImageCacheWrite.begin(manager, cacheKey!);
           }
 
+          CompletedMediaTransfer? transfer;
           final bytes = await ImageFetcher.fetchImageBytes(
             url: url,
             dio: dio,
@@ -103,6 +107,7 @@ class CustomCachedNetworkAvifImageProvider
             fetchStrategy: fetchStrategy,
             headers: headers,
             printError: false,
+            onBytes: (_, value) => transfer = value,
             onReceiveProgress: (count, total) {
               if (!chunkEvents.isClosed && total >= 0) {
                 chunkEvents.add(
@@ -115,24 +120,29 @@ class CustomCachedNetworkAvifImageProvider
             },
           );
 
-          if (!transportToken.isCancelled) await write?.save(bytes);
-          return bytes;
+          if (!transportToken.isCancelled) {
+            await write?.save(bytes, transfer: transfer);
+          }
+          return (bytes: bytes, transfer: transfer);
         } finally {
           await write?.abort();
         }
       }
 
-      if (manager == null) return await readNetwork(requestCancelToken);
-      final bytes = await SharedImageRead.run(
-        dio: dio,
-        manager: manager,
-        key: cacheKey!,
-        headers: headers,
-        owner: requestCancelToken,
-        load: readNetwork,
-      );
-      if (bytes == null) throw StateError('Empty shared AVIF response');
-      return bytes;
+      final result = manager == null
+          ? await readNetwork(requestCancelToken)
+          : await SharedImageRead.run(
+              dio: dio,
+              manager: manager,
+              key: cacheKey!,
+              headers: headers,
+              owner: requestCancelToken,
+              load: readNetwork,
+            );
+      if (!requestCancelToken.isCancelled) {
+        onBytes?.call(result.bytes, result.transfer);
+      }
+      return result.bytes;
     } finally {
       if (!chunkEvents.isClosed) {
         unawaited(chunkEvents.close());

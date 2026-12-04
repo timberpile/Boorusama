@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../foundation/filesystem.dart';
 import '../../foundation/utils/file_utils.dart';
 import '../images/providers.dart';
+import '../posts/post/src/data/original_media_size.dart';
 import '../tags/local/providers.dart';
 import '../videos/cache/providers.dart';
 import 'persistent/providers.dart';
@@ -319,6 +320,7 @@ Future<int> _getPersistentCacheSize(Ref ref) async {
 
 Future<bool> clearPersistentCache(Ref ref) async {
   try {
+    await ref.read(originalMediaSizesProvider.notifier).clearPendingSizes();
     await ref.read(persistentCacheStoreProvider).clear();
     return true;
   } on Exception catch (_) {

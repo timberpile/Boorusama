@@ -28,6 +28,9 @@ import '../core/posts/details/progressive_image_test_utils.dart'
 
 class _Lease implements VideoCacheLease {
   @override
+  CompletedMediaTransfer? get transfer => null;
+
+  @override
   final path = '/local/guarded.mp4';
   var releases = 0;
   final released = Completer<void>();

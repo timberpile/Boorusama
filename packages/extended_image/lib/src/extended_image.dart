@@ -13,6 +13,7 @@ import 'package:path/path.dart' as path;
 import 'package:retriable/retriable.dart';
 
 import 'cached_network_avif_image.dart';
+import 'image_fetcher.dart';
 import 'cache_usage_image_provider.dart';
 import 'dio_extended_image_provider.dart';
 import 'image/raw_image.dart';
@@ -107,6 +108,7 @@ class ExtendedImage extends StatefulWidget {
     TargetPlatform? platform,
     int? androidVersion,
     ImageCacheManager? cacheManager,
+    ImageBytesObserver? onBytes,
   }) : assert(cacheWidth == null || cacheWidth > 0),
        assert(cacheHeight == null || cacheHeight > 0),
        image = CacheUsageImageProvider.wrap(
@@ -122,6 +124,7 @@ class ExtendedImage extends StatefulWidget {
                    scale: scale,
                    headers: headers,
                    cacheManager: cacheManager,
+                   onBytes: onBytes,
                    cache: cache,
                    dio: dio,
                    cancelToken: cancelToken,
@@ -145,6 +148,7 @@ class ExtendedImage extends StatefulWidget {
                    cacheMaxAge: cacheMaxAge,
                    fetchStrategy: fetchStrategy,
                    cacheManager: cacheManager,
+                   onBytes: onBytes,
                  ),
            compressionRatio: compressionRatio,
            maxBytes: maxBytes,

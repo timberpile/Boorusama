@@ -35,6 +35,7 @@ class DioExtendedNetworkImageProvider
     this.cacheMaxAge,
     this.fetchStrategy,
     this.cacheManager,
+    this.onBytes,
   });
 
   /// The [Dio] client that'll be used to make image fetch requests.
@@ -88,6 +89,7 @@ class DioExtendedNetworkImageProvider
 
   /// Custom cache manager for caching images
   final ImageCacheManager? cacheManager;
+  final ImageBytesObserver? onBytes;
 
   @override
   int get retries => fetchStrategy?.maxAttempts ?? 3;
@@ -185,10 +187,11 @@ class DioExtendedNetworkImageProvider
     }
 
     if (cachedBytes != null && cachedBytes.isNotEmpty) {
+      onBytes?.call(cachedBytes, null);
       return cachedBytes;
     }
 
-    return SharedImageRead.run(
+    final result = await SharedImageRead.run(
       dio: dio,
       manager: manager,
       key: effectiveCacheKey,
@@ -200,6 +203,7 @@ class DioExtendedNetworkImageProvider
           effectiveCacheKey,
         );
         try {
+          CompletedMediaTransfer? transfer;
           final bytes = await ImageFetcher.fetchImageBytes(
             url: url,
             dio: dio,
@@ -207,6 +211,7 @@ class DioExtendedNetworkImageProvider
             fetchStrategy: fetchStrategy,
             cancelToken: sharedToken,
             printError: printError,
+            onBytes: (_, value) => transfer = value,
             onReceiveProgress: chunkEvents == null
                 ? null
                 : (received, total) {
@@ -221,14 +226,18 @@ class DioExtendedNetworkImageProvider
                   },
           );
           if (bytes.isNotEmpty && !sharedToken.isCancelled) {
-            await write.save(bytes);
+            await write.save(bytes, transfer: transfer);
           }
-          return bytes;
+          return (bytes: bytes, transfer: transfer);
         } finally {
           await write.abort();
         }
       },
     );
+    if (cancelToken?.isCancelled != true) {
+      onBytes?.call(result.bytes, result.transfer);
+    }
+    return result.bytes;
   }
 
   Future<Uint8List> _loadNetwork(
@@ -242,6 +251,7 @@ class DioExtendedNetworkImageProvider
         fetchStrategy: fetchStrategy,
         cancelToken: cancelToken,
         printError: printError,
+        onBytes: onBytes,
         onReceiveProgress: chunkEvents != null
             ? (count, total) {
                 if (!chunkEvents.isClosed && total >= 0) {
