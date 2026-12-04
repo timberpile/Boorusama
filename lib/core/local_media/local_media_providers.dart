@@ -57,12 +57,12 @@ final localMediaPresentationProvider = StreamProvider.autoDispose
 
       // Subscribe before checking the first file so an overlapping mutation
       // invalidates the result even when it commits during that read.
-      final changes = StreamController<LocalMediaReference>();
+      final changes = StreamController<LocalMediaReference?>();
       final subscription = library.changes.listen(changes.add);
       try {
         yield await load();
         await for (final changed in changes.stream) {
-          if (changed == reference) yield await load();
+          if (changed == null || changed == reference) yield await load();
         }
       } finally {
         await subscription.cancel();

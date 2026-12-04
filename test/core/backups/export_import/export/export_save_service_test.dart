@@ -108,6 +108,110 @@ void main() {
       );
     },
   );
+
+  test(
+    'stream returns the acknowledged ZIP bytes and published name',
+    () async {
+      final events = <String>[];
+      final chunkSizes = <int>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            events.add(call.method);
+            if (call.method == 'writeStreamingExport') {
+              chunkSizes.add((call.arguments as Uint8List).length);
+            }
+            if (call.method == 'finishStreamingExport') {
+              return {
+                'fileName': 'library-2.bsexport',
+                'folderName': 'Backups',
+              };
+            }
+            return null;
+          });
+
+      const chunkSize = 256 * 1024;
+      final receipt = await const AndroidExportSaveService().saveStream(
+        fileName: 'library.bsexport',
+        checkCancelled: () {},
+        onFinalizing: () => events.add('finalizing'),
+        produce: (write) async {
+          await write(Uint8List(20));
+          await write(Uint8List(22));
+          await write(Uint8List(chunkSize + 7));
+          await write(Uint8List(18));
+        },
+      );
+
+      expect(receipt?.byteLength, chunkSize + 67);
+      expect(receipt?.fileName, 'library-2.bsexport');
+      expect(receipt?.folderName, 'Backups');
+      expect(chunkSizes, [42, chunkSize, 7, 18]);
+      expect(events, [
+        'beginStreamingExport',
+        for (final _ in chunkSizes) 'writeStreamingExport',
+        'finalizing',
+        'finishStreamingExport',
+      ]);
+    },
+  );
+
+  test('stream picker cancellation never stages an export', () async {
+    picker.path = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) {
+          fail('Unexpected streaming request: ${call.method}');
+        });
+    final receipt = await const AndroidExportSaveService().saveStream(
+      fileName: 'library.bsexport',
+      checkCancelled: () => fail('Cancellation checked after picker dismissal'),
+      onFinalizing: () => fail('Export entered finalization'),
+      produce: (_) async => fail('Export producer ran'),
+    );
+    expect(receipt, isNull);
+  });
+
+  for (final failure in [
+    'cancel',
+    'writeStreamingExport',
+    'finishStreamingExport',
+  ]) {
+    test('stream aborts on $failure without a receipt', () async {
+      final events = <String>[];
+      var cancelled = false;
+      final error = PlatformException(code: failure);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            events.add(call.method);
+            if (call.method == failure) throw error;
+            if (call.method == 'writeStreamingExport') {
+              cancelled = failure == 'cancel';
+            }
+            return null;
+          });
+      await expectLater(
+        const AndroidExportSaveService().saveStream(
+          fileName: 'library.bsexport',
+          checkCancelled: () {
+            if (cancelled) throw error;
+          },
+          onFinalizing: () => events.add('finalizing'),
+          produce: (write) => write(Uint8List(42)),
+        ),
+        throwsA(
+          isA<PlatformException>().having((e) => e.code, 'code', failure),
+        ),
+      );
+      expect(events, [
+        'beginStreamingExport',
+        'writeStreamingExport',
+        if (failure == 'finishStreamingExport') ...[
+          'finalizing',
+          'finishStreamingExport',
+        ],
+        'abortStreamingExport',
+      ]);
+    });
+  }
 }
 
 class _Picker extends FilePickerPlatform {

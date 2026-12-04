@@ -4,7 +4,9 @@ import 'package:collection/collection.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../local_media/local_media_library.dart';
 import '../import/import_change_preview.dart';
+import '../models/import_action.dart';
 import 'import_bounded_list.dart';
 import '../../../search/following_topics/src/compatibility/topic_storage_contract.dart';
 
@@ -14,10 +16,12 @@ class ImportChangePreview extends StatefulWidget {
     required this.rows,
     required this.sourceNames,
     required this.profileNames,
+    this.localMediaAction,
   });
   final List<ImportChangePreviewRow> rows;
   final Map<String, String> sourceNames;
   final Map<String, String> profileNames;
+  final ImportAction? localMediaAction;
 
   @override
   State<ImportChangePreview> createState() => _ImportChangePreviewState();
@@ -83,6 +87,7 @@ class _ImportChangePreviewState extends State<ImportChangePreview> {
         widget.sourceNames[followingTopicsBackupSourceId] ??
             strings.sources.following_topics,
       'bookmark_metadata' => strings.preview_bookmark_data,
+      localMediaBackupSourceId => context.t.local_media.title,
       _ => widget.sourceNames[id] ?? id,
     };
     String rowName(ImportChangePreviewRow row) =>
@@ -127,48 +132,63 @@ class _ImportChangePreviewState extends State<ImportChangePreview> {
               builder: (context) => Column(
                 children: [
                   for (final entry in _groups.entries)
-                    Card(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      child: ExpansionTile(
-                        key: ValueKey('change-category-${entry.key}'),
-                        initiallyExpanded: _expanded.contains(entry.key),
-                        onExpansionChanged: (value) =>
-                            _recordExpansion(entry.key, value),
-                        title: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                    if (entry.key == localMediaBackupSourceId)
+                      ListTile(
+                        title: Text(categoryName(entry.key)),
+                        subtitle: _Counts(
+                          counts: _categoryCounts[entry.key]!,
+                          changedLabel: switch (widget.localMediaAction) {
+                            ImportAction.merge =>
+                              strings.local_media_preview_repaired,
+                            ImportAction.replace =>
+                              strings.local_media_preview_replaced,
+                            _ => strings.preview_changed,
+                          },
+                        ),
+                      )
+                    else
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        child: ExpansionTile(
+                          key: ValueKey('change-category-${entry.key}'),
+                          initiallyExpanded: _expanded.contains(entry.key),
+                          onExpansionChanged: (value) =>
+                              _recordExpansion(entry.key, value),
+                          title: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(categoryName(entry.key)),
+                              const SizedBox(height: 8),
+                              _Counts(
+                                counts: _categoryCounts[entry.key]!,
+                              ),
+                            ],
+                          ),
                           children: [
-                            Text(categoryName(entry.key)),
-                            const SizedBox(height: 8),
-                            _Counts(
-                              counts: _categoryCounts[entry.key]!,
+                            Builder(
+                              builder: (context) => ImportBoundedList(
+                                storageKey: ('import-preview', entry.key),
+                                itemCount: entry.value.length,
+                                itemBuilder: (context, index) {
+                                  final row = entry.value[index];
+                                  return _ChangeRow(
+                                    key: ValueKey((row.category, row.id)),
+                                    row: row,
+                                    label: rowName(row),
+                                    profileNames: widget.profileNames,
+                                    expanded: _expanded,
+                                    expansionKey: (
+                                      entry.key,
+                                      row.category,
+                                      row.id,
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
                           ],
                         ),
-                        children: [
-                          Builder(
-                            builder: (context) => ImportBoundedList(
-                              storageKey: ('import-preview', entry.key),
-                              itemCount: entry.value.length,
-                              itemBuilder: (context, index) {
-                                final row = entry.value[index];
-                                return _ChangeRow(
-                                  key: ValueKey((row.category, row.id)),
-                                  row: row,
-                                  label: rowName(row),
-                                  profileNames: widget.profileNames,
-                                  expanded: _expanded,
-                                  expansionKey: (
-                                    entry.key,
-                                    row.category,
-                                    row.id,
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ],
                       ),
-                    ),
                 ],
               ),
             ),
@@ -180,11 +200,33 @@ class _ImportChangePreviewState extends State<ImportChangePreview> {
 }
 
 class _Counts extends StatelessWidget {
-  const _Counts({required this.counts});
+  const _Counts({required this.counts, this.changedLabel});
   final ImportChangeCounts counts;
+  final String? changedLabel;
   @override
   Widget build(BuildContext context) {
     final strings = context.t.settings.backup_and_restore.export_import;
+    if (changedLabel case final label?) {
+      return Wrap(
+        spacing: 12,
+        runSpacing: 4,
+        children: [
+          if (counts.added > 0)
+            Text(
+              strings.preview_added.replaceAll('{count}', '${counts.added}'),
+            ),
+          if (counts.changed > 0)
+            Text(label.replaceAll('{count}', '${counts.changed}')),
+          if (counts.removed > 0)
+            Text(
+              strings.preview_removed.replaceAll(
+                '{count}',
+                '${counts.removed}',
+              ),
+            ),
+        ],
+      );
+    }
     return Wrap(
       spacing: 6,
       runSpacing: 5,

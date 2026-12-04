@@ -29,6 +29,9 @@ import '../../../bookmarks/src/data/hive/repository.dart';
 import '../../../bookmarks/types.dart';
 import '../../../boorus/engine/providers.dart';
 import '../../../content/providers.dart';
+import '../../../local_media/local_media_library.dart';
+import '../../../local_media/local_media_models.dart';
+import '../../../local_media/local_media_providers.dart';
 import '../../../posts/post/types.dart';
 import '../../../search/following_topics/providers.dart';
 import '../../preparation/version_checking.dart';
@@ -70,6 +73,7 @@ import 'import_preflight.dart';
 import 'import_recovery_gate.dart';
 import 'import_transaction.dart';
 import 'legacy_import_stager.dart';
+import 'local_media_transaction_source.dart';
 import 'profile_import_projection.dart';
 import 'bookmark_profile_dependency.dart';
 import 'bookmark_profile_mapping.dart';
@@ -100,6 +104,8 @@ final class ImportFlowState {
     this.previewPending = false,
     this.progress,
     this.error,
+    this.localMediaItems,
+    this.canCancelLocalMedia = false,
   });
 
   const ImportFlowState.initial() : this(status: ImportFlowStatus.idle);
@@ -121,6 +127,8 @@ final class ImportFlowState {
   final bool previewPending;
   final ImportProgressValue? progress;
   final Object? error;
+  final int? localMediaItems;
+  final bool canCancelLocalMedia;
 
   ImportFlowState copyWith({
     ImportFlowStatus? status,
@@ -140,6 +148,8 @@ final class ImportFlowState {
     bool? previewPending,
     ImportProgressValue? progress,
     Object? error,
+    int? localMediaItems,
+    bool? canCancelLocalMedia,
   }) => ImportFlowState(
     status: status ?? this.status,
     proposed: proposed ?? this.proposed,
@@ -159,12 +169,15 @@ final class ImportFlowState {
     previewPending: previewPending ?? this.previewPending,
     progress: progress ?? this.progress,
     error: error,
+    localMediaItems: localMediaItems ?? this.localMediaItems,
+    canCancelLocalMedia: canCancelLocalMedia ?? this.canCancelLocalMedia,
   );
 }
 
 final importPackageStagerProvider = Provider<LegacyImportStager>((ref) {
   return LegacyImportStager(
     fs: ref.watch(appFileSystemProvider),
+    allowLocalMedia: ref.watch(localMediaAvailableProvider),
     sources: [
       for (final source in ref.watch(exportImportSourcesProvider))
         LegacyImportSourceDescriptor(
@@ -187,6 +200,8 @@ final importCoordinatorProvider = Provider<ImportCoordinator>(
 class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
   StagedExportPackage? _package;
   Map<String, PackageTransactionSource> _sources = const {};
+  LocalMediaPackagePreview? _localMedia;
+  LocalMediaCancellation? _localMediaCancellation;
   var _warningsAcknowledged = false;
   var _availableBytes = 1 << 62;
   var _stagingBytes = 0;
@@ -207,6 +222,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
   ImportFlowState build() {
     ref.onDispose(() {
       _disposed = true;
+      _localMediaCancellation?.cancel();
       _planningRevision++;
       final package = _package;
       if (package != null) unawaited(package.dispose());
@@ -216,6 +232,28 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
 
   Future<void> load(String path) =>
       state.status == ImportFlowStatus.importing ? Future.value() : _load(path);
+
+  Future<void> loadOwnedInput(
+    String path,
+    Future<void> Function() disposeInput,
+  ) async {
+    var retained = false;
+    try {
+      if (state.status != ImportFlowStatus.importing) {
+        await load(path);
+        final package = _package;
+        if (package?.localMedia?.archive.path == path) {
+          retained = package!.retainInput(disposeInput);
+        }
+      }
+    } finally {
+      if (!retained) await disposeInput();
+    }
+  }
+
+  void cancelLocalMediaRestore() {
+    if (state.canCancelLocalMedia) _localMediaCancellation?.cancel();
+  }
 
   ImportProgress _progress(int revision) => ImportProgress(
     (value) {
@@ -287,6 +325,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         ))
           descriptor.id: descriptor,
       };
+      LocalMediaPackagePreview? localMedia;
       final wrappers = <String, PackageTransactionSource>{};
       final planning = <ImportSourcePlanningInput>[];
       final preflightSnapshots = <SourcePreflightSnapshot>[];
@@ -297,6 +336,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
       final full = package.manifest.preset == ExportSelectionMode.full;
       var containsCredentials = package.manifest.containsCredentials ?? false;
       for (final manifest in package.manifest.sources) {
+        if (manifest.id == localMediaBackupSourceId) continue;
         final source = registry.getSource(manifest.id);
         if (source == null) {
           planning.add(
@@ -595,6 +635,35 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
           ),
         );
       }
+      if (package.localMedia case final media?) {
+        final library = await ref.read(localMediaLibraryProvider.future);
+        if (_disposed || revision != _planningRevision) return;
+        if (library == null) throw StateError('Local Media is unavailable');
+        final revisionToken = library.backupRevision;
+        final incomingDatabaseBytes = await media.database.length();
+        final preview = await library.previewBackupRestore(media.inventory);
+        if (_disposed || revision != _planningRevision) return;
+        localMedia = LocalMediaPackagePreview(
+          library: library,
+          package: media,
+          preview: preview,
+          revision: revisionToken,
+          localDatabaseBytes: library.backupDatabaseBytes,
+          incomingDatabaseBytes: incomingDatabaseBytes,
+        );
+        planning.add(
+          const ImportSourcePlanningInput(
+            id: localMediaBackupSourceId,
+            kind: ImportSourceKind.value,
+            recommendedAction: ImportAction.merge,
+            availableActions: {
+              ImportAction.merge,
+              ImportAction.replace,
+              ImportAction.skip,
+            },
+          ),
+        );
+      }
       if (wrappers['profiles'] == null) {
         final source = registry.getSource('profiles');
         if (source == null) {
@@ -624,6 +693,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         );
       }
       if (_disposed || revision != _planningRevision) return;
+      _localMedia = localMedia;
       _sources = wrappers;
       _preflightSnapshots = preflightSnapshots;
       final planned = const ImportPlanner().plan(planning);
@@ -672,6 +742,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         createdAt: package.manifest.createdAt,
         exporterVersion: package.manifest.appVersion,
         containsCredentials: containsCredentials,
+        localMediaItems: _localMedia?.package.inventory.entries.length,
       );
     } catch (error, stackTrace) {
       if (_disposed || revision != _planningRevision) return;
@@ -814,31 +885,72 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
       ? ref.read(bookmarkProvider.notifier).runWithLibrary(operation)
       : ref.read(dataMutationCoordinatorProvider).runExclusive(operation);
 
-  Future<void> apply(BuildContext? context) =>
-      _progress(_planningRevision).run(() => _apply(context));
+  Future<void> apply(
+    BuildContext? context, {
+    ValidatedImportPlan? confirmedLocalMediaReplace,
+  }) => _progress(_planningRevision).run(
+    () => _apply(context, confirmedLocalMediaReplace),
+  );
 
-  Future<void> _apply(BuildContext? context) async {
+  Future<void> _apply(
+    BuildContext? context,
+    ValidatedImportPlan? confirmedLocalMediaReplace,
+  ) async {
     if (state.status != ImportFlowStatus.review || state.previewPending) return;
     final validated = state.preflight?.validatedPlan;
     if (validated == null) return;
-    final keepAlive = ref.keepAlive();
     final streamed = _sources['bookmarks']?.streamedBookmarks != null;
     final appliesBookmarks = validated.plan.sources.any(
       (source) =>
           source.id == 'bookmarks' && source.action != ImportAction.skip,
     );
-    state = state.copyWith(status: ImportFlowStatus.importing);
+    final mediaChoice = validated.plan.sources
+        .where(
+          (source) => source.id == localMediaBackupSourceId,
+        )
+        .firstOrNull
+        ?.action;
+    if (mediaChoice == ImportAction.replace &&
+        validated != confirmedLocalMediaReplace) {
+      return;
+    }
+    final keepAlive = ref.keepAlive();
+    final appliesMedia =
+        mediaChoice == ImportAction.merge ||
+        mediaChoice == ImportAction.replace;
+    final media = appliesMedia ? _localMedia! : null;
+    final cancellation = appliesMedia ? LocalMediaCancellation() : null;
+    _localMediaCancellation = cancellation;
+    state = state.copyWith(
+      status: ImportFlowStatus.importing,
+      canCancelLocalMedia: appliesMedia,
+    );
     ImportProgress.current?.show(ImportProgressPhase.checkpoint);
     try {
       await _withDataLock(
         () async {
           for (final sourcePlan in validated.plan.sources) {
             if (sourcePlan.action != ImportAction.skip) {
-              await _sources[sourcePlan.id]!.prepare(context);
+              await _sources[sourcePlan.id]?.prepare(context);
             }
           }
           final fs = ref.read(appFileSystemProvider);
           final root = await fs.getAppStoragePath();
+          final transactions = <String, ImportTransactionSource>{..._sources};
+          if (media != null) {
+            transactions[localMediaBackupSourceId] =
+                LocalMediaTransactionSource(
+                  library: media.library,
+                  package: media.package,
+                  mode: mediaChoice == ImportAction.replace
+                      ? LocalMediaRestoreMode.replace
+                      : LocalMediaRestoreMode.merge,
+                  cancellation: cancellation!,
+                  onPrepared: () {
+                    state = state.copyWith(canCancelLocalMedia: false);
+                  },
+                );
+          }
           Future<void> commit() => ref
               .read(importCoordinatorProvider)
               .apply(
@@ -850,20 +962,38 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
                   ),
                   fs: fs,
                 ),
-                sources: Map.unmodifiable(_sources),
+                sources: Map.unmodifiable(transactions),
               );
+          Future<void> applyPackage() async {
+            if (media == null) {
+              await commit();
+              return;
+            }
+            await media.library.withBackupLock(() async {
+              if (media.library.backupRevision != media.revision) {
+                throw const StaleImportPlanException({
+                  localMediaBackupSourceId,
+                });
+              }
+              await commit();
+              media.library.notifyBackupRestore(
+                replaced: mediaChoice == ImportAction.replace,
+              );
+            });
+          }
+
           if (streamed && appliesBookmarks) {
             await performanceRecorder.measureAsync(
               PerfOperation.bookmarkTransferApply,
-              commit,
+              applyPackage,
             );
           } else {
-            await commit();
+            await applyPackage();
           }
           for (final sourcePlan in validated.plan.sources) {
             if (sourcePlan.action != ImportAction.skip &&
                 !(streamed && sourcePlan.id == 'bookmarks')) {
-              await _sources[sourcePlan.id]!.restart();
+              await _sources[sourcePlan.id]?.restart();
             }
           }
         },
@@ -875,7 +1005,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
           _sources['bookmarks']!.restart,
         );
       }
-      if (streamed) {
+      if (streamed || _package?.localMedia != null) {
         await _package?.dispose();
         _package = null;
       }
@@ -909,8 +1039,20 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
           );
         }
       }
-      state = state.copyWith(status: ImportFlowStatus.error, error: error);
-      if (streamed) {
+      if (error is LocalMediaCancelled) {
+        state = state.copyWith(
+          status: ImportFlowStatus.review,
+          canCancelLocalMedia: false,
+        );
+        await _load(null);
+        return;
+      }
+      state = state.copyWith(
+        status: ImportFlowStatus.error,
+        error: error,
+        canCancelLocalMedia: false,
+      );
+      if (streamed || _package?.localMedia != null) {
         await _package?.dispose();
         _package = null;
         if (error is ImportRollbackException) {
@@ -918,6 +1060,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         }
       }
     } finally {
+      _localMediaCancellation = null;
       keepAlive.close();
     }
   }
@@ -979,6 +1122,8 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
       resolved: resolved,
       sources: [
         ...snapshots,
+        if (_localMedia case final media?)
+          media.project(resolvedById[localMediaBackupSourceId]!.action),
         if (dependencies.errors.isNotEmpty)
           SourcePreflightSnapshot(
             sourceId: 'profile_dependencies',

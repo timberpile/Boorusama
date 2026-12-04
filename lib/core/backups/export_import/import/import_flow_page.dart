@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../local_media/local_media_library.dart';
 import '../../sources/providers.dart';
 import '../export/export_flow_notifier.dart';
 import '../models/export_item_presentation.dart';
@@ -37,12 +38,15 @@ class _ImportFlowPageState extends ConsumerState<ImportFlowPage> {
     super.initState();
     final ImportFlowPage(:packagePath, :disposeInput) = widget;
     Future.microtask(() async {
-      try {
-        if (mounted) {
-          await ref.read(importFlowProvider.notifier).load(packagePath);
-        }
-      } finally {
+      if (!mounted) {
         await disposeInput?.call();
+        return;
+      }
+      final notifier = ref.read(importFlowProvider.notifier);
+      if (disposeInput case final dispose?) {
+        await notifier.loadOwnedInput(packagePath, dispose);
+      } else {
+        await notifier.load(packagePath);
       }
     });
   }
@@ -62,7 +66,19 @@ class _ImportFlowPageState extends ConsumerState<ImportFlowPage> {
               padding: const EdgeInsets.all(24),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 360),
-                child: ImportProgressIndicator(progress: state.progress),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ImportProgressIndicator(progress: state.progress),
+                    if (state.canCancelLocalMedia)
+                      TextButton(
+                        onPressed: ref
+                            .read(importFlowProvider.notifier)
+                            .cancelLocalMediaRestore,
+                        child: Text(strings.cancel),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -96,6 +112,8 @@ class _ReviewImport extends ConsumerWidget {
       for (final source in resolved.sources) source.id: source,
     };
     final sourceNames = {
+      if (state.localMediaItems != null)
+        localMediaBackupSourceId: context.t.local_media.title,
       for (final source in ref.read(backupRegistryProvider).getAllSources())
         source.id: _localizedSourceLabel(context, source.id),
     };
@@ -115,6 +133,10 @@ class _ReviewImport extends ConsumerWidget {
             ? '${entry.value} (${index + 1})'
             : entry.value,
     };
+    final previewRows = [
+      for (final summary in preflight.sourceSummaries.values)
+        ...summary.previewRows,
+    ];
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
       children: [
@@ -162,8 +184,17 @@ class _ReviewImport extends ConsumerWidget {
                   const ExportSelectionPresentation(items: {}),
             ),
           ),
+        if (state.localMediaItems case final count?)
+          ListTile(
+            leading: const Icon(Icons.perm_media_outlined),
+            title: Text(
+              strings.local_media_restore_count.replaceAll('{count}', '$count'),
+            ),
+          ),
         if (resolved.sources.any(
-          (source) => source.action == ImportAction.replace,
+          (source) =>
+              source.action == ImportAction.replace &&
+              source.id != localMediaBackupSourceId,
         ))
           ListTile(
             leading: const Icon(Icons.sync_alt),
@@ -199,14 +230,12 @@ class _ReviewImport extends ConsumerWidget {
             leading: const Icon(Icons.info_outline),
             title: Text(strings.preview_refreshed),
           ),
-        if (preflight.sourceSummaries.isNotEmpty)
+        if (!state.previewPending && previewRows.isNotEmpty)
           ImportChangePreview(
-            rows: [
-              for (final summary in preflight.sourceSummaries.values)
-                ...summary.previewRows,
-            ],
+            rows: previewRows,
             sourceNames: sourceNames,
             profileNames: profileNames,
+            localMediaAction: resolvedById[localMediaBackupSourceId]?.action,
           ),
         const SizedBox(height: 16),
         if (!state.previewPending &&
@@ -229,7 +258,42 @@ class _ReviewImport extends ConsumerWidget {
           onWarningsAcknowledged: ref
               .read(importFlowProvider.notifier)
               .acknowledgeWarnings,
-          onApply: () => ref.read(importFlowProvider.notifier).apply(context),
+          onApply: () async {
+            final mediaReplace =
+                resolvedById[localMediaBackupSourceId]?.action ==
+                ImportAction.replace;
+            if (mediaReplace) {
+              final confirmed = await showDialog<bool>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text(strings.local_media_replace_title),
+                  content: Text(strings.local_media_replace_description),
+                  actions: [
+                    TextButton(
+                      autofocus: true,
+                      onPressed: () => Navigator.pop(context, false),
+                      child: Text(strings.cancel),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: Text(
+                        importActionLabel(context, ImportAction.replace),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+              if (confirmed != true || !context.mounted) return;
+            }
+            await ref
+                .read(importFlowProvider.notifier)
+                .apply(
+                  context,
+                  confirmedLocalMediaReplace: mediaReplace
+                      ? preflight.validatedPlan
+                      : null,
+                );
+          },
           onDone: () => Navigator.of(context).maybePop(),
         ),
       ],

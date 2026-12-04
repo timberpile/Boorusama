@@ -219,7 +219,7 @@ class _LocalMediaGrid extends ConsumerStatefulWidget {
 
 class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
   late final PostGridController<Post> _controller;
-  late final StreamSubscription<LocalMediaReference> _changes;
+  late final StreamSubscription<LocalMediaReference?> _changes;
   late final SearchPageController _search;
   late final SearchAutoCommit _autoCommit;
   final _selection = OrderedSelectionController<Object>(

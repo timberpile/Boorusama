@@ -16,7 +16,7 @@ final localMediaStorageUsageProvider =
           ref.watch(localMediaClearingProvider);
       final android = ref.watch(localMediaAndroidProvider);
       var disposed = false;
-      StreamSubscription<LocalMediaReference>? changes;
+      StreamSubscription<LocalMediaReference?>? changes;
       ref.onDispose(() {
         disposed = true;
         unawaited(changes?.cancel());

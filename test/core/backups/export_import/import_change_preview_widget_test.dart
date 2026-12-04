@@ -1,11 +1,78 @@
 import 'package:boorusama/core/backups/export_import/import/import_change_preview.dart';
+import 'package:boorusama/core/backups/export_import/models/import_action.dart';
 import 'package:boorusama/core/backups/export_import/widgets/import_change_preview.dart';
 import 'package:boorusama/core/backups/export_import/widgets/import_bounded_list.dart';
+import 'package:boorusama/core/local_media/local_media_library.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:i18n/src/gen/strings.g.dart' show TranslationProvider;
 
 void main() {
+  testWidgets('includes the bounded Local Media row in mixed change totals', (
+    tester,
+  ) async {
+    Widget app(ImportAction action) => TranslationProvider(
+      child: MaterialApp(
+        home: Scaffold(
+          body: ImportChangePreview(
+            rows: [
+              if (action != ImportAction.skip)
+                ImportChangePreviewRow(
+                  category: localMediaBackupSourceId,
+                  id: localMediaBackupSourceId,
+                  kind: ImportChangeKind.changed,
+                  label: localMediaBackupSourceId,
+                  countOverride: ImportChangeCounts(
+                    added: 60,
+                    changed: 1,
+                    removed: action == ImportAction.replace ? 2 : 0,
+                  ),
+                ),
+              ImportChangePreviewRow(
+                category: 'settings',
+                id: 'preferences',
+                kind: ImportChangeKind.changed,
+                label: 'Preferences',
+              ),
+            ],
+            localMediaAction: action,
+            sourceNames: const {'settings': 'Settings'},
+            profileNames: const {},
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(app(ImportAction.merge));
+    expect(find.text('62 changes'), findsOneWidget);
+    await tester.tap(find.text('Planned Changes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Local Media'), findsOneWidget);
+    expect(find.text('60 added'), findsWidgets);
+    expect(find.text('1 repaired'), findsOneWidget);
+    expect(find.byType(ImportBoundedList), findsNothing);
+
+    await tester.pumpWidget(app(ImportAction.replace));
+    await tester.pumpAndSettle();
+    expect(find.text('64 changes'), findsOneWidget);
+    expect(find.text('1 replaced'), findsOneWidget);
+    expect(find.text('2 removed'), findsWidgets);
+
+    await tester.pumpWidget(app(ImportAction.skip));
+    await tester.pumpAndSettle();
+    final summary = tester.widget<ExpansionTile>(
+      find.byKey(const ValueKey('planned-change-summary')),
+    );
+    expect(
+      find.descendant(
+        of: find.byWidget(summary.title),
+        matching: find.text('1 change'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Local Media'), findsNothing);
+  });
+
   testWidgets('large categories build only visible rows after expansion', (
     tester,
   ) async {

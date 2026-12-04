@@ -2,11 +2,14 @@
 import 'package:equatable/equatable.dart';
 
 // Project imports:
+import '../../../local_media/local_media_library.dart'
+    show localMediaBackupSourceId;
 import 'export_selection.dart';
 import 'import_action.dart';
 
 const kExportPackageFormat = 'boorusama-export';
 const kExportPackageFormatVersion = 1;
+const kLocalMediaExportPackageFormatVersion = 2;
 const kExportPackageExtension = '.bsexport';
 const kExportPackageMimeType = 'application/vnd.boorusama.export';
 
@@ -182,7 +185,7 @@ final class ExportPackageManifest extends Equatable {
        containsCredentials = containsCredentials,
        sources = List.unmodifiable(sources) {
     if (format != kExportPackageFormat ||
-        formatVersion != kExportPackageFormatVersion ||
+        !_matchesPackageVersion(formatVersion, this.sources) ||
         exportId.trim().isEmpty ||
         appVersion.isEmpty) {
       throw ArgumentError('Invalid export package manifest');
@@ -200,7 +203,10 @@ final class ExportPackageManifest extends Equatable {
     required List<ExportSourceManifest> sources,
   }) : sources = List.unmodifiable(sources);
 
-  factory ExportPackageManifest.fromJson(Map<String, dynamic> json) {
+  factory ExportPackageManifest.fromJson(
+    Map<String, dynamic> json, {
+    bool allowLocalMedia = false,
+  }) {
     final format = json['format'];
     final formatVersion = json['formatVersion'];
     final exportId = json['exportId'];
@@ -217,7 +223,9 @@ final class ExportPackageManifest extends Equatable {
         appVersion is! String ||
         (containsCredentials != null && containsCredentials is! bool) ||
         rawSources is! List<dynamic> ||
-        formatVersion != kExportPackageFormatVersion ||
+        (formatVersion != kExportPackageFormatVersion &&
+            !(allowLocalMedia &&
+                formatVersion == kLocalMediaExportPackageFormatVersion)) ||
         appVersion.isEmpty) {
       throw const FormatException('Invalid export package manifest');
     }
@@ -239,6 +247,11 @@ final class ExportPackageManifest extends Equatable {
     }).toList();
     if (sources.map((source) => source.id).toSet().length != sources.length) {
       throw const FormatException('Repeated export source manifest');
+    }
+    if (!_matchesPackageVersion(formatVersion, sources)) {
+      throw const FormatException(
+        'Export source does not match package version',
+      );
     }
     return ExportPackageManifest._legacy(
       format: format as String?,
@@ -284,6 +297,12 @@ final class ExportPackageManifest extends Equatable {
     sources,
   ];
 }
+
+bool _matchesPackageVersion(int version, List<ExportSourceManifest> sources) =>
+    version ==
+    (sources.any((source) => source.id == localMediaBackupSourceId)
+        ? kLocalMediaExportPackageFormatVersion
+        : kExportPackageFormatVersion);
 
 bool isSafeExportPartPath(String path) {
   if (path.isEmpty || path.startsWith('/') || path.contains(r'\')) return false;

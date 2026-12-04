@@ -28,18 +28,25 @@ final class LegacyImportStager {
   const LegacyImportStager({
     required this.fs,
     required this.sources,
+    this.allowLocalMedia = false,
     this.limits = const ExportPackageLimits(separateBookmarkBudget: true),
   });
 
   final AppFileSystem fs;
   final List<LegacyImportSourceDescriptor> sources;
   final ExportPackageLimits limits;
+  final bool allowLocalMedia;
 
   Future<StagedExportPackage> stage(String path) async {
-    final reader = ExportPackageReader(fs: fs, limits: limits);
+    final reader = ExportPackageReader(
+      fs: fs,
+      limits: limits,
+      allowLocalMedia: allowLocalMedia,
+    );
     try {
       return await reader.stage(path);
-    } on ExportPackageException {
+    } on ExportPackageException catch (error) {
+      if (error is ExportPackageLimitException) rethrow;
       final extension = p.extension(path).toLowerCase();
       if (extension == '.bsexport' ||
           (ImportProgress.current?.cancelled ?? false)) {
@@ -79,6 +86,7 @@ final class LegacyImportStager {
       if (manifestBytes == null) return null;
       final manifestJson = jsonDecode(utf8.decode(manifestBytes));
       if (manifestJson is! Map<String, dynamic> ||
+          manifestJson.containsKey('formatVersion') ||
           !manifestJson.containsKey('sourceFiles')) {
         return null;
       }

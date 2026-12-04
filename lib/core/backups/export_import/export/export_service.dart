@@ -34,7 +34,10 @@ class ExportService {
   final ExportPackageWriter writer;
   final String appVersion;
 
-  Future<String> createPackage(ExportRequest request) async {
+  Future<String> createPackage(ExportRequest request) async =>
+      writer.write(await buildPackage(request), request.outputPath);
+
+  Future<ExportPackageBuild> buildPackage(ExportRequest request) async {
     final currentSources = {
       for (final source in sources()) source.id: source,
     };
@@ -64,29 +67,26 @@ class ExportService {
         ),
       );
     }
-    return writer.write(
-      ExportPackageBuild(
-        createdAt: DateTime.now().toUtc(),
-        appVersion: appVersion,
-        preset: request.selection.mode,
-        containsCredentials: includeCredentials,
-        sources: snapshots.map((snapshot) {
-          final payload = snapshot.toPackageBuild();
-          return ExportPackageSourceBuild(
-            id: payload.id,
-            schemaVersion: payload.schemaVersion,
-            selection: sourceSelections[payload.id],
-            recommendedAction: full
-                ? ImportAction.replace
-                : request.recommendedActions[payload.id],
-            itemRecommendedActions:
-                request.itemRecommendedActions[payload.id] ?? const {},
-            parts: payload.parts,
-            prepareParts: payload.prepareParts,
-          );
-        }).toList(),
-      ),
-      request.outputPath,
+    return ExportPackageBuild(
+      createdAt: DateTime.now().toUtc(),
+      appVersion: appVersion,
+      preset: request.selection.mode,
+      containsCredentials: includeCredentials,
+      sources: snapshots.map((snapshot) {
+        final payload = snapshot.toPackageBuild();
+        return ExportPackageSourceBuild(
+          id: payload.id,
+          schemaVersion: payload.schemaVersion,
+          selection: sourceSelections[payload.id],
+          recommendedAction: full
+              ? ImportAction.replace
+              : request.recommendedActions[payload.id],
+          itemRecommendedActions:
+              request.itemRecommendedActions[payload.id] ?? const {},
+          parts: payload.parts,
+          prepareParts: payload.prepareParts,
+        );
+      }).toList(),
     );
   }
 }

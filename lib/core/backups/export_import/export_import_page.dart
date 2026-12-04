@@ -1,8 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
+import 'package:path/path.dart' as p;
 
+import '../../../foundation/filesystem.dart';
 import '../../../foundation/picker.dart';
 import '../../../foundation/platform.dart';
 import '../auto/widgets.dart';
@@ -61,7 +65,17 @@ class ExportImportPage extends ConsumerWidget {
                   allowedExtensions: ref.read(appPlatformProvider).isAndroid
                       ? null
                       : const ['bsexport', 'zip'],
-                  onPick: (path) {
+                  onPick: (path) async {
+                    if (!context.mounted) return;
+                    final pickerCopy =
+                        ref.read(appPlatformProvider).isAndroid &&
+                        p.basename(p.dirname(p.dirname(path))) == 'file_picker';
+                    final fs = pickerCopy
+                        ? ref.read(appFileSystemProvider)
+                        : null;
+                    final dispose = fs == null
+                        ? null
+                        : () => _releasePickerCopy(fs, path);
                     if (!BackupFilePicker.hasAllowedExtension(path, const [
                       'bsexport',
                       'zip',
@@ -70,9 +84,10 @@ class ExportImportPage extends ConsumerWidget {
                         context,
                         strings.invalid_export_friendly,
                       );
+                      await dispose?.call();
                       return;
                     }
-                    _openImport(context, path);
+                    _openImport(context, path, disposeInput: dispose);
                   },
                 ),
               ),
@@ -161,10 +176,30 @@ class ExportImportPage extends ConsumerWidget {
     );
   }
 
-  void _openImport(BuildContext context, String path) {
+  Future<void> _releasePickerCopy(AppFileSystem fs, String path) async {
+    try {
+      final cache = await fs.getTemporaryPath();
+      if (cache != null &&
+          p.isWithin(p.join(cache, 'file_picker'), p.normalize(path))) {
+        final file = File(path);
+        if (file.existsSync()) await file.delete();
+      }
+    } on Exception {
+      // The app cache owns this copy. Cleanup must not affect import status.
+    }
+  }
+
+  void _openImport(
+    BuildContext context,
+    String path, {
+    Future<void> Function()? disposeInput,
+  }) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => ImportFlowPage(packagePath: path),
+        builder: (_) => ImportFlowPage(
+          packagePath: path,
+          disposeInput: disposeInput,
+        ),
       ),
     );
   }

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:boorusama/core/local_media/local_media_library.dart';
+import 'package:boorusama/core/local_media/local_media_providers.dart';
 import 'package:boorusama/core/debug/src/logging/app_logger.dart';
 import 'package:boorusama/foundation/filesystem.dart';
 import 'package:boorusama/foundation/loggers.dart';
@@ -525,6 +527,101 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Local Media is explicit in each manual export type', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          loggerProvider.overrideWithValue(AppLogger()),
+          localMediaAvailableProvider.overrideWithValue(true),
+          localMediaArchiveSizeProvider.overrideWith((_) => 2048),
+          exportImportSourcesProvider.overrideWithValue(const [_FakeSource()]),
+          exportSelectionPresentationProvider.overrideWithValue(
+            const ExportSelectionPresentation(items: {}),
+          ),
+          exportTemplatesProvider.overrideWith(_FakeTemplatesNotifier.new),
+        ],
+        child: TranslationProvider(
+          child: const MaterialApp(home: ExportFlowPage()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ExportFlowPage)),
+    );
+    expect(container.read(exportFlowProvider).includesLocalMedia, isFalse);
+    await tester.tap(find.text('Include Local Media'));
+    await tester.pumpAndSettle();
+    expect(container.read(exportFlowProvider).includesLocalMedia, isTrue);
+    expect(find.textContaining('Estimated size'), findsNothing);
+    expect(
+      container
+          .read(exportSourceCatalogProvider)
+          .selectionDescriptors
+          .map((descriptor) => descriptor.id),
+      isNot(contains(localMediaBackupSourceId)),
+    );
+
+    await tester.tap(find.text('Custom Export'));
+    await tester.pumpAndSettle();
+    expect(container.read(exportFlowProvider).includesLocalMedia, isFalse);
+    final mediaCheckbox = find.widgetWithText(CheckboxListTile, 'Local Media');
+    await tester.ensureVisible(mediaCheckbox);
+    await tester.tap(mediaCheckbox);
+    await tester.pumpAndSettle();
+    expect(container.read(exportFlowProvider).includesLocalMedia, isTrue);
+    final list = find
+        .descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final estimate = find.text('Estimated size · 2.0 KB');
+    final create = find.byKey(const ValueKey('create-custom-export'));
+    await tester.scrollUntilVisible(create, 250, scrollable: list);
+    expect(estimate, findsOneWidget);
+    final settings = find.widgetWithText(CheckboxListTile, 'Settings');
+    await tester.scrollUntilVisible(settings, -200, scrollable: list);
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(create, 250, scrollable: list);
+    expect(estimate, findsNothing);
+    final mediaEstimate = find.text('Estimated Local Media size · 2.0 KB');
+    expect(mediaEstimate, findsOneWidget);
+
+    await tester.scrollUntilVisible(mediaCheckbox, -200, scrollable: list);
+    await tester.tap(mediaCheckbox);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(create, 250, scrollable: list);
+    expect(mediaEstimate, findsNothing);
+
+    final mediaType = find.widgetWithText(
+      RadioListTile<ManualExportType>,
+      'Local Media',
+    );
+    await tester.scrollUntilVisible(
+      mediaType,
+      -250,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(mediaType);
+    await tester.pumpAndSettle();
+    expect(
+      container.read(exportFlowProvider).type,
+      ManualExportType.localMedia,
+    );
+    await tester.scrollUntilVisible(estimate, 200, scrollable: list);
+    expect(estimate, findsOneWidget);
+    expect(container.read(exportFlowProvider).includeCredentials, isFalse);
+  });
+
   testWidgets('saving a template returns to the export form without errors', (
     tester,
   ) async {
@@ -800,7 +897,7 @@ void main() {
 
   for (final deletedWhileFull in [false, true]) {
     testWidgets(
-      'full export preserves the custom draft (template deleted: $deletedWhileFull)',
+      'switching export modes preserves the custom draft (template deleted: $deletedWhileFull)',
       (tester) async {
         final original = _savedTemplate('original', 'Work backup');
         final templates = _FakeTemplatesNotifier([original]);
@@ -826,6 +923,12 @@ void main() {
         flow.setFileNamePattern('full-{timestamp}');
         if (deletedWhileFull) await templates.delete(original.id);
         await tester.pumpAndSettle();
+
+        flow.useType(ManualExportType.localMedia);
+        await tester.pumpAndSettle();
+        final media = container.read(exportFlowProvider);
+        expect(media.type, ManualExportType.localMedia);
+        expect(media.includeCredentials, isFalse);
 
         await tester.tap(find.text('Custom Export'));
         await tester.pumpAndSettle();

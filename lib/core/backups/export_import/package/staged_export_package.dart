@@ -1,19 +1,31 @@
 import 'dart:async';
+import 'dart:io';
 
 // Project imports:
 import '../../../../foundation/filesystem.dart';
 import '../models/package_manifest.dart';
+import 'local_media_export_package.dart';
 
 final class StagedExportPackage {
   StagedExportPackage({
     required this.manifest,
     required this.directoryPath,
     required AppFileSystem fs,
+    this.localMedia,
   }) : _fs = fs;
 
   final ExportPackageManifest manifest;
   final String directoryPath;
   final AppFileSystem _fs;
+  final StagedLocalMediaExport? localMedia;
+  Future<void> Function()? _disposeInput;
+
+  bool retainInput(Future<void> Function() dispose) {
+    if (_disposed) return false;
+    _disposeInput = dispose;
+    return true;
+  }
+
   var _disposed = false;
   var _readers = 0;
   Completer<void>? _readersFinished;
@@ -39,8 +51,14 @@ final class StagedExportPackage {
     if (_disposed) return;
     _disposed = true;
     if (_readers != 0) await (_readersFinished = Completer<void>()).future;
-    if (await _fs.directoryExists(directoryPath)) {
-      await _fs.deleteDirectory(directoryPath, recursive: true);
+    try {
+      if (await _fs.directoryExists(directoryPath)) {
+        await _fs.deleteDirectory(directoryPath, recursive: true);
+      }
+    } on PathNotFoundException {
+      if (await _fs.directoryExists(directoryPath)) rethrow;
+    } finally {
+      await _disposeInput?.call();
     }
   }
 }

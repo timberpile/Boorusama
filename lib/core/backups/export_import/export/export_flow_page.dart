@@ -1,5 +1,7 @@
 import 'package:collection/collection.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:foundation/foundation.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
@@ -10,6 +12,8 @@ import 'package:uuid/uuid.dart';
 import '../../../../foundation/filesystem.dart';
 import '../../../../foundation/picker.dart';
 import '../../../../foundation/platform.dart';
+import '../../../local_media/local_media_library.dart';
+import '../../../local_media/local_media_providers.dart';
 import '../clipboard/export_clipboard_service.dart';
 import '../models/export_selection.dart';
 import '../models/export_item_presentation.dart';
@@ -51,7 +55,7 @@ class _ExportFlowPageState extends ConsumerState<ExportFlowPage> {
     final state = ref.watch(exportFlowProvider);
     final notifier = ref.read(exportFlowProvider.notifier);
     final editingTemplate =
-        !state.isFull &&
+        state.type == ManualExportType.custom &&
         (state.status == ExportFlowStatus.choosing ||
             state.status == ExportFlowStatus.error);
     final observeTemplates = editingTemplate || state.loadedTemplateId != null;
@@ -69,6 +73,16 @@ class _ExportFlowPageState extends ConsumerState<ExportFlowPage> {
       });
     }
     final activeTemplate = _findTemplate(templates, state.loadedTemplateId);
+    final strings = context.t.settings.backup_and_restore.export_import;
+    final localMediaAvailable = ref.watch(localMediaAvailableProvider);
+    final sizeEstimate =
+        localMediaAvailable &&
+            !state.isFull &&
+            state.includesLocalMedia &&
+            (state.status == ExportFlowStatus.choosing ||
+                state.status == ExportFlowStatus.error)
+        ? ref.watch(localMediaArchiveSizeProvider)
+        : null;
     final validFileNamePattern = isValidExportFileNamePattern(
       state.fileNamePattern,
     );
@@ -85,8 +99,35 @@ class _ExportFlowPageState extends ConsumerState<ExportFlowPage> {
       body: SafeArea(
         child: switch (state.status) {
           ExportFlowStatus.ready => _ExportReady(state: state),
-          ExportFlowStatus.creating => const Center(
-            child: CircularProgressIndicator(),
+          ExportFlowStatus.saved => _ExportSaved(receipt: state.savedExport!),
+          ExportFlowStatus.creating => Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(
+                  value: state.mediaPhase == MediaExportPhase.writing
+                      ? state.progress
+                      : null,
+                ),
+                if (state.includesLocalMedia) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    switch (state.mediaPhase) {
+                      MediaExportPhase.preparing =>
+                        strings.preparing_media_export,
+                      MediaExportPhase.writing => strings.writing_media_export,
+                      MediaExportPhase.finalizing =>
+                        strings.finalizing_media_export,
+                    },
+                  ),
+                  if (state.mediaPhase != MediaExportPhase.finalizing)
+                    TextButton(
+                      onPressed: notifier.cancelMediaExport,
+                      child: Text(context.t.generic.action.cancel),
+                    ),
+                ],
+              ],
+            ),
           ),
           _ => ListView(
             padding: const EdgeInsets.all(16),
@@ -101,20 +142,16 @@ class _ExportFlowPageState extends ConsumerState<ExportFlowPage> {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const SizedBox(height: 12),
-              RadioGroup<bool>(
-                groupValue: state.isFull,
+              RadioGroup<ManualExportType>(
+                groupValue: state.type,
                 onChanged: (value) {
                   if (_templateActionPending) return;
-                  if (value ?? false) {
-                    notifier.useFullExport();
-                  } else {
-                    notifier.useCustomExport();
-                  }
+                  if (value != null) notifier.useType(value);
                 },
                 child: Column(
                   children: [
-                    RadioListTile<bool>(
-                      value: true,
+                    RadioListTile<ManualExportType>(
+                      value: ManualExportType.full,
                       enabled: !_templateActionPending,
                       title: Text(
                         context
@@ -133,8 +170,8 @@ class _ExportFlowPageState extends ConsumerState<ExportFlowPage> {
                             .full_export_description,
                       ),
                     ),
-                    RadioListTile<bool>(
-                      value: false,
+                    RadioListTile<ManualExportType>(
+                      value: ManualExportType.custom,
                       enabled: !_templateActionPending,
                       title: Text(
                         context
@@ -153,10 +190,24 @@ class _ExportFlowPageState extends ConsumerState<ExportFlowPage> {
                             .custom_export_description,
                       ),
                     ),
+                    if (localMediaAvailable)
+                      RadioListTile<ManualExportType>(
+                        value: ManualExportType.localMedia,
+                        enabled: !_templateActionPending,
+                        title: Text(context.t.local_media.title),
+                        subtitle: Text(strings.local_media_export_description),
+                      ),
                   ],
                 ),
               ),
-              if (!state.isFull) ...[
+              if (state.isFull && localMediaAvailable)
+                SwitchListTile(
+                  value: state.fullIncludesLocalMedia,
+                  onChanged: notifier.includeLocalMediaInFull,
+                  title: Text(strings.include_local_media),
+                  subtitle: Text(strings.local_media_export_description),
+                ),
+              if (state.type == ManualExportType.custom) ...[
                 const SizedBox(height: 12),
                 _TemplatePicker(
                   templates: templates,
@@ -210,18 +261,38 @@ class _ExportFlowPageState extends ConsumerState<ExportFlowPage> {
               if (state.error != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  context
-                      .t
-                      .settings
-                      .backup_and_restore
-                      .export_import
-                      .export_failed
-                      .replaceAll('{error}', state.error.toString()),
+                  state.includesLocalMedia
+                      ? switch (state.error) {
+                          PlatformException(
+                            code: 'export_rename_unavailable',
+                          ) =>
+                            strings.local_media_export_folder_failed,
+                          PlatformException(code: 'export_cleanup_failed') =>
+                            strings.local_media_export_cleanup_failed,
+                          _ => strings.local_media_export_failed,
+                        }
+                      : strings.export_failed.replaceAll(
+                          '{error}',
+                          state.error.toString(),
+                        ),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
               const SizedBox(height: 20),
-              if (!state.isFull)
+              if (sizeEstimate case AsyncData(
+                value: final bytes?,
+                isLoading: false,
+              )) ...[
+                Text(
+                  (state.isMediaOnly
+                          ? strings.estimated_export_size
+                          : strings.estimated_local_media_size)
+                      .replaceAll('{size}', Filesize.parse(bytes, round: 1)),
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (state.type == ManualExportType.custom)
                 _buildCustomActions(
                   activeTemplate,
                   enabled:
@@ -304,7 +375,12 @@ class _ExportFlowPageState extends ConsumerState<ExportFlowPage> {
       if (!confirmed || !mounted) return;
     }
     try {
-      await ref.read(exportFlowProvider.notifier).createExport();
+      final notifier = ref.read(exportFlowProvider.notifier);
+      if (state.includesLocalMedia) {
+        await notifier.createMediaExport();
+      } else {
+        await notifier.createExport();
+      }
     } catch (_) {}
   }
 
@@ -837,6 +913,54 @@ class _TemplatePicker extends StatelessWidget {
   }
 }
 
+class _ExportSaved extends StatelessWidget {
+  const _ExportSaved({required this.receipt});
+
+  final SavedStreamExport receipt;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.t.settings.backup_and_restore.export_import;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            const Icon(Icons.check_circle_outline, size: 72),
+            const SizedBox(height: 16),
+            Text(
+              strings.local_media_export_saved.replaceAll(
+                '{name}',
+                receipt.fileName,
+              ),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              strings.export_file_size.replaceAll(
+                '{size}',
+                Filesize.parse(receipt.byteLength, round: 1),
+              ),
+              textAlign: TextAlign.center,
+            ),
+            if (receipt.folderName case final folder?)
+              Text(
+                strings.export_saved_folder.replaceAll('{folder}', folder),
+                textAlign: TextAlign.center,
+              ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => Navigator.of(context).maybePop(),
+              child: Text(strings.done),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ExportReady extends ConsumerStatefulWidget {
   const _ExportReady({required this.state});
 
@@ -918,6 +1042,16 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
                 ),
               ],
             ),
+            if (state.packageBytes case final bytes?)
+              Text(
+                context
+                    .t
+                    .settings
+                    .backup_and_restore
+                    .export_import
+                    .export_file_size
+                    .replaceAll('{size}', Filesize.parse(bytes, round: 1)),
+              ),
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: () => _save(path),
@@ -1258,6 +1392,7 @@ class ExportReadySummary extends StatelessWidget {
 }
 
 String _sourceLabel(BuildContext context, String id) => switch (id) {
+  localMediaBackupSourceId => context.t.local_media.title,
   'profiles' =>
     context.t.settings.backup_and_restore.export_import.sources.profiles,
   'settings' =>

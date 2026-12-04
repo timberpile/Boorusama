@@ -13,20 +13,35 @@ import 'bookmark_transfer_format.dart';
 import 'export_package_exception.dart';
 import 'export_package_limits.dart';
 import 'staged_export_package.dart';
+import 'local_media_export_package.dart';
 
 class ExportPackageReader {
   const ExportPackageReader({
     required this.fs,
     this.limits = const ExportPackageLimits(separateBookmarkBudget: true),
+    this.allowLocalMedia = false,
   });
 
   final AppFileSystem fs;
+  final bool allowLocalMedia;
   final ExportPackageLimits limits;
 
   Future<StagedExportPackage> stage(String packagePath) async {
     ImportProgress.current?.show(ImportProgressPhase.opening);
     final stagingPath = await fs.createTempDirectory('boorusama_import_');
     try {
+      if (allowLocalMedia) {
+        final task = _ExtractMediaPackage(packagePath, stagingPath, limits);
+        final media = await runImportWorker(task.run);
+        if (media != null) {
+          return StagedExportPackage(
+            manifest: media.manifest,
+            directoryPath: stagingPath,
+            fs: fs,
+            localMedia: media.media,
+          );
+        }
+      }
       final task = _ExtractPackage(packagePath, stagingPath, limits);
       final manifest = await runImportWorker(task.run);
       return StagedExportPackage(
@@ -41,6 +56,17 @@ class ExportPackageReader {
       rethrow;
     }
   }
+}
+
+final class _ExtractMediaPackage {
+  const _ExtractMediaPackage(this.path, this.staging, this.limits);
+
+  final String path;
+  final String staging;
+  final ExportPackageLimits limits;
+
+  Future<StagedMediaPackage?> run() =>
+      stageLocalMediaExport(File(path), staging, limits);
 }
 
 final class _ExtractPackage {

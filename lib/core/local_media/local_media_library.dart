@@ -2,13 +2,16 @@
 // ignore_for_file: avoid_slow_async_io
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
+import '../../foundation/filesystem/durable_sync_io.dart';
 import '../../foundation/filesystem/io_file_system.dart';
 import '../../foundation/utils/file_utils.dart';
 import '../bookmarks/src/types/bookmark_search_token.dart';
@@ -17,6 +20,9 @@ import '../posts/rating/types.dart';
 import '../search/options/catalog/local_media.dart';
 import 'local_media_models.dart';
 import 'local_media_reference.dart';
+
+part 'local_media_library_backup.dart';
+part 'local_media_library_restore.dart';
 
 typedef LocalMediaInspector = Future<LocalMediaProbe> Function(
   File file,
@@ -35,12 +41,15 @@ class LocalMediaLibrary {
   static final _tagCountValue = RegExp(r'^(<=|>=|<|>)?([0-9]+)$');
 
   final Directory _root;
-  final Database _db;
+  Database _db;
+  var _revision = 0;
+  var _generation = 0;
+  var _closedForBackupSwap = false;
   final void Function(LocalMediaFaultPoint)? _onFault;
-  final _changes = StreamController<LocalMediaReference>.broadcast();
+  final _changes = StreamController<LocalMediaReference?>.broadcast();
   Future<void> _mutationTail = Future.value();
 
-  Stream<LocalMediaReference> get changes => _changes.stream;
+  Stream<LocalMediaReference?> get changes => _changes.stream;
   String get _stagePath => p.join(_root.path, 'staging');
   File get _incoming => File(p.join(_stagePath, 'incoming'));
   File get _trash => File(p.join(_stagePath, 'trash'));
@@ -171,7 +180,7 @@ class LocalMediaLibrary {
 
   Future<void> close() async {
     await _mutationTail;
-    _db.close();
+    if (!_closedForBackupSwap) _db.close();
     await _changes.close();
   }
 
@@ -188,7 +197,13 @@ class LocalMediaLibrary {
   }
 
   Future<T> _mutate<T>(Future<T> Function() operation) {
-    final next = _mutationTail.then((_) => operation());
+    final next = _mutationTail.then((_) async {
+      try {
+        return await operation();
+      } finally {
+        _revision++;
+      }
+    });
     _mutationTail = next.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},
@@ -333,6 +348,7 @@ class LocalMediaLibrary {
     final id = row['id'] as int;
     return LocalMediaItem(
       id: id,
+      libraryGeneration: _generation,
       reference: LocalMediaReference.parse(row['sha256'] as String),
       md5: row['md5'] as String,
       format: LocalMediaFormat.values.byName(row['format'] as String),
@@ -401,7 +417,9 @@ class LocalMediaLibrary {
     LocalMediaReference reference, {
     required Iterable<LocalMediaTag> tags,
     required Rating rating,
+    int? libraryGeneration,
   }) => _mutate(() async {
+    if (libraryGeneration != null && libraryGeneration != _generation) return;
     final normalized = {
       for (final tag in tags.map(normalizeLocalMediaTag))
         tag.name: tag.category,
@@ -459,6 +477,7 @@ class LocalMediaLibrary {
   }) => _mutate(() async {
     final row = _row(original.reference);
     if (row == null ||
+        original.libraryGeneration != _generation ||
         row['id'] != original.id ||
         row['damaged'] == 1 ||
         await _completeFile(original.reference, row) == null) {

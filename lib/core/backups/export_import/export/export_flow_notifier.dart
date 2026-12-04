@@ -12,6 +12,10 @@ import '../../../../foundation/loggers.dart';
 import '../../../../foundation/info/package_info.dart';
 import '../../../bookmarks/providers.dart';
 import '../../../bookmarks/types.dart';
+import '../../../local_media/local_media_library.dart';
+import '../../../local_media/local_media_models.dart';
+import '../../../local_media/local_media_providers.dart';
+import '../../../local_media/local_media_reference.dart';
 
 import 'package:i18n/i18n.dart';
 
@@ -23,9 +27,11 @@ import '../models/export_item_presentation.dart';
 import '../models/export_template.dart';
 import '../models/import_action.dart';
 import '../package/export_package_writer.dart';
+import '../package/local_media_export_package.dart';
 import '../template_repository.dart';
 import 'export_filename.dart';
 import 'export_service.dart';
+import 'export_save_service.dart';
 
 final class ExportSelectionLabels {
   const ExportSelectionLabels({required this.children});
@@ -90,7 +96,11 @@ final exportSelectionLabelsProvider = Provider<ExportSelectionLabels>((ref) {
   );
 });
 
-enum ExportFlowStatus { choosing, creating, ready, error }
+enum ExportFlowStatus { choosing, creating, ready, saved, error }
+
+enum ManualExportType { full, custom, localMedia }
+
+enum MediaExportPhase { preparing, writing, finalizing }
 
 final class ExportFlowState {
   const ExportFlowState({
@@ -105,6 +115,12 @@ final class ExportFlowState {
     this.packagePath,
     this.packageContainsCredentials,
     this.error,
+    this.localMediaOnly = false,
+    this.fullIncludesLocalMedia = false,
+    this.progress,
+    this.mediaPhase = MediaExportPhase.preparing,
+    this.packageBytes,
+    this.savedExport,
   });
 
   const ExportFlowState.initial()
@@ -118,7 +134,13 @@ final class ExportFlowState {
       loadedTemplateId = null,
       packagePath = null,
       packageContainsCredentials = null,
-      error = null;
+      error = null,
+      localMediaOnly = false,
+      fullIncludesLocalMedia = false,
+      progress = null,
+      mediaPhase = MediaExportPhase.preparing,
+      packageBytes = null,
+      savedExport = null;
 
   final bool isFull;
   final Map<String, ExportNodeSelection> nodes;
@@ -131,6 +153,27 @@ final class ExportFlowState {
   final String? packagePath;
   final bool? packageContainsCredentials;
   final Object? error;
+  final bool localMediaOnly;
+  final bool fullIncludesLocalMedia;
+  final double? progress;
+  final MediaExportPhase mediaPhase;
+  final int? packageBytes;
+  final SavedStreamExport? savedExport;
+
+  ManualExportType get type => isFull
+      ? ManualExportType.full
+      : localMediaOnly
+      ? ManualExportType.localMedia
+      : ManualExportType.custom;
+
+  bool get includesLocalMedia => switch (type) {
+    ManualExportType.full => fullIncludesLocalMedia,
+    ManualExportType.custom => nodes.containsKey(localMediaBackupSourceId),
+    ManualExportType.localMedia => true,
+  };
+
+  bool get isMediaOnly =>
+      localMediaOnly || (!isFull && includesLocalMedia && nodes.length == 1);
 
   ExportFlowState copyWith({
     bool? isFull,
@@ -145,6 +188,12 @@ final class ExportFlowState {
     String? packagePath,
     bool? packageContainsCredentials,
     Object? error,
+    bool? localMediaOnly,
+    bool? fullIncludesLocalMedia,
+    double? progress,
+    MediaExportPhase? mediaPhase,
+    int? packageBytes,
+    SavedStreamExport? savedExport,
     bool clearResult = false,
   }) => ExportFlowState(
     isFull: isFull ?? this.isFull,
@@ -166,8 +215,45 @@ final class ExportFlowState {
         ? null
         : packageContainsCredentials ?? this.packageContainsCredentials,
     error: clearResult ? null : error ?? this.error,
+    localMediaOnly: localMediaOnly ?? this.localMediaOnly,
+    fullIncludesLocalMedia:
+        fullIncludesLocalMedia ?? this.fullIncludesLocalMedia,
+    progress: clearResult ? null : progress ?? this.progress,
+    mediaPhase: clearResult
+        ? MediaExportPhase.preparing
+        : mediaPhase ?? this.mediaPhase,
+    packageBytes: clearResult ? null : packageBytes ?? this.packageBytes,
+    savedExport: clearResult ? null : savedExport ?? this.savedExport,
   );
 }
+
+final localMediaArchiveSizeProvider = FutureProvider.autoDispose<int?>((
+  ref,
+) async {
+  final importing = ref.watch(
+    localMediaImportProvider.select((s) => s.running),
+  );
+  final clearing = ref.watch(localMediaClearingProvider);
+  if (importing || clearing) return null;
+
+  final version = ref.watch(appVersionProvider)?.toString() ?? 'unknown';
+  var disposed = false;
+  StreamSubscription<LocalMediaReference?>? changes;
+  ref.onDispose(() {
+    disposed = true;
+    unawaited(changes?.cancel());
+  });
+  final library = await ref.watch(localMediaLibraryProvider.future);
+  if (disposed || library == null) return null;
+  changes = library.changes.listen((_) {
+    if (!disposed) ref.invalidateSelf();
+  });
+  return estimateMediaOnlyExportBytes(
+    library: library,
+    appVersion: version,
+    createdAt: DateTime.now(),
+  );
+});
 
 final exportServiceProvider = Provider<ExportService>((ref) {
   final fs = ref.watch(appFileSystemProvider);
@@ -193,17 +279,43 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
   ExportFlowState build() {
     _savedTemplateDraft = null;
     _customDraft = null;
+    ref.onDispose(() {
+      _disposed = true;
+      _cancellation?.cancel();
+    });
     return const ExportFlowState.initial();
   }
 
-  List<ExportSelectionDescriptor> get descriptors =>
-      ref.read(exportSourceCatalogProvider).selectionDescriptors;
+  LocalMediaCancellation? _cancellation;
+  var _disposed = false;
+
+  List<ExportSelectionDescriptor> get descriptors => [
+    ...ref.read(exportSourceCatalogProvider).selectionDescriptors,
+    if (ref.read(localMediaAvailableProvider))
+      const ExportSelectionDescriptor.leaf(id: localMediaBackupSourceId),
+  ];
+
+  void useType(ManualExportType type) => switch (type) {
+    ManualExportType.full => useFullExport(),
+    ManualExportType.custom => useCustomExport(),
+    ManualExportType.localMedia => _useLocalMediaExport(),
+  };
+
+  void includeLocalMediaInFull(bool value) =>
+      state = state.copyWith(fullIncludesLocalMedia: value, clearResult: true);
+
+  void cancelMediaExport() {
+    if (state.mediaPhase != MediaExportPhase.finalizing) {
+      _cancellation?.cancel();
+    }
+  }
 
   void useFullExport() {
     if (state.isFull) return;
-    _customDraft = state;
+    if (state.type == ManualExportType.custom) _customDraft = state;
     state = state.copyWith(
       isFull: true,
+      localMediaOnly: false,
       includeCredentials: true,
       recommendedActions: const {},
       itemRecommendedActions: const {},
@@ -213,14 +325,33 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
   }
 
   void useCustomExport() {
-    if (!state.isFull) return;
+    if (state.type == ManualExportType.custom) return;
     final draft = _customDraft;
     _customDraft = null;
-    state = (draft ?? state.copyWith(isFull: false, includeCredentials: false))
-        .copyWith(
-          clearResult: true,
-          status: ExportFlowStatus.choosing,
-        );
+    state =
+        (draft ??
+                state.copyWith(
+                  isFull: false,
+                  localMediaOnly: false,
+                  includeCredentials: false,
+                ))
+            .copyWith(
+              fullIncludesLocalMedia: state.fullIncludesLocalMedia,
+              clearResult: true,
+              status: ExportFlowStatus.choosing,
+            );
+  }
+
+  void _useLocalMediaExport() {
+    if (state.localMediaOnly) return;
+    if (state.type == ManualExportType.custom) _customDraft = state;
+    state = state.copyWith(
+      isFull: false,
+      localMediaOnly: true,
+      includeCredentials: false,
+      clearResult: true,
+      status: ExportFlowStatus.choosing,
+    );
   }
 
   void toggleSource(ExportSelectionDescriptor descriptor) {
@@ -345,6 +476,7 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
     final draft = state.copyWith(
       isFull: false,
       loadedTemplateId: template.id,
+      localMediaOnly: false,
       nodes: {
         for (final entry in template.selection.nodes.entries)
           entry.key:
@@ -415,6 +547,103 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
       ? ExportSelection.full(ref.read(exportSourceCatalogProvider))
       : ExportSelection.custom(state.nodes);
 
+  Future<void> createMediaExport() async {
+    if (_cancellation != null || state.status == ExportFlowStatus.creating) {
+      return;
+    }
+    final options = state;
+    final cancellation = _cancellation = LocalMediaCancellation();
+    state = state.copyWith(
+      status: ExportFlowStatus.creating,
+      clearResult: true,
+    );
+    try {
+      final fs = ref.read(appFileSystemProvider);
+      final export = ref.read(exportServiceProvider);
+      final save = ref.read(androidExportSaveServiceProvider);
+      final library = await ref.read(localMediaLibraryProvider.future);
+      if (library == null) throw StateError('Local Media is unavailable');
+      cancellation.check();
+      if (options.isFull) await ref.read(followingTopicsProvider.future);
+      cancellation.check();
+      final data = options.isFull
+          ? selection()
+          : ExportSelection.custom({
+              if (!options.localMediaOnly)
+                for (final entry in options.nodes.entries)
+                  if (entry.key != localMediaBackupSourceId)
+                    entry.key: entry.value,
+            });
+      final fileName = resolveExportFileNamePattern(
+        options.fileNamePattern,
+        DateTime.now(),
+      );
+      final receipt = await save.saveStream(
+        fileName: fileName,
+        checkCancelled: cancellation.check,
+        onFinalizing: () {
+          if (!_disposed) {
+            state = state.copyWith(mediaPhase: MediaExportPhase.finalizing);
+          }
+        },
+        produce: (write) async {
+          cancellation.check();
+          final build = await export.buildPackage(
+            ExportRequest(
+              selection: data,
+              outputPath: fileName,
+              includeCredentials: options.includeCredentials,
+              recommendedActions: options.recommendedActions,
+              itemRecommendedActions: options.itemRecommendedActions,
+            ),
+          );
+          var displayedPercent = -1;
+          await writeLocalMediaExportPackage(
+            fs: fs,
+            build: build,
+            library: library,
+            write: write,
+            checkCancelled: cancellation.check,
+            onProgress: (completed, total) {
+              final percent = completed * 100 ~/ total;
+              if (!_disposed && percent != displayedPercent) {
+                displayedPercent = percent;
+                state = state.copyWith(
+                  mediaPhase: MediaExportPhase.writing,
+                  progress: completed / total,
+                );
+              }
+            },
+          );
+        },
+      );
+      if (!_disposed) {
+        state = receipt == null
+            ? state.copyWith(
+                status: ExportFlowStatus.choosing,
+                clearResult: true,
+              )
+            : state.copyWith(
+                status: ExportFlowStatus.saved,
+                savedExport: receipt,
+              );
+      }
+    } on LocalMediaCancelled {
+      if (!_disposed) {
+        state = state.copyWith(
+          status: ExportFlowStatus.choosing,
+          clearResult: true,
+        );
+      }
+    } catch (error) {
+      if (!_disposed) {
+        state = state.copyWith(status: ExportFlowStatus.error, error: error);
+      }
+    } finally {
+      _cancellation = null;
+    }
+  }
+
   Future<String> createExport() async {
     if (!state.isFull && state.nodes.isEmpty) {
       throw StateError('No data selected');
@@ -431,9 +660,8 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
         state.fileNamePattern,
         DateTime.now(),
       );
-      final directory = await ref
-          .read(appFileSystemProvider)
-          .createTempDirectory('boorusama_export_');
+      final fs = ref.read(appFileSystemProvider);
+      final directory = await fs.createTempDirectory('boorusama_export_');
       final outputPath = p.join(directory, fileName);
       // Following can reload or fail while the filesystem prepares the output.
       // Resolve that generation immediately before selecting the full catalog.
@@ -446,11 +674,20 @@ class ExportFlowNotifier extends AutoDisposeNotifier<ExportFlowState> {
         itemRecommendedActions: state.itemRecommendedActions,
       );
       final path = await ref.read(exportServiceProvider).createPackage(request);
-      state = state.copyWith(
-        status: ExportFlowStatus.ready,
-        packagePath: path,
-        packageContainsCredentials: request.containsCredentials,
-      );
+      int? packageBytes;
+      try {
+        packageBytes = await fs.fileSize(path);
+      } on Exception {
+        // The package can still be saved or shared if size metadata is unavailable.
+      }
+      if (!_disposed) {
+        state = state.copyWith(
+          status: ExportFlowStatus.ready,
+          packagePath: path,
+          packageContainsCredentials: request.containsCredentials,
+          packageBytes: packageBytes,
+        );
+      }
       return path;
     } catch (error, stackTrace) {
       ref

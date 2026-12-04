@@ -75,6 +75,7 @@ class LocalMediaItem {
     this.sourceMd5,
     this.editorMade = false,
     this.metadataRevision = 0,
+    this.libraryGeneration = 0,
   });
 
   final int id;
@@ -91,6 +92,7 @@ class LocalMediaItem {
   final String? sourceMd5;
   final bool editorMade;
   final int metadataRevision;
+  final int libraryGeneration;
 
   Post toPost() => localMediaPost(
     reference,
