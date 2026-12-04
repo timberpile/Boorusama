@@ -1,6 +1,5 @@
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
@@ -23,9 +22,7 @@ class AboutPage extends ConsumerWidget {
         width: 64,
         height: 64,
       ),
-      applicationVersion: context.t.generic.version(
-        version: packageInfo.version,
-      ),
+      applicationVersion: packageInfo.version,
       applicationLegalese: _legaleseFromAppInfo(appInfo),
       applicationName: appInfo.appName,
     );
