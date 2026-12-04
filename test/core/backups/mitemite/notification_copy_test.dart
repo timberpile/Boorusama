@@ -86,23 +86,6 @@ void main() {
     );
   }
 
-  test('tap queue preserves blocked cold/warm intents and consumes each exact event once', () {
-    final queue = SyncNotificationTapQueue();
-    final posts = syncNotificationIntent(notice(SyncNoticeKind.posts, 1));
-    final offers = syncNotificationIntent(
-      notice(SyncNoticeKind.followingOffers, 1),
-    );
-    expect(queue.add(posts), isTrue);
-    expect(queue.add(SyncNotificationIntent.tryParse(posts.payload)!), isFalse);
-    expect(queue.first, posts); // No navigation acceptance yet.
-    expect(queue.add(offers), isTrue);
-    queue.accepted(posts);
-    expect(queue.first, offers);
-    expect(queue.add(posts), isFalse);
-    queue.accepted(offers);
-    expect(queue.isEmpty, isTrue);
-  });
-
   test(
     'unknown and malformed payloads cannot request arbitrary navigation',
     () {

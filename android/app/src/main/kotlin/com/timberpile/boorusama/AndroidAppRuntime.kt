@@ -27,6 +27,7 @@ internal class AndroidAppRuntime private constructor(
     private val messenger = engine.dartExecutor.binaryMessenger
     @Suppress("unused") // Retain the application-scoped SAF channel with the engine.
     private val storage = MiteMiteChannel(application, messenger)
+    val navigationNotificationTaps = NavigationNotificationTaps(messenger)
     val receivedExports = ReceivedExportChannel(application, messenger).also { it.register() }
     private val channel = MethodChannel(messenger, "boorusama/mitemite_background")
     val pendingSharedTextIntents = PendingSharedTextIntents<Intent> {

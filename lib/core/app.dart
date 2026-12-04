@@ -13,6 +13,7 @@ import 'package:oktoast/oktoast.dart';
 import '../foundation/info/app_info.dart';
 import '../foundation/platform.dart';
 import 'router.dart';
+import 'navigation/navigation_controller.dart';
 import 'bookmarks/src/server_favorites/feedback_banner.dart';
 import 'settings/providers.dart';
 import 'themes/theme/widgets.dart';
@@ -131,7 +132,21 @@ class BoorusamaCoreApp extends ConsumerWidget {
                                     const ServerFavoriteFeedbackBanner(),
                                     Expanded(
                                       child: NetworkUnavailableRemovePadding(
-                                        child: child!,
+                                        child:
+                                            NotificationListener<
+                                              NavigationNotification
+                                            >(
+                                              onNotification: (_) {
+                                                ref
+                                                    .read(
+                                                      navigationControllerProvider
+                                                          .notifier,
+                                                    )
+                                                    .notifyNavigationReadinessChanged();
+                                                return false;
+                                              },
+                                              child: child!,
+                                            ),
                                       ),
                                     ),
                                   ],

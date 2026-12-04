@@ -127,27 +127,3 @@ SyncNotificationIntent syncNotificationIntent(SyncNotice notice) =>
           : null,
       event: notice.token,
     );
-
-/// A blocked navigator retains exact tap intents, including cold-start ingress.
-final class SyncNotificationTapQueue {
-  final _pending = <SyncNotificationIntent>[];
-  final _handled = <String>{};
-  SyncNotificationIntent? get first => _pending.firstOrNull;
-  bool get isEmpty => _pending.isEmpty;
-  bool add(SyncNotificationIntent intent) {
-    if (_pending.contains(intent) ||
-        intent.event != null && _handled.contains(intent.payload)) {
-      return false;
-    }
-    _pending.add(intent);
-    return true;
-  }
-
-  void accepted(SyncNotificationIntent intent) {
-    _pending.remove(intent);
-    if (intent.event != null) {
-      _handled.add(intent.payload);
-      if (_handled.length > 200) _handled.remove(_handled.first);
-    }
-  }
-}

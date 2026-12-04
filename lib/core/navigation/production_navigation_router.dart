@@ -288,6 +288,7 @@ GoRouter createProductionNavigationRouter(Ref ref, AppNavigation navigation) {
         ),
     ],
     normalize: normalize,
+    onBack: controller.supersedeNotificationNavigation,
     isDestinationRoot: (location) => binding.destinations.any(
       (id) => id.location == Uri.parse(location).path,
     ),

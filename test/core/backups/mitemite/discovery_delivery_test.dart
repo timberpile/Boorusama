@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/navigation_notification_channel.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   AndroidFlutterLocalNotificationsPlugin.registerWith();
@@ -23,7 +25,6 @@ void main() {
   var granted = true;
   var initialized = true;
   var channelBlocked = false;
-  Object? launch;
   final active = <Map<String, dynamic>>[];
   var failSummary = false;
   Completer<void>? summaryDismissed;
@@ -54,7 +55,6 @@ void main() {
     granted = true;
     initialized = true;
     channelBlocked = false;
-    launch = null;
     active.clear();
     failSummary = false;
     summaryDismissed = null;
@@ -97,7 +97,6 @@ void main() {
             'initialize' => initialized,
             'areNotificationsEnabled' ||
             'requestNotificationsPermission' => granted,
-            'getNotificationAppLaunchDetails' => launch,
             'getNotificationChannels' => [
               {
                 'id': 'mitemite.discovery.v1',
@@ -511,34 +510,18 @@ void main() {
           {'id': 0x14400000, 'tag': 'mitemite.summary.v1'},
           {'id': 10, 'tag': 'download'},
         ]);
-        final response = {
-          'notificationId': 0x14400000,
-          'notificationResponseType': 0,
-          'payload': 'mitemite:bookmarks',
-        };
+        final ingress = NavigationNotificationChannel();
         summaryDismissed = Completer<void>();
         if (cold) {
-          launch = {
-            'notificationLaunchedApp': true,
-            'notificationResponse': response,
-          };
-          await native.initialize();
-          expect(native.launchPayload, 'mitemite:bookmarks');
+          ingress.enqueue('mitemite:bookmarks', id: 0x14400000);
+          await native.initializeNavigationTaps();
         } else {
-          await native.initialize();
-          final tapped = native.tapStream.first;
-          await TestDefaultBinaryMessengerBinding
-              .instance
-              .defaultBinaryMessenger
-              .handlePlatformMessage(
-                channel.name,
-                const StandardMethodCodec().encodeMethodCall(
-                  MethodCall('didReceiveNotificationResponse', response),
-                ),
-                (_) {},
-              );
-          expect(await tapped, 'mitemite:bookmarks');
+          await native.initializeNavigationTaps();
+          await ingress.tap('mitemite:bookmarks', id: 0x14400000);
         }
+        expect(native.takeNavigationTaps(), ['mitemite:bookmarks']);
+        await ingress.signal();
+        expect(native.takeNavigationTaps(), isEmpty);
         await summaryDismissed!.future;
         expect(
           calls
@@ -554,50 +537,46 @@ void main() {
     );
   }
 
-  test('native taps retain the shared download callback and capture cold launch once', () async {
-    launch = {
-      'notificationLaunchedApp': true,
-      'notificationResponse': {
-        'notificationId': 7,
-        'notificationResponseType': 0,
-        'payload': 'mitemite:receive',
-      },
-    };
-    await native.initialize();
-    expect(native.launchPayload, 'mitemite:receive');
-    native.consumeLaunchPayload('unrelated');
-    expect(native.launchPayload, 'mitemite:receive');
-    native.consumeLaunchPayload('mitemite:receive');
-    expect(native.launchPayload, isNull);
-    final received = <String>[];
-    final subscription = native.tapStream.listen(received.add);
-    addTearDown(subscription.cancel);
-    for (final payload in [
-      'native:complete',
-      'mitemite:receive',
-      'bulk:fixture',
-    ]) {
-      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .handlePlatformMessage(
-            channel.name,
-            const StandardMethodCodec().encodeMethodCall(
-              MethodCall('didReceiveNotificationResponse', {
-                'notificationId': 1,
-                'notificationResponseType': 0,
-                'payload': payload,
-              }),
-            ),
-            (_) {},
-          );
-    }
-    await Future<void>(() {});
-    expect(received, [
-      'native:complete',
-      'mitemite:receive',
-      'bulk:fixture',
-    ]);
-    expect(calls.where((call) => call.method == 'initialize'), hasLength(1));
-  });
+  test(
+    'navigation taps are retained once and use a separate path from downloads',
+    () async {
+      final ingress = NavigationNotificationChannel();
+      ingress.enqueue('mitemite:receive');
+      await native.initializeNavigationTaps();
+      await ingress.signal();
+      expect(native.takeNavigationTaps(), ['mitemite:receive']);
+      expect(native.takeNavigationTaps(), isEmpty);
+      final received = <String>[];
+      final subscription = native.tapStream.listen(received.add);
+      addTearDown(subscription.cancel);
+      for (final payload in [
+        'native:complete',
+        'bulk:fixture',
+      ]) {
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+              channel.name,
+              const StandardMethodCodec().encodeMethodCall(
+                MethodCall('didReceiveNotificationResponse', {
+                  'notificationId': 1,
+                  'notificationResponseType': 0,
+                  'payload': payload,
+                }),
+              ),
+              (_) {},
+            );
+      }
+      await Future<void>(() {});
+      expect(received, [
+        'native:complete',
+        'bulk:fixture',
+      ]);
+      await ingress.tap('mitemite:receive');
+      expect(native.takeNavigationTaps(), ['mitemite:receive']);
+      expect(received, ['native:complete', 'bulk:fixture']);
+      expect(calls.where((call) => call.method == 'initialize'), hasLength(1));
+    },
+  );
 }
 
 class _Store implements MiscDataStore {

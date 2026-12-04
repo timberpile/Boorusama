@@ -25,7 +25,8 @@ class MainActivity: FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // FragmentManager can restore the cached-engine fragment during super.onCreate.
-        AndroidAppRuntime.get(applicationContext, initialFlutterRoute(), fromActivity = true)
+        val runtime = AndroidAppRuntime.get(applicationContext, initialFlutterRoute(), fromActivity = true)
+        runtime.navigationNotificationTaps.receive(intent, restored = savedInstanceState != null)
         super.onCreate(savedInstanceState)
     }
 
@@ -64,6 +65,8 @@ class MainActivity: FlutterFragmentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        val runtime = AndroidAppRuntime.get(applicationContext)
+        if (runtime.navigationNotificationTaps.receive(intent)) return
         setIntent(intent)
         // share_handler retains the launch share, but drops onNewIntent text
         // while its EventSink is absent. Replay those through the same plugin
@@ -71,7 +74,6 @@ class MainActivity: FlutterFragmentActivity() {
         val textShare = intent.action == Intent.ACTION_SEND &&
             intent.type?.startsWith("text/") == true &&
             intent.hasExtra(Intent.EXTRA_TEXT)
-        val runtime = AndroidAppRuntime.get(applicationContext)
         if (!textShare || !runtime.pendingSharedTextIntents.enqueueIfWaiting(intent)) {
             super.onNewIntent(intent)
         }

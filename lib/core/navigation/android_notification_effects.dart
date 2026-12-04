@@ -1,3 +1,6 @@
+import 'dart:collection';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
@@ -12,7 +15,7 @@ import '../downloads/background/providers.dart';
 import 'app_navigation.dart';
 import 'destination_activity.dart';
 import 'destination_id.dart';
-import 'navigation_chrome_controller.dart';
+import 'destination_router.dart';
 import 'navigation_controller.dart';
 
 /// Routes notification taps after the application has built its navigation.
@@ -28,33 +31,41 @@ class _AndroidNotificationEffectsState
     extends ConsumerState<AndroidNotificationEffects>
     with WidgetsBindingObserver {
   final _tapBlocked = ValueNotifier(false);
-  var _scheduled = false;
-  final _taps = SyncNotificationTapQueue();
-  NavigationController? _navigation;
+  final _taps = Queue<_NavigationTap>();
   final _routeSignals = <ValueNotifier<Route<dynamic>?>>[];
+  late final NavigationController _navigation;
+  DownloadNotifications? _notifications;
+  Route<dynamic>? _blocker;
+  RoutePopDisposition? _blockedDisposition;
+  var _scheduled = false;
   var _opening = false;
-  var _backupTapPending = false;
-
-  bool get _hasPending => _backupTapPending || !_taps.isEmpty;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _navigation = ref.read(navigationControllerProvider.notifier);
-    _navigation!.bindingChanges.addListener(_bindingChanged);
-    _bindingChanged();
+    _navigation.bindingChanges.addListener(_bindingChanged);
+    _navigation.readinessChanges.addListener(_routeChanged);
+    _navigation.userNavigation.addListener(_supersede);
     if (ref.read(appPlatformProvider) == AppPlatform.android) {
       _tapBlocked.value = true;
+      _notifications = ref.read(downloadNotificationsProvider);
+      _notifications!.navigationTapChanges.addListener(_acceptTaps);
+      _acceptTaps();
     }
+    _bindingChanged();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _navigation?.bindingChanges.removeListener(_bindingChanged);
+    _notifications?.navigationTapChanges.removeListener(_acceptTaps);
+    _navigation.bindingChanges.removeListener(_bindingChanged);
+    _navigation.readinessChanges.removeListener(_routeChanged);
+    _navigation.userNavigation.removeListener(_supersede);
     for (final signal in _routeSignals) {
-      signal.removeListener(_schedule);
+      signal.removeListener(_routeChanged);
     }
     _tapBlocked.dispose();
     super.dispose();
@@ -65,16 +76,27 @@ class _AndroidNotificationEffectsState
     if (state == AppLifecycleState.resumed) _schedule();
   }
 
+  @override
+  bool handleStartBackGesture(PredictiveBackEvent backEvent) {
+    // Let Navigator own the gesture and its animation. Starting it supersedes
+    // older notification work before a route can be popped directly.
+    if (_taps.isNotEmpty || _opening) {
+      _navigation.supersedeNotificationNavigation();
+    }
+    return false;
+  }
+
   bool get _foreground =>
       mounted &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   void _bindingChanged() {
     for (final signal in _routeSignals) {
-      signal.removeListener(_schedule);
+      signal.removeListener(_routeChanged);
     }
     _routeSignals.clear();
-    final binding = _navigation?.binding;
+    _blocker = null;
+    final binding = _navigation.binding;
     if (binding != null) {
       for (final id in binding.destinations) {
         _routeSignals.add(binding.observerFor(id)!.topRoute);
@@ -83,93 +105,114 @@ class _AndroidNotificationEffectsState
         _routeSignals.add(observer.topRoute);
       }
       for (final signal in _routeSignals) {
-        signal.addListener(_schedule);
+        signal.addListener(_routeChanged);
       }
     }
     _schedule();
   }
 
-  bool _acceptPayload(String? payload) {
-    if (payload == DownloadNotifications.autoBackupFailurePayload) {
-      _backupTapPending = true;
-      _tapBlocked.value = true;
-      _schedule();
-      return true;
-    }
-    if (!ref.read(miteMiteActivationProvider)) return false;
-    if (SyncNotificationIntent.tryParse(payload) case final intent?) {
-      _acceptTap(intent);
-      return true;
-    }
-    return false;
+  void _routeChanged() {
+    if (_taps.isNotEmpty) _schedule();
   }
 
-  Future<void> _openPendingBackup() async {
-    if (!_foreground || _opening || _navigation?.binding == null) return;
-    _opening = true;
-    try {
-      final opened = await _navigation!.openAppRoot(AppDestination.backups);
-      if (mounted && opened && _foreground) _backupTapPending = false;
-    } finally {
-      _opening = false;
-      if (mounted) {
-        _tapBlocked.value = false;
-        if (!_backupTapPending && !_taps.isEmpty) _schedule();
+  void _supersede() {
+    _taps.clear();
+    _blocker = null;
+    _tapBlocked.value = false;
+  }
+
+  void _acceptTaps() {
+    for (final payload in _notifications!.takeNavigationTaps()) {
+      if (payload == DownloadNotifications.autoBackupFailurePayload) {
+        _taps.add(_NavigationTap(AppDestination.backups));
+      } else if (SyncNotificationIntent.tryParse(payload) case final intent?
+          when ref.read(miteMiteActivationProvider)) {
+        _taps.add(
+          _NavigationTap(switch (intent.destination) {
+            SyncNotificationDestination.bookmarks => AppDestination.bookmarks,
+            SyncNotificationDestination.following => AppDestination.following,
+            SyncNotificationDestination.subscriptions ||
+            SyncNotificationDestination.devices => AppDestination.settings,
+          }, detail: intent),
+        );
       }
     }
-  }
-
-  void _acceptTap(SyncNotificationIntent intent) {
-    if (!_taps.add(intent)) return;
+    if (_taps.isEmpty) return;
     _tapBlocked.value = true;
     _schedule();
   }
 
   Future<void> _openPending() async {
-    final intent = _taps.first;
-    if (!_foreground || _opening || intent == null) return;
-    final navigation = _navigation!;
-    if (navigation.binding == null) return;
+    if (_opening ||
+        !_foreground ||
+        _navigation.selecting ||
+        _navigation.binding?.currentDestination == null ||
+        _taps.isEmpty) {
+      return;
+    }
+    if (_blocker case final blocker?) {
+      if (blocker.isCurrent && blocker.popDisposition == _blockedDisposition) {
+        _tapBlocked.value = false;
+        return;
+      }
+      _blocker = null;
+    }
+    final tap = _taps.first;
+    final generation = _navigation.userNavigation.value;
+    bool current() => mounted && _navigation.userNavigation.value == generation;
     _opening = true;
     _tapBlocked.value = true;
     try {
-      final accepted = await navigation.openAppRoot(
-        switch (intent.destination) {
-          SyncNotificationDestination.bookmarks => AppDestination.bookmarks,
-          SyncNotificationDestination.following => AppDestination.following,
-          SyncNotificationDestination.subscriptions ||
-          SyncNotificationDestination.devices => AppDestination.settings,
-        },
+      final result = await _navigation.openNotificationRoot(
+        tap.destination,
+        current: current,
+        ready: () => _foreground,
       );
-      if (!mounted || !accepted || !_foreground) return;
-      if (intent.destination == SyncNotificationDestination.subscriptions ||
-          intent.destination == SyncNotificationDestination.devices) {
-        final navigator = ref
-            .read(appNavigationProvider)
-            .navigatorKey
-            .currentState;
-        if (navigator == null) return;
-        navigator.push(
-          MaterialPageRoute<void>(
-            builder: (_) => MiteMitePage(
-              section:
-                  intent.destination ==
-                      SyncNotificationDestination.subscriptions
-                  ? 'receive'
-                  : 'devices',
-              focusPublisher: intent.publisher,
-            ),
-          ),
-        );
-        await WidgetsBinding.instance.endOfFrame;
+      if (!current()) return;
+      switch (result.status) {
+        case RootOpenStatus.waiting:
+          return;
+        case RootOpenStatus.blocked:
+          _blocker = result.blocker;
+          _blockedDisposition = _blocker!.popDisposition;
+          return;
+        case RootOpenStatus.superseded:
+          _taps.removeFirst();
+        case RootOpenStatus.applied:
+          _taps.removeFirst();
+          if (tap.detail case final intent?
+              when tap.destination == AppDestination.settings) {
+            ref
+                .read(appNavigationProvider)
+                .navigatorKey
+                .currentState
+                ?.push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => MiteMitePage(
+                      section:
+                          intent.destination ==
+                              SyncNotificationDestination.subscriptions
+                          ? 'receive'
+                          : 'devices',
+                      focusPublisher: intent.publisher,
+                    ),
+                  ),
+                );
+          }
+          // Hold content activity through the root widget's reset. The tap has
+          // already been consumed, even if Android pauses during this frame.
+          await WidgetsBinding.instance.endOfFrame;
       }
-      if (mounted) _taps.accepted(intent);
+    } catch (error, stack) {
+      if (current() && identical(_taps.firstOrNull, tap)) _taps.removeFirst();
+      FlutterError.reportError(
+        FlutterErrorDetails(exception: error, stack: stack),
+      );
     } finally {
       _opening = false;
       if (mounted) {
         _tapBlocked.value = false;
-        if (_backupTapPending ||
-            (_taps.first != null && _taps.first != intent)) {
+        if (_taps.isNotEmpty && (!current() || !identical(_taps.first, tap))) {
           _schedule();
         }
       }
@@ -186,21 +229,11 @@ class _AndroidNotificationEffectsState
           ref.read(appPlatformProvider) != AppPlatform.android) {
         return;
       }
-      final notifications = ref.read(downloadNotificationsProvider);
       try {
-        await notifications.initialize();
+        await _notifications!.initializeNavigationTaps();
         if (!mounted || !_foreground) return;
-        final payload = notifications.launchPayload;
-        if (payload != null && _acceptPayload(payload)) {
-          notifications.consumeLaunchPayload(payload);
-        }
-        if (_backupTapPending) {
-          await _openPendingBackup();
-        } else if (!_taps.isEmpty) {
-          await _openPending();
-        } else {
-          _tapBlocked.value = false;
-        }
+        if (_taps.isEmpty && !_opening) _tapBlocked.value = false;
+        await _openPending();
         if (!_foreground || !ref.read(miteMiteActivationProvider)) return;
         final service = ref.read(currentMiteMiteServiceProvider);
         if (service == null ||
@@ -230,7 +263,7 @@ class _AndroidNotificationEffectsState
                   ref.read(miteMiteActivationProvider),
             );
       } catch (_) {
-        if (mounted && !_hasPending) _tapBlocked.value = false;
+        if (mounted && !_opening) _tapBlocked.value = false;
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -242,17 +275,15 @@ class _AndroidNotificationEffectsState
       if (ref.watch(miteMiteActivationProvider)) {
         ref.listen(miteMiteChangesProvider, (_, _) => _schedule());
       }
-      ref.listen(navigationChromeProvider, (_, _) {
-        if (_hasPending) _schedule();
-      });
-      ref.listen(downloadNotificationTapProvider, (_, value) {
-        final payload = value.valueOrNull;
-        if (payload != null && _acceptPayload(payload)) {
-          ref.read(downloadNotificationsProvider).consumeLaunchPayload(payload);
-        }
-      });
       _schedule();
     }
     return NavigationIntentScope(blocked: _tapBlocked, child: widget.child);
   }
+}
+
+class _NavigationTap {
+  _NavigationTap(this.destination, {this.detail});
+
+  final AppDestination destination;
+  final SyncNotificationIntent? detail;
 }

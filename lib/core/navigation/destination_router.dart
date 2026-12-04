@@ -22,6 +22,10 @@ final class DestinationRouteDefinition {
   final List<RouteBase> children;
 }
 
+enum RootOpenStatus { applied, waiting, blocked, superseded }
+
+typedef RootOpenResult = ({RootOpenStatus status, Route<dynamic>? blocker});
+
 /// Owns route definitions, never a parallel history or a second router.
 final class DestinationRouterBinding {
   DestinationRouterBinding({
@@ -76,7 +80,10 @@ final class DestinationRouterBinding {
 
   /// Drain only the transient viewer and surfaces stacked above it. The
   /// observer records Flutter's routes; it does not own another page history.
-  Future<bool> dismissTransientRoutes() async {
+  Future<bool> dismissTransientRoutes({
+    bool Function()? current,
+    ValueChanged<Route<dynamic>>? onBlocked,
+  }) async {
     final origin = currentDestination;
     final observer = _observers[origin];
     if (observer == null) return true;
@@ -89,15 +96,24 @@ final class DestinationRouterBinding {
         // A root editor/import is independent, and must finish through its
         // own guards before a destination can change beneath it.
         if (route is! PopupRoute || !await _popTransient(root, route)) {
+          onBlocked?.call(route);
           return false;
         }
-        if (currentDestination != origin) return false;
+        if (current?.call() == false || currentDestination != origin) {
+          return false;
+        }
       }
     }
     while (observer.top is PopupRoute ||
         (viewer != null && observer.routes.contains(viewer))) {
-      if (!await _popTransient(observer, observer.top!)) return false;
-      if (currentDestination != origin) return false;
+      final route = observer.top!;
+      if (!await _popTransient(observer, route)) {
+        onBlocked?.call(route);
+        return false;
+      }
+      if (current?.call() == false || currentDestination != origin) {
+        return false;
+      }
     }
     return true;
   }
@@ -128,23 +144,63 @@ final class DestinationRouterBinding {
     return _popTransient(observer, route);
   }
 
-  /// Explicit notification ingress returns to a real destination root. Respect
-  /// each route's PopScope instead of replacing its history beneath an editor.
-  Future<bool> openRoot(DestinationId id) async {
+  Future<bool> openRoot(DestinationId id) async =>
+      (await openNotificationRoot(
+        id,
+        current: () => true,
+        ready: () => true,
+      )).status ==
+      RootOpenStatus.applied;
+
+  /// Unwind guarded routes before entering the root, checking ownership again
+  /// after each asynchronous pop or frame.
+  Future<RootOpenResult> openNotificationRoot(
+    DestinationId id, {
+    required bool Function() current,
+    required bool Function() ready,
+  }) async {
+    const superseded = (status: RootOpenStatus.superseded, blocker: null);
+    const waiting = (status: RootOpenStatus.waiting, blocker: null);
+    final origin = currentDestination;
+    if (_disposed || !current() || !_branches.containsKey(id)) {
+      return superseded;
+    }
+    if (!ready() || origin == null) return waiting;
+
+    bool ownsOrigin() =>
+        !_disposed && current() && currentDestination == origin;
+    RootOpenResult blocked(Route<dynamic> route) =>
+        (status: RootOpenStatus.blocked, blocker: route);
     final root = rootObserver;
     while (root?.top != null &&
         root!.top!.settings.name != 'navigation-shell') {
-      if (!await _popTransient(root, root.top!)) return false;
+      final route = root.top!;
+      final popped = await _popTransient(root, route);
+      if (!ownsOrigin()) return superseded;
+      if (!popped) return blocked(route);
+      if (!ready()) return waiting;
     }
-    if (!await dismissTransientRoutes() || !select(id)) return false;
+    Route<dynamic>? blocker;
+    final cleared = await dismissTransientRoutes(
+      current: () => ownsOrigin() && ready(),
+      onBlocked: (route) => blocker = route,
+    );
+    if (!ownsOrigin()) return superseded;
+    if (!ready()) return waiting;
+    if (!cleared && blocker != null) return blocked(blocker!);
+    if (!cleared || !select(id)) return superseded;
+
     await WidgetsBinding.instance.endOfFrame;
-    if (_disposed || currentDestination != id) return false;
+    bool ownsTarget() => !_disposed && current() && currentDestination == id;
+    if (!ownsTarget()) return superseded;
     final observer = _observers[id]!;
     while (observer.routes.length > 1) {
-      if (!await _popTransient(observer, observer.top!)) return false;
-      if (_disposed || currentDestination != id) return false;
+      final route = observer.top!;
+      final popped = await _popTransient(observer, route);
+      if (!ownsTarget()) return superseded;
+      if (!popped) return blocked(route);
     }
-    return true;
+    return (status: RootOpenStatus.applied, blocker: null);
   }
 
   bool select(DestinationId id, {Uri? location, Object? extra}) {

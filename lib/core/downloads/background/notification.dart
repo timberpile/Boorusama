@@ -1,6 +1,9 @@
 // Dart imports:
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
 // Package imports:
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -26,15 +29,21 @@ class DownloadNotifications {
   var _isInitialized = false;
   Future<void>? _initialization;
   final _activeBulkNotifications = <String>{};
-  String? _launchPayload;
-  String? _lastCapturedLaunchPayload;
-  int? _androidActivityId;
-  var _autoBackupLaunchCaptured = false;
+  static const _navigationTapChannel = MethodChannel(
+    'boorusama/navigation_notification_taps',
+  );
+  final _navigationTaps = <String>[];
+  final navigationTapChanges = ValueNotifier(0);
+  var _disposed = false;
+  var _listeningForNavigationTaps = false;
+  Future<void>? _navigationTapInitialization;
 
   Stream<String> get tapStream => _tapController.stream;
-  String? get launchPayload => _launchPayload;
-  void consumeLaunchPayload(String payload) {
-    if (_launchPayload == payload) _launchPayload = null;
+
+  List<String> takeNavigationTaps() {
+    final pending = _navigationTaps.toList();
+    _navigationTaps.clear();
+    return pending;
   }
 
   // flutter_local_notifications has one platform tap handler. Reuse this
@@ -72,20 +81,6 @@ class DownloadNotifications {
     final initialized = await plugin.initialize(
       settings: settings,
       onDidReceiveNotificationResponse: (response) {
-        if (response.payload == autoBackupFailurePayload) {
-          _autoBackupLaunchCaptured = true;
-          // An already initialized engine can receive a tap while the UI is
-          // still starting. Retain it until the navigation listener accepts it.
-          _launchPayload = autoBackupFailurePayload;
-        }
-        if (_isMiteMiteSummary(response.id, response.payload)) {
-          unawaited(
-            _dismissMiteMiteGroup(
-              plugin,
-              SyncNotificationIntent.tryParse(response.payload)!.destination,
-            ),
-          );
-        }
         if (!_tapController.isClosed) {
           _tapController.add(response.payload ?? response.id.toString());
         }
@@ -95,54 +90,62 @@ class DownloadNotifications {
       throw StateError('Native notification initialization failed');
     }
     _flutterLocalNotificationsPlugin = plugin;
-    if (platform == AppPlatform.android) {
-      await _captureAndroidLaunchNotification(plugin);
-    }
     _isInitialized = true;
   }
 
-  /// An Android engine started by work can initialize before an Activity has
-  /// a launch intent. Recheck after the Activity attaches.
-  Future<void> captureAndroidLaunchNotification({
-    required int activityId,
-  }) async {
-    if (platform != AppPlatform.android) return;
-    if (_androidActivityId != activityId) {
-      if (_androidActivityId != null) _autoBackupLaunchCaptured = false;
-      _androidActivityId = activityId;
+  /// Start the UI's native ingress without making notification posting wait
+  /// for the navigation channel to answer.
+  Future<void> initializeNavigationTaps() async {
+    if (platform != AppPlatform.android || _disposed) return;
+    if (_navigationTapInitialization case final pending?) return pending;
+
+    final initialization = _initializeNavigationTaps();
+    _navigationTapInitialization = initialization;
+    try {
+      await initialization;
+    } catch (_) {
+      _navigationTapInitialization = null;
+      rethrow;
     }
-    if (_initialization case final pending?) await pending;
-    if (!_isInitialized) return;
-    await _captureAndroidLaunchNotification(
-      _flutterLocalNotificationsPlugin!,
-      notify: true,
-    );
   }
 
-  Future<void> _captureAndroidLaunchNotification(
-    FlutterLocalNotificationsPlugin plugin, {
-    bool notify = false,
-  }) async {
-    final launch = await plugin.getNotificationAppLaunchDetails();
-    if (!(launch?.didNotificationLaunchApp ?? false)) return;
-    final response = launch?.notificationResponse;
-    final payload = response?.payload;
-    if (payload == null) return;
-    if (payload == autoBackupFailurePayload) {
-      if (_autoBackupLaunchCaptured) return;
-      _autoBackupLaunchCaptured = true;
-    } else {
-      if (payload == _lastCapturedLaunchPayload) return;
-      _lastCapturedLaunchPayload = payload;
+  Future<void> _initializeNavigationTaps() async {
+    await initialize();
+    if (_disposed) return;
+    final plugin = _flutterLocalNotificationsPlugin!;
+    if (!_listeningForNavigationTaps) {
+      _listeningForNavigationTaps = true;
+      _navigationTapChannel.setMethodCallHandler((call) async {
+        if (call.method != 'available') throw MissingPluginException();
+        await _captureNavigationTaps(plugin);
+      });
     }
-    _launchPayload = payload;
-    if (_isMiteMiteSummary(response?.id, payload)) {
-      await _dismissMiteMiteGroup(
-        plugin,
-        SyncNotificationIntent.tryParse(payload)!.destination,
-      );
+    await _captureNavigationTaps(plugin);
+  }
+
+  Future<void> _captureNavigationTaps(
+    FlutterLocalNotificationsPlugin plugin,
+  ) async {
+    // Native reads drain a single queue, even when startup and a live signal
+    // both request the same pending delivery.
+    final taps = await _navigationTapChannel
+        .invokeListMethod<Map<Object?, Object?>>('takePending')
+        .onError<MissingPluginException>((_, _) => null);
+    if (_disposed || taps == null || taps.isEmpty) return;
+    for (final tap in taps) {
+      final payload = tap['payload'];
+      if (payload is! String) continue;
+      if (_isMiteMiteSummary(tap['id'] as int?, payload)) {
+        unawaited(
+          _dismissMiteMiteGroup(
+            plugin,
+            SyncNotificationIntent.tryParse(payload)!.destination,
+          ),
+        );
+      }
+      _navigationTaps.add(payload);
     }
-    if (notify && !_tapController.isClosed) _tapController.add(payload);
+    navigationTapChanges.value++;
   }
 
   static bool _isMiteMiteEvent(ActiveNotification notice) =>
@@ -633,6 +636,11 @@ class DownloadNotifications {
   }
 
   void dispose() {
+    _disposed = true;
+    if (_listeningForNavigationTaps) {
+      _navigationTapChannel.setMethodCallHandler(null);
+    }
+    navigationTapChanges.dispose();
     unawaited(_tapController.close());
   }
 }

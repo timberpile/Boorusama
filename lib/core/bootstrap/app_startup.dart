@@ -7,7 +7,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../app_scope.dart';
 import '../backups/export_import/import/import_recovery_gate.dart';
 import '../backups/mitemite/background_sync.dart';
-import '../downloads/background/providers.dart';
 import '../router.dart';
 import 'bootstrap_host.dart';
 import 'production_boorusama_bootstrap.dart';
@@ -107,16 +106,6 @@ class _AndroidRuntime {
   Future<void> _activateUi(int id) async {
     try {
       final scope = await _scope;
-      if (_activity != id) return;
-      final container = scope.active;
-      if (container != null) {
-        unawaited(
-          container
-              .read(downloadNotificationsProvider)
-              .captureAndroidLaunchNotification(activityId: id)
-              .catchError((Object _) {}),
-        );
-      }
       if (_activity != id) return;
       await bootstrap.activateAndroidUi(scope.runtime);
     } catch (_) {

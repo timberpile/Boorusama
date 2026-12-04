@@ -23,6 +23,7 @@ import 'package:boorusama/core/backups/mitemite/notification_intent.dart';
 import 'package:boorusama/core/search/following_topics/src/pages/following_topics_page.dart';
 
 import '../../../application/support/headless_app_harness.dart';
+import '../../../support/navigation_notification_channel.dart';
 import '../../../application/support/fake_image_dio.dart';
 
 import 'package:boorusama/core/bookmarks/src/data/providers.dart';
@@ -1608,6 +1609,8 @@ void main() {
             destination: destination,
             event: syncDigest(syncJsonBytes([destination.name, coldLaunch])),
           ).payload;
+          final ingress = NavigationNotificationChannel();
+          if (coldLaunch) ingress.enqueue(firstPayload);
           const channel = MethodChannel(
             'dexterous.com/flutter/local_notifications',
           );
@@ -1621,17 +1624,6 @@ void main() {
                 'initialize' ||
                 'areNotificationsEnabled' ||
                 'requestNotificationsPermission' => true,
-                'getNotificationAppLaunchDetails' =>
-                  coldLaunch
-                      ? {
-                          'notificationLaunchedApp': true,
-                          'notificationResponse': {
-                            'notificationId': 1,
-                            'notificationResponseType': 0,
-                            'payload': firstPayload,
-                          },
-                        }
-                      : null,
                 _ => null,
               };
             },
@@ -1738,17 +1730,7 @@ void main() {
               findsNothing,
               reason: 'Discovery is not a foreground toast',
             );
-            await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-              channel.name,
-              const StandardMethodCodec().encodeMethodCall(
-                MethodCall('didReceiveNotificationResponse', {
-                  'notificationId': 1,
-                  'notificationResponseType': 0,
-                  'payload': firstPayload,
-                }),
-              ),
-              (_) {},
-            );
+            await ingress.tap(firstPayload);
           }
           await pumpIO(
             tester,
@@ -1813,17 +1795,7 @@ void main() {
             );
           }
 
-          await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-            channel.name,
-            const StandardMethodCodec().encodeMethodCall(
-              const MethodCall('didReceiveNotificationResponse', {
-                'notificationId': 0x14400000,
-                'notificationResponseType': 0,
-                'payload': 'mitemite:bookmarks',
-              }),
-            ),
-            (_) {},
-          );
+          await ingress.tap('mitemite:bookmarks', id: 0x14400000);
           await pumpIO(
             tester,
             () => find.text('Bookmark Groups').evaluate().isNotEmpty,

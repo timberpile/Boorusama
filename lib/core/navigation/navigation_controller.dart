@@ -52,10 +52,24 @@ class NavigationController extends Notifier<NavigationPreferences> {
   }
 
   var _selecting = false;
+  bool get selecting => _selecting;
+  final readinessChanges = ValueNotifier(0);
+  final userNavigation = ValueNotifier(0);
+
+  void supersedeNotificationNavigation() => userNavigation.value++;
+
+  void notifyNavigationReadinessChanged() => readinessChanges.value++;
+
+  void _finishSelection() {
+    _selecting = false;
+    notifyNavigationReadinessChanged();
+  }
 
   @override
   NavigationPreferences build() {
     ref.onDispose(bindingChanges.dispose);
+    ref.onDispose(readinessChanges.dispose);
+    ref.onDispose(userNavigation.dispose);
     final store = ref.read(miscDataStoreProvider);
     var collapsed = <String>{};
     try {
@@ -78,6 +92,7 @@ class NavigationController extends Notifier<NavigationPreferences> {
     Uri? location,
     Object? extra,
   }) async {
+    supersedeNotificationNavigation();
     final registry = binding;
     if (registry == null ||
         _selecting ||
@@ -98,7 +113,7 @@ class NavigationController extends Notifier<NavigationPreferences> {
       }
       return accepted;
     } finally {
-      _selecting = false;
+      _finishSelection();
     }
   }
 
@@ -118,33 +133,37 @@ class NavigationController extends Notifier<NavigationPreferences> {
   }
 
   Future<bool> openAppRoot(AppDestination destination) async {
-    final id = DestinationId.app(destination);
+    supersedeNotificationNavigation();
+    final generation = userNavigation.value;
+    final result = await openNotificationRoot(
+      destination,
+      current: () => userNavigation.value == generation,
+      ready: () => true,
+    );
+    return result.status == RootOpenStatus.applied;
+  }
+
+  Future<RootOpenResult> openNotificationRoot(
+    AppDestination destination, {
+    required bool Function() current,
+    required bool Function() ready,
+  }) async {
     final registry = binding;
-    if (registry == null || _selecting) return false;
-    _selecting = true;
-    try {
-      final hadSelection = ref.read(navigationChromeProvider).selectionActive;
-      var accepted = await registry.openRoot(
-        id,
-      );
-      if (!accepted &&
-          hadSelection &&
-          !ref.read(navigationChromeProvider).selectionActive) {
-        accepted = await registry.openRoot(
-          id,
-        );
-      }
-      if (accepted) {
-        ref.read(destinationRootRequestsProvider.notifier).request(id);
-        // Keep external-ingress content suppression active until the real root
-        // browser has replaced its retained Group/search/selection state.
-        await WidgetsBinding.instance.endOfFrame;
-        ref.read(navigationChromeProvider.notifier).show();
-      }
-      return accepted;
-    } finally {
-      _selecting = false;
+    if (registry == null || selecting) {
+      return (status: RootOpenStatus.waiting, blocker: null);
     }
+    final id = DestinationId.app(destination);
+    bool ownsRequest() => identical(binding, registry) && current();
+    final result = await registry.openNotificationRoot(
+      id,
+      current: ownsRequest,
+      ready: () => !selecting && ready(),
+    );
+    if (result.status == RootOpenStatus.applied && ownsRequest()) {
+      ref.read(destinationRootRequestsProvider.notifier).request(id);
+      ref.read(navigationChromeProvider.notifier).show();
+    }
+    return result;
   }
 
   Future<bool> finishBrowseSearch({
@@ -152,6 +171,7 @@ class NavigationController extends Notifier<NavigationPreferences> {
     required Route<dynamic> route,
     required String profileId,
   }) async {
+    supersedeNotificationNavigation();
     final registry = binding;
     final target = DestinationId.browse(profileId);
     if (registry == null ||
@@ -181,7 +201,7 @@ class NavigationController extends Notifier<NavigationPreferences> {
       await ref.read(currentBooruConfigProvider.notifier).update(config);
       return true;
     } finally {
-      _selecting = false;
+      _finishSelection();
     }
   }
 
