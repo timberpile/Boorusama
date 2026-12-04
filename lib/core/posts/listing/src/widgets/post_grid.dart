@@ -35,6 +35,8 @@ import '../../../../configs/search/types.dart';
 import '../../../../errors/providers.dart';
 import '../../../../settings/providers.dart';
 import '../../../post/types.dart';
+import '../../../filter/src/widgets/media_filter_view.dart';
+import '../../../../search/options/media_search_controls.dart';
 import '../../widgets.dart';
 import '../_internal/raw_post_grid.dart';
 import '../_internal/sliver_post_grid.dart';
@@ -143,6 +145,9 @@ class _PostGridState<T extends Post> extends ConsumerState<PostGrid<T>> {
 
   @override
   Widget build(BuildContext context) {
+    final mediaScope = MediaFilterScope.maybeOf(context);
+    final collectionControls = mediaScope?.collectionControls ?? false;
+    final localMediaFilter = mediaScope?.localFilter;
     final grid = PerformanceScreenScope(
       screen: PerfScreen.searchGrid,
       priority: 0,
@@ -185,13 +190,19 @@ class _PostGridState<T extends Post> extends ConsumerState<PostGrid<T>> {
           showLoadMoreButton: widget.showLoadMoreButton,
           gridHeader: ValueListenableBuilder(
             valueListenable: widget.controller.errors,
-            builder: (_, errors, _) => errors == null
-                ? widget.header ??
-                      PostGridConfigurationHeader<T>(
-                        controller: widget.controller,
-                        selectionModeController: _selectionModeController,
-                      )
-                : const SizedBox.shrink(),
+            builder: (context, errors, _) {
+              return errors == null
+                  ? widget.header ??
+                        PostGridConfigurationHeader<T>(
+                          controller: widget.controller,
+                          selectionModeController: _selectionModeController,
+                          additionalControls: [
+                            if (collectionControls)
+                              const MediaTimelineControls(),
+                          ],
+                        )
+                  : const SizedBox.shrink();
+            },
           ),
           topPageIndicator: Consumer(
             builder: (_, ref, _) {
@@ -281,6 +292,9 @@ class _PostGridState<T extends Post> extends ConsumerState<PostGrid<T>> {
     );
     return PostGridPrefetch(
       enabled: widget.automaticContinuationEnabled,
+      filterIdentity: localMediaFilter,
+      // A viewer covering an ordinary Post grid can still use its live results.
+      retainDispatchedPages: !widget.controller.retainItemsOnContinuationError,
       scrollOnly:
           !widget.fillShortPages &&
           ref.watchConfigAuth.booruType == BooruType.rule34video,
@@ -641,7 +655,9 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
             ),
             axis: axis,
             postCount: controller.total,
-            counterLabel: counterLabel?.call(controller),
+            counterLabel: controller.hasLocalMediaFilter
+                ? context.t.posts.counter(n: controller.visibleCount)
+                : counterLabel?.call(controller),
             showCounter: showCounter,
             initiallyExpanded: axis == Axis.vertical || (expand ?? false),
             onExpansionChanged: axis == Axis.vertical

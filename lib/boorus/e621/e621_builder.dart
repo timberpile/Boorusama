@@ -125,8 +125,7 @@ class E621SearchPage extends ConsumerWidget {
 
     return SearchPageScaffold(
       params: params,
-      fetcher: (page, controller) =>
-          postRepo.getPostsFromController(controller.tagSet, page),
+      fetcher: (page, tags) => postRepo.getPostsFromController(tags, page),
     );
   }
 }

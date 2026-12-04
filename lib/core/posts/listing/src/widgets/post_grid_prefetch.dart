@@ -16,6 +16,8 @@ class PostGridPrefetch extends StatefulWidget {
     required this.child,
     this.enabled = true,
     this.scrollOnly = false,
+    this.filterIdentity,
+    this.retainDispatchedPages = false,
     this.onHidden,
     this.canContinue,
     super.key,
@@ -25,6 +27,8 @@ class PostGridPrefetch extends StatefulWidget {
   final Widget child;
   final bool enabled;
   final bool scrollOnly;
+  final Object? filterIdentity;
+  final bool retainDispatchedPages;
   final VoidCallback? onHidden;
   final bool Function()? canContinue;
   @override
@@ -88,6 +92,11 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
       _scrollDemand = false;
       _automaticRequest = null;
       _attach();
+      _schedule();
+    }
+    if (widget.filterIdentity != oldWidget.filterIdentity) {
+      _layoutRequests = 0;
+      _scrollDemand = false;
       _schedule();
     }
     if (widget.enabled && !oldWidget.enabled) {
@@ -180,17 +189,20 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
     return false;
   }
 
+  bool _isCurrentTimeline() =>
+      mounted &&
+      widget.enabled &&
+      _attached &&
+      _foreground &&
+      _navigationActive &&
+      (_route?.isCurrent ?? true) &&
+      !widget.controller.refreshing &&
+      widget.controller.pageMode == PageMode.infinite;
+
   bool _canStart() {
-    if (!mounted ||
-        !widget.enabled ||
-        !_attached ||
-        !_foreground ||
-        !_navigationActive ||
-        !(_route?.isCurrent ?? true) ||
-        widget.controller.refreshing ||
+    if (!_isCurrentTimeline() ||
         !widget.controller.hasMore ||
         widget.controller.errors.value != null ||
-        widget.controller.pageMode != PageMode.infinite ||
         !(widget.canContinue?.call() ?? true) ||
         widget.scrollController.positions.length != 1 ||
         (widget.scrollOnly && !_scrollDemand)) {
@@ -223,6 +235,11 @@ class _PostGridPrefetchState extends State<PostGridPrefetch>
                 identical(controller, widget.controller) &&
                 identical(scrollController, widget.scrollController) &&
                 _canStart(),
+            canAdmit: () =>
+                mounted &&
+                identical(controller, widget.controller) &&
+                identical(scrollController, widget.scrollController) &&
+                (widget.retainDispatchedPages || _isCurrentTimeline()),
           )
           .whenComplete(() {
             if (identical(_automaticRequest, request)) _automaticRequest = null;

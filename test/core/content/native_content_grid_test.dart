@@ -207,6 +207,31 @@ void main() {
     ]);
   });
 
+  test('native continuation consumes the dispatch gate exactly once', () async {
+    var grant = true;
+    final requested = <int>[];
+    final controller = NativeContentController(
+      access: workAccess(),
+      current: () => true,
+      fetchPage: (page) async {
+        requested.add(page);
+        return NativeContentPage(
+          entries: [entry(100 + page)],
+          hasMore: page == 1,
+        );
+      },
+    );
+    addTearDown(controller.dispose);
+    await controller.refresh();
+    controller.addListener(() {
+      if (controller.loadingMore) grant = false;
+    });
+    await controller.fetchMore(canStart: () => grant);
+    expect(requested, [1, 2]);
+    expect(controller.entries, hasLength(2));
+    expect(controller.hasMore, isFalse);
+  });
+
   test('revocation and delayed dispatch do not issue a request under another actor', () async {
     var current = true;
     var allowed = true;

@@ -28,6 +28,8 @@ import '../../../selected_tags/types.dart';
 import '../routes/params.dart';
 import '../types/search_bar_position.dart';
 import 'search_controller.dart';
+import '../../../../posts/filter/src/widgets/media_filter_view.dart';
+import '../../../options/media_filter_query.dart';
 
 typedef IndexedSelectableSearchWidgetBuilder<T extends Post> = Widget Function(
   BuildContext context,
@@ -98,7 +100,7 @@ class RawSearchPageScaffold<T extends Post> extends ConsumerStatefulWidget {
 
   final PostsOrErrorCore<T> Function(
     int page,
-    SelectedTagController selectedTagController,
+    SearchTagSet selectedTags,
   )
   fetcher;
 
@@ -563,42 +565,48 @@ class _SearchPageScaffoldState<T extends Post>
       onNotification: _onResultScroll,
       child: ValueListenableBuilder(
         valueListenable: _controller.tagString,
-        builder: (context, query, _) => widget.nativeResultBuilder != null
-            ? widget.nativeResultBuilder!(
+        builder: (context, query, _) {
+          final media = MediaFilterScope.maybeOf(context);
+          final terms = media?.nativeTerms ?? const <String>[];
+          final requestTags = withMediaFilterTerms(
+            _tagsController.tagSet.clone(),
+            terms,
+          );
+          if (terms.isNotEmpty) _useRoutePosition = false;
+          final restorePosition = _useRoutePosition;
+          final native = widget.nativeResultBuilder;
+          if (native != null) {
+            return native(
+              context,
+              query,
+              restorePosition ? widget.initialPage ?? 1 : 1,
+              restorePosition ? widget.initialScrollPosition : null,
+              restorePosition && widget.initialPage != null
+                  ? PageMode.paginated
+                  : null,
+              widget.resultHeader,
+              leadingSliver,
+            );
+          }
+          return PostScope(
+            key: ValueKey((query, terms.join(' '))),
+            cancelRefreshRequests: widget.siteLocal || terms.isNotEmpty,
+            retainItemsOnRefresh: widget.retainResultsOnRefresh,
+            fetcher: (page) => widget.fetcher(page, requestTags),
+            pageMode: restorePosition && widget.initialPage != null
+                ? PageMode.paginated
+                : null,
+            initialPage: restorePosition ? widget.initialPage : null,
+            builder: (context, controller) {
+              _setupPostControllerListener(controller);
+              return _buildDefaultSearchResults(
                 context,
-                query,
-                _useRoutePosition ? widget.initialPage ?? 1 : 1,
-                _useRoutePosition ? widget.initialScrollPosition : null,
-                _useRoutePosition && widget.initialPage != null
-                    ? PageMode.paginated
-                    : null,
-                widget.resultHeader,
+                controller,
                 leadingSliver,
-              )
-            : PostScope(
-                // Each applied query owns its requests and pagination. Replacing this
-                // scope logically cancels old work without waiting for the server.
-                key: ValueKey(query),
-                cancelRefreshRequests: widget.siteLocal,
-                retainItemsOnRefresh: widget.retainResultsOnRefresh,
-                fetcher: (page) => widget.fetcher(
-                  page,
-                  _controller.tagsController,
-                ),
-                pageMode: _useRoutePosition && widget.initialPage != null
-                    ? PageMode.paginated
-                    : null,
-                initialPage: _useRoutePosition ? widget.initialPage : null,
-                builder: (context, controller) {
-                  // Hacky way to get the controller
-                  _setupPostControllerListener(controller);
-                  return _buildDefaultSearchResults(
-                    context,
-                    controller,
-                    leadingSliver,
-                  );
-                },
-              ),
+              );
+            },
+          );
+        },
       ),
     );
   }

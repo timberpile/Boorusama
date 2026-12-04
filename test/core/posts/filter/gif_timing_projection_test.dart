@@ -1,0 +1,119 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:boorusama/core/configs/config/providers.dart';
+import 'package:boorusama/core/images/providers.dart';
+import 'package:boorusama/core/local_media/local_media_library.dart';
+import 'package:boorusama/core/local_media/local_media_models.dart';
+import 'package:boorusama/core/local_media/local_media_providers.dart';
+import 'package:boorusama/core/posts/filter/src/providers/original_gif_timing.dart';
+import 'package:boorusama/core/posts/filter/src/types/gif_timing_projection.dart';
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
+import 'package:boorusama/core/posts/post/types.dart';
+import 'package:cache_manager/cache_manager.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as image;
+
+import '../../../support/fakes/test_post.dart';
+
+void main() {
+  test('uses the sum of explicit delays for one loop', () {
+    final frame = image.Image(width: 16, height: 16);
+    final encoder = image.GifEncoder()
+      ..addFrame(frame, duration: 8)
+      ..addFrame(frame, duration: 21);
+    final bytes = encoder.finish()!;
+    expect(gifTimingFromBytes(bytes), closeTo(.29, .0001));
+    expect(
+      gifTimingFromBytes(Uint8List.sublistView(bytes, 0, bytes.length - 1)),
+      isNull,
+    );
+
+    final ambiguous = image.GifEncoder()
+      ..addFrame(frame, duration: 0)
+      ..addFrame(frame, duration: 21);
+    expect(gifTimingFromBytes(ambiguous.finish()!), isNull);
+  });
+
+  test(
+    'reads a library original and only reads committed GIFs from the cache',
+    () async {
+      final root = await Directory.systemTemp.createTemp('gif-timing');
+      addTearDown(() => root.delete(recursive: true));
+      final libraryRoot = await Directory('${root.path}/library').create();
+      final library = await LocalMediaLibrary.open(libraryRoot);
+      addTearDown(library.close);
+      final cache = DefaultImageCacheManager(
+        cacheRootPathProvider: () => '${root.path}/cache',
+      );
+      addTearDown(cache.dispose);
+      final container = ProviderContainer(
+        overrides: [
+          localMediaLibraryProvider.overrideWith((_) => Future.value(library)),
+          defaultImageCacheManagerProvider.overrideWithValue(cache),
+          orderedProfileConfigsProvider.overrideWithValue(const []),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final frame = image.Image(width: 16, height: 16);
+      final bytes =
+          (image.GifEncoder()
+                ..addFrame(frame, duration: 9)
+                ..addFrame(frame, duration: 40))
+              .finish()!;
+      final result = await library.import(
+        Stream.value(bytes),
+        inspect: (_, _) async => (width: 16, height: 16, durationMs: null),
+        cancellation: LocalMediaCancellation(),
+        budget: LocalMediaImportBudget(),
+        clock: () => DateTime.utc(2026),
+      );
+      expect(result, LocalMediaImportResult.imported);
+      expect(
+        await readOriginalGifTiming(
+          container.read,
+          library.list().single.toPost(),
+        ),
+        closeTo(.49, .0001),
+      );
+
+      const original = 'https://test.invalid/original.gif';
+      final remote = TestPost(id: 1, originalImageUrl: original);
+      expect(await readOriginalGifTiming(container.read, remote), isNull);
+      expect((await cache.getStats()).retainedFileCount, 0);
+      await cache.saveFile(cache.generateCacheKey(original), bytes);
+      expect(
+        await readOriginalGifTiming(container.read, remote),
+        closeTo(.49, .0001),
+      );
+    },
+  );
+
+  test('a cleared projection ignores an in-flight lookup', () async {
+    final post = TestPost(id: 1).withDetailFacts(
+      const PostDetailFacts(originalFormat: 'gif'),
+    );
+    const filter = PostMediaFilter(minimumSeconds: 2);
+    final obsolete = Completer<double?>();
+    var updates = 0;
+    final projection = GifTimingProjection(
+      (_) => obsolete.future,
+      () => updates++,
+    );
+    projection.update(filter, [post]);
+    expect(
+      filter.matches(post, gifSeconds: projection.secondsFor(post)),
+      isTrue,
+    );
+    projection.clear();
+    obsolete.complete(1);
+    await Future<void>.value();
+    expect(updates, 0);
+    expect(projection.secondsFor(post), isNull);
+    expect(filter.matches(post, gifSeconds: 1), isFalse);
+    expect(filter.matches(post, gifSeconds: 3), isTrue);
+  });
+}

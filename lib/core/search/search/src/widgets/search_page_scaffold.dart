@@ -1,3 +1,7 @@
+import '../../../../posts/filter/src/types/post_media_filter.dart';
+import '../../../../posts/filter/src/widgets/media_filter_view.dart';
+import '../../../options/media_filter_query.dart';
+
 import 'dart:async';
 
 import '../../../../selection/ordered_selection_controller.dart';
@@ -106,7 +110,7 @@ class SearchPageScaffold<T extends Post> extends ConsumerStatefulWidget {
   extraHeaders;
   final PostsOrErrorCore<T> Function(
     int page,
-    SelectedTagController selectedTagController,
+    SearchTagSet selectedTags,
   )
   fetcher;
   final List<TextMatcher>? textMatchers;
@@ -148,6 +152,8 @@ class _SearchPageScaffoldState<T extends Post>
   late final SearchAutoCommit _autoCommit;
   final _topicFeedback = ValueNotifier<String?>(null);
 
+  var _mediaFilter = const PostMediaFilter();
+
   @override
   void initState() {
     super.initState();
@@ -185,7 +191,8 @@ class _SearchPageScaffoldState<T extends Post>
         if (!mounted) return;
         if ((session?.closeOnClear ?? false) &&
             _controller.tagString.value.isNotEmpty &&
-            _tagsController.tags.isEmpty) {
+            _tagsController.tags.isEmpty &&
+            !_mediaFilter.isActive) {
           final route = ModalRoute.of(context);
           if (route != null &&
               route.isCurrent &&
@@ -403,162 +410,190 @@ class _SearchPageScaffoldState<T extends Post>
     );
 
     final nativeResults = widget.nativeResultBuilder;
-    return PostSearchActionsScope(
-      actions: actions,
-      child: RawSearchPageScaffold(
-        fetcher: widget.fetcher,
-        params: widget.params,
-        tagsController: _tagsController,
-        controller: _controller,
-        selectionModeController: _searchModeController,
-        onQueryChanged: (_) => _requestSuggestions(),
-        extraHeaders: widget.extraHeaders,
-        landingView:
-            widget.landingViewBuilder?.call(_controller) ??
-            DefaultMobileSearchLandingView(controller: _controller),
-        itemBuilder: widget.itemBuilder,
-        resultGridBuilder: widget.resultGridBuilder,
-        nativeResultBuilder: nativeResults == null
-            ? null
-            : (context, query, page, position, mode, header, leadingSliver) =>
-                  SearchLinkShareMenu(
-                    profileName: profile.name,
-                    link: BoorusamaSearchLink.fromRaw(
-                      auth: profile.auth,
-                      query: query,
-                    ),
-                    actionBuilder: (context, onShare) => nativeResults(
-                      context,
-                      query,
-                      page,
-                      position,
-                      mode,
-                      header,
-                      leadingSliver,
-                      (
-                        follow: ListenableBuilder(
-                          listenable: _tagsController,
-                          builder: (context, _) => followAction(query),
-                        ),
-                        share: KurumiPopupMenuItem(
-                          title: Text(context.t.post.action.share),
-                          icon: const Icon(Icons.share, size: 18),
-                          onTap: onShare,
-                        ),
+    final search = RawSearchPageScaffold(
+      fetcher: widget.fetcher,
+      params: widget.params,
+      tagsController: _tagsController,
+      controller: _controller,
+      selectionModeController: _searchModeController,
+      onQueryChanged: (_) => _requestSuggestions(),
+      extraHeaders: widget.extraHeaders,
+      landingView:
+          widget.landingViewBuilder?.call(_controller) ??
+          DefaultMobileSearchLandingView(controller: _controller),
+      itemBuilder: widget.itemBuilder,
+      resultGridBuilder: widget.resultGridBuilder,
+      nativeResultBuilder: nativeResults == null
+          ? null
+          : (context, query, page, position, mode, header, leadingSliver) =>
+                SearchLinkShareMenu(
+                  profileName: profile.name,
+                  link: BoorusamaSearchLink.fromRaw(
+                    auth: profile.auth,
+                    query: query,
+                  ),
+                  actionBuilder: (context, onShare) => nativeResults(
+                    context,
+                    query,
+                    page,
+                    position,
+                    mode,
+                    header,
+                    leadingSliver,
+                    (
+                      follow: ListenableBuilder(
+                        listenable: _tagsController,
+                        builder: (context, _) => followAction(query),
+                      ),
+                      share: KurumiPopupMenuItem(
+                        title: Text(context.t.post.action.share),
+                        icon: const Icon(Icons.share, size: 18),
+                        onTap: onShare,
                       ),
                     ),
                   ),
-        searchSuggestions: DefaultSearchSuggestions(
-          multiSelectController: _searchModeController,
-          config: ref.watchConfigAuth,
-          siteLocal: widget.siteLocal,
-        ),
+                ),
+      searchSuggestions: DefaultSearchSuggestions(
+        multiSelectController: _searchModeController,
+        config: ref.watchConfigAuth,
         siteLocal: widget.siteLocal,
-        refreshAtStart: widget.refreshAtStart,
-        retainResultsOnRefresh: widget.retainResultsOnRefresh,
-        gridHeaderBuilder: widget.gridHeaderBuilder,
-        resultHeader: MultiValueListenableBuilder2(
-          first: _controller.tagString,
-          second: _tagsController,
-          builder: (context, value, _) => ValueListenableBuilder(
-            valueListenable: _postController,
-            builder: (context, postController, child) =>
-                widget.showResultHeader && postController != null
-                ? LayoutBuilder(
-                    builder: (context, constraints) => Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: switch (ref
-                                  .watchConfigAuth
-                                  .booruType
-                                  .postCountMethod) {
-                                PostCountMethod.endpoint =>
-                                  ResultHeaderWithProvider(
-                                    selectedTagsString: value,
-                                    onRefresh: null,
-                                    fallback: ResultHeaderFromController(
-                                      controller: postController,
-                                      onRefresh: null,
-                                      hasCount: true,
-                                    ),
-                                  ),
-                                PostCountMethod.search =>
-                                  ResultHeaderFromController(
-                                    controller: postController,
-                                    onRefresh: null,
-                                    hasCount: true,
-                                  ),
-                                PostCountMethod.notSupported =>
-                                  const SizedBox.shrink(),
-                              },
-                            ),
-                            if (!widget.siteLocal)
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth: constraints.maxWidth * 0.55,
-                                ),
-                                child: IntrinsicWidth(
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      SearchLinkShareMenu(
-                                        profileName: ref.watchConfig.name,
-                                        link: switch (_queryStructure) {
-                                          final structure? =>
-                                            BoorusamaSearchLink.fromTags(
-                                              auth: ref.watchConfigAuth,
-                                              tags: structure.typedTags,
+      ),
+      siteLocal: widget.siteLocal,
+      refreshAtStart: widget.refreshAtStart,
+      retainResultsOnRefresh: widget.retainResultsOnRefresh,
+      gridHeaderBuilder: widget.gridHeaderBuilder,
+      resultHeader: MultiValueListenableBuilder2(
+        first: _controller.tagString,
+        second: _tagsController,
+        builder: (context, value, _) => ValueListenableBuilder(
+          valueListenable: _postController,
+          builder: (context, postController, child) =>
+              widget.showResultHeader && postController != null
+              ? LayoutBuilder(
+                  builder: (context, constraints) => Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child:
+                                (MediaFilterScope.maybeOf(context)
+                                        ?.localFilter
+                                        .isActive ??
+                                    false)
+                                ? const SizedBox.shrink()
+                                : switch (ref
+                                      .watchConfigAuth
+                                      .booruType
+                                      .postCountMethod) {
+                                    PostCountMethod.endpoint =>
+                                      ResultHeaderWithProvider(
+                                        selectedTagsString:
+                                            appendMediaFilterTerms(
+                                              value,
+                                              MediaFilterScope.maybeOf(
+                                                    context,
+                                                  )?.nativeTerms ??
+                                                  const [],
                                             ),
-                                          null => BoorusamaSearchLink.fromRaw(
-                                            auth: ref.watchConfigAuth,
-                                            query: value,
-                                          ),
-                                        },
-                                      ),
-                                      Flexible(
-                                        child: ConstrainedBox(
-                                          constraints: BoxConstraints(
-                                            maxWidth:
-                                                constraints.maxWidth * 0.55,
-                                          ),
-                                          child: followAction(value),
+                                        onRefresh: null,
+                                        fallback: ResultHeaderFromController(
+                                          controller: postController,
+                                          onRefresh: null,
+                                          hasCount: true,
                                         ),
                                       ),
-                                    ],
-                                  ),
+                                    PostCountMethod.search =>
+                                      ResultHeaderFromController(
+                                        controller: postController,
+                                        onRefresh: null,
+                                        hasCount: true,
+                                      ),
+                                    PostCountMethod.notSupported =>
+                                      const SizedBox.shrink(),
+                                  },
+                          ),
+                          if (!widget.siteLocal)
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: constraints.maxWidth * 0.55,
+                              ),
+                              child: IntrinsicWidth(
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    SearchLinkShareMenu(
+                                      profileName: ref.watchConfig.name,
+                                      link: switch (_queryStructure) {
+                                        final structure? =>
+                                          BoorusamaSearchLink.fromTags(
+                                            auth: ref.watchConfigAuth,
+                                            tags: structure.typedTags,
+                                          ),
+                                        null => BoorusamaSearchLink.fromRaw(
+                                          auth: ref.watchConfigAuth,
+                                          query: value,
+                                        ),
+                                      },
+                                    ),
+                                    Flexible(
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: constraints.maxWidth * 0.55,
+                                        ),
+                                        child: followAction(value),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                          ],
-                        ),
-                        topicFeedback(value),
-                      ],
-                    ),
-                  )
-                : nativeResults != null
-                ? topicFeedback(value)
-                : const SizedBox.shrink(),
-          ),
+                            ),
+                        ],
+                      ),
+                      topicFeedback(value),
+                    ],
+                  ),
+                )
+              : nativeResults != null
+              ? topicFeedback(value)
+              : const SizedBox.shrink(),
         ),
-        searchRegion:
-            widget.searchRegionBuilder?.call(_postController, _controller) ??
-            DefaultSearchRegion(
-              controller: _controller,
-              siteLocal: widget.siteLocal,
-              initialQuery: widget.initialQuery,
-              fromSearchBar: widget.params.fromSearchBar ?? false,
-              postController: _postController,
+      ),
+      searchRegion:
+          widget.searchRegionBuilder?.call(_postController, _controller) ??
+          DefaultSearchRegion(
+            controller: _controller,
+            siteLocal: widget.siteLocal,
+            initialQuery: widget.initialQuery,
+            fromSearchBar: widget.params.fromSearchBar ?? false,
+            postController: _postController,
+          ),
+      onPostControllerCreated: (controller) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _postController.value = controller;
+          widget.onResultControllerCreated?.call(controller);
+        });
+      },
+    );
+    return MediaFilterView(
+      key: MediaFilterViewKey((profile.id, profile.auth)),
+      nativeTerms: widget.siteLocal || nativeResults != null
+          ? null
+          : (filter) => nativeMediaFilterTerms(
+              profile.search,
+              filter,
+              _controller.tagString.value,
             ),
-        onPostControllerCreated: (controller) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            _postController.value = controller;
-            widget.onResultControllerCreated?.call(controller);
-          });
-        },
+      onApplied: (filter) {
+        _mediaFilter = filter;
+        if (filter.isActive) _controller.didSearchOnce.value = true;
+        _controller.closeEditor();
+      },
+      child: PostSearchActionsScope(
+        actions: actions,
+        child: search,
       ),
     );
   }
@@ -578,11 +613,7 @@ class DefaultMobileSearchLandingView extends ConsumerWidget {
     child: DefaultSearchLandingChildren(
       notice: notice,
       children: [
-        if (ref
-            .watch(searchCapabilitiesProvider(ref.watchConfigAuth))
-            .options
-            .isNotEmpty)
-          DefaultMobileQueryActionSection(controller: controller),
+        DefaultMobileQueryActionSection(controller: controller),
         DefaultMobileFavoriteTagsSection(controller: controller),
         DefaultMobileSearchHistorySection(controller: controller),
       ],

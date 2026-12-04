@@ -31,8 +31,7 @@ class PixivWorkSearchPage extends ConsumerWidget {
     return SearchPageScaffold<Post>(
       params: params,
       textMatchers: [?ref.watch(queryMatcherProvider(config.auth))],
-      fetcher: (page, controller) =>
-          compatibility.getPostsFromController(controller.tagSet, page),
+      fetcher: (page, tags) => compatibility.getPostsFromController(tags, page),
       nativeResultBuilder:
           (
             context,

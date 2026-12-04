@@ -12,6 +12,7 @@ import '../../boorus/booru/types.dart';
 import '../../boorus/engine/providers.dart';
 import '../../configs/config/providers.dart';
 import '../../configs/config/types.dart';
+import '../../posts/filter/src/widgets/media_filter_view.dart';
 import '../../tags/autocompletes/types.dart';
 import '../search/src/widgets/search_controller.dart';
 import '../suggestions/providers.dart';
@@ -19,6 +20,8 @@ import '../suggestions/suggestions_notifier.dart';
 import '../suggestions/selected_tag_suggestions.dart';
 import '../suggestions/tag_suggestion_item.dart';
 import 'labels.dart';
+import 'media_search_controls.dart';
+import 'media_search_option.dart';
 import 'catalog/aliases.dart';
 import 'providers.dart';
 import 'search_option.dart';
@@ -182,29 +185,55 @@ class SearchSuggestionPanel extends ConsumerWidget {
         );
       } else {
         final clean = query.trim().replaceFirst(RegExp('^-'), '').toLowerCase();
-        if (!siteLocal && clean.isNotEmpty && !clean.contains(':')) {
+        final media = MediaFilterScope.maybeOf(context);
+        if (clean.isNotEmpty && !clean.contains(':')) {
           final exclude = query.trim().startsWith('-');
+          final replacements = mediaSearchReplacements(media != null);
+          final catalog = mediaSearchCatalog(
+            siteLocal
+                ? const []
+                : ref.watch(searchOptionCatalogProvider(config)),
+            replacements,
+          );
           final matches = matchSearchOptions(
-            options: ref
-                .watch(searchOptionCatalogProvider(config))
-                .where(
-                  (option) => !exclude || option.supportsExclusion,
-                ),
+            options: catalog.values.where(
+              (option) => !exclude || option.supportsExclusion,
+            ),
             query: clean,
             title: (option) => searchOptionTitle(context, option),
-            aliases: searchOptionAliasesFor(config.booruType),
+            aliases: {
+              ...searchOptionAliasesFor(config.booruType),
+              for (final entry in replacements.entries)
+                entry.key: entry.value.key,
+            },
           );
           for (final option in matches.take(3)) {
-            addRow(
-              label: searchOptionTitle(context, option),
-              syntax: '${option.key}:',
-              leading: option.isFree ? const SearchOptionFreeBadge() : null,
-              pick: () {
-                final prefix = exclude ? '-' : '';
-                controller.updateQuery('$prefix${option.key}:');
-                controller.focus.requestFocus();
-              },
-            );
+            if (option is MediaSearchOption && media != null) {
+              addRow(
+                label: searchOptionTitle(context, option),
+                leading: option.isLocalFor(media.filter, media.localPart)
+                    ? const SearchOptionLocalBadge()
+                    : null,
+                pick: () async {
+                  if (await editMediaSearchOption(context, media, option)) {
+                    controller.consumeMediaSuggestion(query);
+                  } else if (context.mounted) {
+                    controller.focus.requestFocus();
+                  }
+                },
+              );
+            } else {
+              addRow(
+                label: searchOptionTitle(context, option),
+                syntax: '${option.key}:',
+                leading: option.isFree ? const SearchOptionFreeBadge() : null,
+                pick: () {
+                  final prefix = exclude ? '-' : '';
+                  controller.updateQuery('$prefix${option.key}:');
+                  controller.focus.requestFocus();
+                },
+              );
+            }
           }
         }
         final tagConfig = tagSuggestionConfig ?? config;

@@ -1,6 +1,9 @@
 import 'dart:math';
 
 import 'package:anchor_ui/anchor_ui.dart';
+
+import '../../../options/media_search_controls.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
@@ -347,7 +350,11 @@ class _CachedFeedFilterBarState extends ConsumerState<CachedFeedFilterBar> {
                   if (postController case final controller?)
                     ListenableBuilder(
                       listenable: controller,
-                      builder: (_, _) => _loadedPostCount(controller.total),
+                      builder: (_, _) => _loadedPostCount(
+                        controller.hasLocalMediaFilter
+                            ? controller.visibleCount
+                            : controller.total,
+                      ),
                     )
                   else
                     _loadedPostCount(widget.snapshots.length),
@@ -391,6 +398,7 @@ class _CachedFeedFilterBarState extends ConsumerState<CachedFeedFilterBar> {
                       _publish();
                     }),
                   ),
+                  const MediaTimelineControls(),
                   if (_published.isActive)
                     Semantics(
                       key: const ValueKey('cached-feed-scope'),

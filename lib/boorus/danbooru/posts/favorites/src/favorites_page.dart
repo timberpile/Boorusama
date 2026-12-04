@@ -1,3 +1,7 @@
+import '../../../../../core/configs/config/types.dart';
+import '../../../../../core/posts/filter/src/widgets/media_filter_view.dart';
+import '../../../../../core/search/options/media_filter_query.dart';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:foundation/widgets.dart';
@@ -47,42 +51,58 @@ class DanbooruFavoritesPageInternal extends ConsumerWidget {
     final query = buildFavoriteQuery(username);
     final postRepo = ref.watch(originAwarePostRepoProvider(config));
 
-    return CustomContextMenuOverlay(
-      child: PostScope(
-        fetcher: (page) => postRepo.getPosts(query, page),
-        builder: (context, controller) => PostGrid(
-          controller: controller,
-          itemBuilder: (context, index, scrollController, useHero) =>
-              DanbooruPostListingContextMenu(
-                index: index,
-                controller: controller,
-                child: DefaultDanbooruImageGridItem(
-                  index: index,
-                  autoScrollController: scrollController,
-                  controller: controller,
-                  useHero: useHero,
-                ),
+    return MediaFilterView(
+      key: MediaFilterViewKey((config.id, config.auth, username)),
+      collectionControls: true,
+      nativeTerms: (filter) =>
+          nativeMediaFilterTerms(config.search, filter, query),
+      child: Builder(
+        builder: (context) {
+          final terms = MediaFilterScope.maybeOf(context)!.nativeTerms;
+          return CustomContextMenuOverlay(
+            child: PostScope(
+              key: ValueKey(terms.join(' ')),
+              cancelRefreshRequests: terms.isNotEmpty,
+              fetcher: (page) => postRepo.getPosts(
+                appendMediaFilterTerms(query, terms),
+                page,
               ),
-          sliverHeaders: [
-            KurumiSliverAppBar(
-              title: Text(context.t.profile.favorites),
-              actions: [
-                IconButton(
-                  icon: const Icon(Symbols.search),
-                  onPressed: () {
-                    goToSearchPage(
-                      ref,
-                      tag: query,
-                    );
-                  },
-                ),
-                const NavigationProfilePicker(favorites: true),
-                const FavoritesPageMenu(),
-              ],
+              builder: (context, controller) => PostGrid(
+                controller: controller,
+                itemBuilder: (context, index, scrollController, useHero) =>
+                    DanbooruPostListingContextMenu(
+                      index: index,
+                      controller: controller,
+                      child: DefaultDanbooruImageGridItem(
+                        index: index,
+                        autoScrollController: scrollController,
+                        controller: controller,
+                        useHero: useHero,
+                      ),
+                    ),
+                sliverHeaders: [
+                  KurumiSliverAppBar(
+                    title: Text(context.t.profile.favorites),
+                    actions: [
+                      IconButton(
+                        icon: const Icon(Symbols.search),
+                        onPressed: () {
+                          goToSearchPage(
+                            ref,
+                            tag: query,
+                          );
+                        },
+                      ),
+                      const NavigationProfilePicker(favorites: true),
+                      const FavoritesPageMenu(),
+                    ],
+                  ),
+                  const SliverSizedBox(height: 5),
+                ],
+              ),
             ),
-            const SliverSizedBox(height: 5),
-          ],
-        ),
+          );
+        },
       ),
     );
   }

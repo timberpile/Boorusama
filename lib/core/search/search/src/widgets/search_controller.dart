@@ -87,6 +87,12 @@ class SearchPageController extends ChangeNotifier {
     }
   }
 
+  void consumeMediaSuggestion(String draft) {
+    if (textController.text != draft) return;
+    _finishInput();
+    closeEditor();
+  }
+
   void closeEditor() {
     cancelEdit();
     focus.unfocus();

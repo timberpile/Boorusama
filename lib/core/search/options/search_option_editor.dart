@@ -6,7 +6,9 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../../configs/config/types.dart';
 import '../../configs/manage/providers.dart';
+import '../../posts/filter/src/widgets/media_filter_view.dart';
 import 'labels.dart';
+import 'media_search_option.dart';
 import 'search_modal_back_handler.dart';
 import 'search_option.dart';
 import 'search_option_choices.dart';
@@ -18,6 +20,7 @@ Future<String?> showSearchOptionEditor(
   required SearchOption option,
   String? initialValue,
   bool exclude = false,
+  MediaFilterScope? media,
 }) {
   final container = ProviderScope.containerOf(context, listen: false);
   final config = container.read(currentReadOnlyBooruConfigAuthProvider);
@@ -38,6 +41,7 @@ Future<String?> showSearchOptionEditor(
             initialValue: initialValue,
             exclude: exclude,
             config: config,
+            media: media,
           ),
         ),
       ),
@@ -48,10 +52,31 @@ Future<String?> showSearchOptionEditor(
 class SearchOptionFreeBadge extends StatelessWidget {
   const SearchOptionFreeBadge({super.key});
   @override
+  Widget build(BuildContext context) => _SearchOptionBadge(
+    label: context.t.search_options.free,
+    hint: context.t.search_options.free_hint,
+  );
+}
+
+class SearchOptionLocalBadge extends StatelessWidget {
+  const SearchOptionLocalBadge({super.key});
+  @override
+  Widget build(BuildContext context) => _SearchOptionBadge(
+    label: context.t.search_options.local_filter.toUpperCase(),
+    hint: context.t.search_options.local_filter_help,
+  );
+}
+
+class _SearchOptionBadge extends StatelessWidget {
+  const _SearchOptionBadge({required this.label, required this.hint});
+  final String label;
+  final String hint;
+
+  @override
   Widget build(BuildContext context) {
     final colors = Kurumi.themeOf(context).colorScheme;
     return Tooltip(
-      message: context.t.search_options.free_hint,
+      message: hint,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
         decoration: BoxDecoration(
@@ -59,7 +84,7 @@ class SearchOptionFreeBadge extends StatelessWidget {
           borderRadius: BorderRadius.circular(4),
         ),
         child: Text(
-          context.t.search_options.free,
+          label,
           style: Kurumi.themeOf(context).textTheme.labelSmall?.copyWith(
             fontSize: 9,
             fontWeight: FontWeight.w700,
@@ -79,12 +104,14 @@ class SearchOptionEditor extends StatefulWidget {
     this.initialValue,
     this.exclude = false,
     this.config,
+    this.media,
     super.key,
   });
   final SearchOption option;
   final String? initialValue;
   final bool exclude;
   final BooruConfigAuth? config;
+  final MediaFilterScope? media;
   @override
   State<SearchOptionEditor> createState() => _SearchOptionEditorState();
 }
@@ -101,6 +128,19 @@ class _SearchOptionEditorState extends State<SearchOptionEditor> {
   Widget build(BuildContext context) {
     final t = context.t.search_options;
     final option = widget.option;
+    final mediaScope = widget.media;
+    final mediaOption = option is MediaSearchOption ? option : null;
+    final hasDraftValue =
+        _value.isNotEmpty &&
+        (mediaOption == null || !const {'>=', '<=', '..'}.contains(_value));
+    final showLocal =
+        mediaOption != null &&
+        mediaScope != null &&
+        mediaOption.isLocalFor(
+          mediaScope.filter,
+          mediaScope.localPart,
+          draft: _query,
+        );
     final media = MediaQuery.of(context);
     final insets = media.viewInsets.bottom;
     final height = ((media.size.height - insets - media.padding.vertical) * 0.9)
@@ -124,6 +164,7 @@ class _SearchOptionEditorState extends State<SearchOptionEditor> {
                     ),
                   ),
                   if (option.isFree) const SearchOptionFreeBadge(),
+                  if (showLocal) const SearchOptionLocalBadge(),
                   IconButton(
                     tooltip: t.cancel,
                     onPressed: () => Navigator.of(context).pop(),
@@ -163,8 +204,16 @@ class _SearchOptionEditorState extends State<SearchOptionEditor> {
                 style: Kurumi.themeOf(context).textTheme.labelSmall,
               ),
               const SizedBox(height: 4),
-              SelectableText(_query ?? '${option.key}:…'),
-              if (_value.isNotEmpty && _query == null)
+              SelectableText(
+                mediaOption == null
+                    ? _query ?? '${option.key}:…'
+                    : switch (_query) {
+                        null => '…',
+                        'all' => context.t.bookmark.groups.all,
+                        final value => mediaOption.displayValue(value),
+                      },
+              ),
+              if (hasDraftValue && _query == null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
@@ -187,6 +236,13 @@ class _SearchOptionEditorState extends State<SearchOptionEditor> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
+                  if (mediaOption != null &&
+                      widget.initialValue != null &&
+                      widget.initialValue != 'all')
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop('all'),
+                      child: Text(context.t.generic.action.clear),
+                    ),
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
                     child: Text(t.cancel),

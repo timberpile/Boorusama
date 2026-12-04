@@ -1,3 +1,5 @@
+import '../../../../posts/filter/src/widgets/media_filter_view.dart';
+
 import '../../../../../boorus/rule34video/rule34video_repository.dart';
 
 import '../../../../configs/config/providers.dart';
@@ -998,16 +1000,23 @@ class _TopicFeedPageState extends ConsumerState<TopicFeedPage> with RouteAware {
                               ),
                             ],
                           )
-                        : _CachedFeedGrid(
-                            key: _gridKey,
-                            filter: _filter,
-                            filterHeader: filterBar!,
-                            feed: feed,
-                            config: config,
-                            sources: sources,
-                            onHistoryIncomplete: (value) {
-                              if (mounted) _incompleteHistory.value = value;
-                            },
+                        : MediaFilterView(
+                            key: MediaFilterViewKey((
+                              feed.id,
+                              config.id,
+                              config.auth,
+                            )),
+                            child: _CachedFeedGrid(
+                              key: _gridKey,
+                              filter: _filter,
+                              filterHeader: filterBar!,
+                              feed: feed,
+                              config: config,
+                              sources: sources,
+                              onHistoryIncomplete: (value) {
+                                if (mounted) _incompleteHistory.value = value;
+                              },
+                            ),
                           ),
                   ),
                 ],

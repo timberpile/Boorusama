@@ -29,6 +29,52 @@ import 'support/fake_booru_backend.dart';
 import 'support/headless_app_harness.dart';
 
 void main() {
+  testWidgets('Browse exposes duration through the existing Search Options', (
+    tester,
+  ) async {
+    final harness = await HeadlessAppHarness.mount(
+      tester,
+      viewportSize: kMobileViewport,
+    );
+    await harness.pumpUntilFound(tester, postTile(101));
+    await harness.settle(tester);
+    final grid = postController(tester);
+    expect(find.byKey(const ValueKey('timeline-media-duration')), findsNothing);
+    expect(find.byTooltip('Media filters'), findsNothing);
+
+    final app = AppFlowDriver(tester: tester, harness: harness);
+    await app.openSearch();
+    final strings = appStrings(tester).search_options;
+    await tester.tap(find.byTooltip(strings.title));
+    await harness.settle(tester);
+    expect(find.text('Media filters'), findsNothing);
+    await tester.tap(find.byTooltip(strings.all_options));
+    await harness.settle(tester);
+    final duration = find.byKey(
+      const ValueKey('search-option.catalog.duration'),
+    );
+    await tester.scrollUntilVisible(
+      duration,
+      180,
+      scrollable: find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(duration);
+    await harness.settle(tester);
+    expect(find.byKey(const ValueKey('media-minimum')).last, findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, strings.cancel));
+    await harness.settle(tester);
+    await tester.binding.handlePopRoute();
+    await harness.settle(tester);
+    await tester.binding.handlePopRoute();
+    await harness.settle(tester);
+    expect(postController(tester), same(grid));
+  });
+
   testWidgets('viewer Back restores the original bar with route progress', (
     tester,
   ) async {

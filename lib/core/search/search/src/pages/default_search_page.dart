@@ -27,8 +27,8 @@ class DefaultSearchPage extends ConsumerWidget {
           ref.watchConfigAuth.booruType == BooruType.rule34video,
       params: params,
       textMatchers: [?ref.watch(queryMatcherProvider(ref.watchConfigAuth))],
-      fetcher: (page, controler) => postRepo.getPostsFromController(
-        controler.tagSet,
+      fetcher: (page, tags) => postRepo.getPostsFromController(
+        tags,
         page,
       ),
     );

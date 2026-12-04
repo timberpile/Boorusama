@@ -10,12 +10,15 @@ import '../../../boorus/rule34video/search/options.dart';
 import '../../cache/providers.dart';
 import '../../configs/config/providers.dart';
 import '../../configs/config/types.dart';
+import '../../posts/filter/src/widgets/media_filter_view.dart';
 import '../search/src/widgets/search_controller.dart';
 import '../search/src/widgets/search_landing_viewport.dart';
 import 'catalog/aliases.dart';
 import 'search_option_choices.dart';
 import 'collapsible_search_section.dart';
 import 'labels.dart';
+import 'media_search_controls.dart';
+import 'media_search_option.dart';
 import 'option_query_value.dart';
 import 'providers.dart';
 import 'search_modal_back_handler.dart';
@@ -28,6 +31,11 @@ Future<void> editSearchOption(
   required SearchOption option,
   SearchOptionContext? initial,
 }) async {
+  if (option is MediaSearchOption) {
+    final media = MediaFilterScope.maybeOf(context);
+    if (media != null) await editMediaSearchOption(context, media, option);
+    return;
+  }
   if (option.kind == SearchOptionKind.native) {
     controller.tapRawMetaTag(option.key);
     return;
@@ -83,8 +91,11 @@ class SearchOptionsSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final config = this.config ?? ref.watchConfigAuth;
-    final capabilities = ref.watch(searchCapabilitiesProvider(config));
-    final catalog = ref.watch(searchOptionCatalogProvider(config));
+    final nativeCatalog = ref.watch(searchOptionCatalogProvider(config));
+    final media = MediaFilterScope.maybeOf(context);
+    final replacements = mediaSearchReplacements(media != null);
+    final optionsByKey = mediaSearchCatalog(nativeCatalog, replacements);
+    final catalog = optionsByKey.values.toList();
     if (catalog.isEmpty) return const SizedBox.shrink();
     final storageKey =
         'search_options.pins.${pinStorageId ?? ref.watchConfig.id}';
@@ -93,7 +104,10 @@ class SearchOptionsSection extends ConsumerWidget {
         .where((option) => option.kind != SearchOptionKind.native)
         .map((option) => option.key)
         .toList();
-    final aliases = searchOptionAliasesFor(config.booruType);
+    final aliases = {
+      ...searchOptionAliasesFor(config.booruType),
+      for (final entry in replacements.entries) entry.key: entry.value.key,
+    };
     final storedKeys = pinnedKeys ?? _readPins(saved) ?? defaults;
     final keys = [
       ...{
@@ -101,9 +115,14 @@ class SearchOptionsSection extends ConsumerWidget {
       },
     ];
     final options = [
-      for (final key in keys.toSet()) ?capabilities.byKey(key),
+      for (final key in keys.toSet()) ?optionsByKey[key],
       ...catalog.where((option) => !keys.contains(option.key)),
     ];
+
+    bool isLocal(SearchOption option) =>
+        option is MediaSearchOption &&
+        media != null &&
+        option.isLocalFor(media.filter, media.localPart);
 
     Future<void> showCatalog() async {
       final localPins = keys.toSet();
@@ -147,6 +166,8 @@ class SearchOptionsSection extends ConsumerWidget {
                                 Text(searchOptionTitle(context, option)),
                                 if (option.isFree)
                                   const SearchOptionFreeBadge(),
+                                if (isLocal(option))
+                                  const SearchOptionLocalBadge(),
                               ],
                             ),
                             onTap: () => Navigator.of(sheetContext).pop(option),
@@ -300,9 +321,12 @@ class SearchOptionsSection extends ConsumerWidget {
                                       .labelLarge,
                                 ),
                               ),
-                              if (option.isFree) ...[
+                              if (option.isFree || isLocal(option)) ...[
                                 const SizedBox(width: 6),
-                                const SearchOptionFreeBadge(),
+                                if (option.isFree)
+                                  const SearchOptionFreeBadge(),
+                                if (isLocal(option))
+                                  const SearchOptionLocalBadge(),
                               ],
                               const SizedBox(width: 6),
                               const Icon(Symbols.chevron_right, size: 20),
@@ -322,6 +346,15 @@ class SearchOptionsSection extends ConsumerWidget {
                                     searchOptionChoiceLabel(context, choice),
                                   ),
                                   onPressed: () {
+                                    if (option is MediaSearchOption &&
+                                        media != null) {
+                                      applyMediaSearchOption(
+                                        media,
+                                        option,
+                                        choice.value,
+                                      );
+                                      return;
+                                    }
                                     final query = option.compose(choice.value);
                                     if (query != null) {
                                       controller.applyOption(option.key, query);

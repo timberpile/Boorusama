@@ -63,7 +63,7 @@ class SelectedTagChip extends StatelessWidget {
     final colorScheme = Kurumi.themeOf(context).colorScheme;
     final tagColors = TagColors.fromBrightness(colorScheme.brightness);
 
-    return GestureDetector(
+    return SelectedSearchChip(
       onTap:
           onTap ??
           () {
@@ -88,6 +88,82 @@ class SelectedTagChip extends StatelessWidget {
               ),
             );
           },
+      colors: colors,
+      onDeleted: onDeleted,
+      label: RichText(
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textScaler: textScaler ?? TextScaler.noScaling,
+        text: TextSpan(
+          style: TextStyle(
+            fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+            fontWeight: FontWeight.w600,
+          ),
+          children: [
+            if (isRaw)
+              TextSpan(
+                text: 'RAW   ',
+                style: TextStyle(
+                  color: tagColors.character,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -1,
+                  fontSize: 13,
+                ),
+              )
+            else if (hasOperator)
+              TextSpan(
+                text: switch (tagSearchItem.operator) {
+                  FilterOperator.none => '',
+                  FilterOperator.not => '—',
+                  FilterOperator.or => '⁓',
+                },
+                style: TextStyle(color: tagColors.copyright),
+              ),
+            if (metatag != null)
+              TextSpan(
+                text: '$metatag: ',
+                style: TextStyle(
+                  color: tagColors.meta,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.5,
+                  fontSize: 15,
+                ),
+              ),
+            TextSpan(
+              text: isRaw
+                  ? tagSearchItem.tag
+                  : tagLabel ?? tagSearchItem.tag.replaceAll('_', ' '),
+              style: TextStyle(
+                color: colors?.foregroundColor ?? colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const TextSpan(text: ' '),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class SelectedSearchChip extends StatelessWidget {
+  const SelectedSearchChip({
+    required this.label,
+    required this.onTap,
+    this.onDeleted,
+    this.colors,
+    super.key,
+  });
+
+  final Widget label;
+  final VoidCallback onTap;
+  final VoidCallback? onDeleted;
+  final KurumiChipColors? colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Kurumi.themeOf(context).colorScheme;
+    return GestureDetector(
+      onTap: onTap,
       child: KurumiMaterialChip(
         visualDensity: const ShrinkVisualDensity(),
         shape: const RoundedRectangleBorder(
@@ -106,58 +182,7 @@ class SelectedTagChip extends StatelessWidget {
         ),
         onDeleted: () => onDeleted?.call(),
         labelPadding: const EdgeInsets.symmetric(horizontal: 2),
-        label: RichText(
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textScaler: textScaler ?? TextScaler.noScaling,
-          text: TextSpan(
-            style: TextStyle(
-              fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
-              fontWeight: FontWeight.w600,
-            ),
-            children: [
-              if (isRaw)
-                TextSpan(
-                  text: 'RAW   ',
-                  style: TextStyle(
-                    color: tagColors.character,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -1,
-                    fontSize: 13,
-                  ),
-                )
-              else if (hasOperator)
-                TextSpan(
-                  text: switch (tagSearchItem.operator) {
-                    FilterOperator.none => '',
-                    FilterOperator.not => '—',
-                    FilterOperator.or => '⁓',
-                  },
-                  style: TextStyle(color: tagColors.copyright),
-                ),
-              if (metatag != null)
-                TextSpan(
-                  text: '$metatag: ',
-                  style: TextStyle(
-                    color: tagColors.meta,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.5,
-                    fontSize: 15,
-                  ),
-                ),
-              TextSpan(
-                text: isRaw
-                    ? tagSearchItem.tag
-                    : tagLabel ?? tagSearchItem.tag.replaceAll('_', ' '),
-                style: TextStyle(
-                  color:
-                      colors?.foregroundColor ?? colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const TextSpan(text: ' '),
-            ],
-          ),
-        ),
+        label: label,
       ),
     );
   }

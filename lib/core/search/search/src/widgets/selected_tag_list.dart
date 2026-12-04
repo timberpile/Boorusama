@@ -7,8 +7,13 @@ import 'package:material_symbols_icons/symbols.dart';
 
 // Project imports:
 import '../../../../configs/config/types.dart';
+import '../../../../posts/filter/src/types/post_media_filter.dart';
+import '../../../../posts/filter/src/widgets/media_filter_view.dart';
 import '../../../../tags/favorites/providers.dart';
 import '../../../../tags/tag/widgets.dart';
+import '../../../options/labels.dart';
+import '../../../options/media_search_controls.dart';
+import '../../../options/media_search_option.dart';
 import '../../../selected_tags/tag_search_item.dart';
 import 'selected_tag_chip.dart';
 
@@ -38,8 +43,13 @@ class SelectedTagList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final media = MediaFilterScope.maybeOf(context);
     final tagItems = [
       ...tags,
+      if (media != null)
+        ...mediaSearchOptions.where(
+          (option) => option.valueOf(media.filter) != 'all',
+        ),
       if (extraTagsCount != null && extraTagsCount! > 0)
         context.t.tags.other_counter(
           n: extraTagsCount!,
@@ -56,9 +66,12 @@ class SelectedTagList extends StatelessWidget {
               KurumiPopupMenuItem(
                 title: Text(context.t.search.clear_tags),
                 icon: const Icon(Symbols.clear_all),
-                onTap: onClear,
+                onTap: () {
+                  onClear();
+                  media?.change((_) => const PostMediaFilter());
+                },
               ),
-              if (onBulkDownload case final download?)
+              if (onBulkDownload case final download? when tags.isNotEmpty)
                 KurumiPopupMenuItem(
                   title: Text(context.t.sideMenu.bulk_download),
                   icon: const Icon(Symbols.download),
@@ -106,6 +119,21 @@ class SelectedTagList extends StatelessWidget {
                                 ),
                         );
                       },
+                    ),
+                    final MediaSearchOption option => Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: SelectedSearchChip(
+                        key: ValueKey('selected-media-${option.key}'),
+                        onTap: () =>
+                            editMediaSearchOption(context, media, option),
+                        onDeleted: () =>
+                            applyMediaSearchOption(media, option, 'all'),
+                        label: Text(
+                          '${searchOptionTitle(context, option)}: ${option.displayValue(option.valueOf(media!.filter))}',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                          maxLines: 1,
+                        ),
+                      ),
                     ),
                     final String otherTagsCount => Center(
                       child: Material(
@@ -157,7 +185,7 @@ class SelectedTagList extends StatelessWidget {
         ],
       ),
       secondChild: const SizedBox.shrink(),
-      crossFadeState: tags.isNotEmpty
+      crossFadeState: tags.isNotEmpty || (media?.filter.isActive ?? false)
           ? CrossFadeState.showFirst
           : CrossFadeState.showSecond,
       duration: const Duration(

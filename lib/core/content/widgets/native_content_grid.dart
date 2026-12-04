@@ -1,3 +1,9 @@
+import '../../posts/filter/src/providers/original_gif_timing.dart';
+import '../../posts/filter/src/types/gif_timing_projection.dart';
+import '../../posts/filter/src/types/post_media_filter.dart';
+import '../../posts/filter/src/widgets/media_filter_view.dart';
+import '../../search/options/media_search_controls.dart';
+
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -126,11 +132,36 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
     _createController();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _updateMediaFilter();
+  }
+
+  void _updateMediaFilter() {
+    final filter =
+        MediaFilterScope.maybeOf(context)?.localFilter ??
+        const PostMediaFilter();
+    final controller = _controller;
+    if (controller.mediaFilter == filter) return;
+    if (!controller._loaded && !controller.loadingMore) {
+      controller.setMediaFilter(filter);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(_controller, controller)) {
+        controller.setMediaFilter(filter);
+      }
+    });
+  }
+
   void _createController() {
     final access = widget.access;
     _controller = NativeContentController(
       access: access,
       fetchPage: (page) => widget.fetchPage(page),
+      readGifTiming: (post) =>
+          readOriginalGifTiming(ref.read, post, access: access.key),
       current: () =>
           mounted &&
           (ref
@@ -161,6 +192,7 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
       _restoreScheduled = false;
       _controller.dispose();
       _createController();
+      _updateMediaFilter();
     }
   }
 
@@ -263,8 +295,11 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                   listing.gridSize,
                 );
                 final bottomInsets = ViewportBottomInsetsScope.maybeOf(context);
+                final media = MediaFilterScope.maybeOf(context);
+                final collectionControls = media?.collectionControls ?? false;
                 final timeline = PostGridPrefetch(
                   controller: _controller,
+                  filterIdentity: _controller.mediaFilter,
                   scrollController: _scroll,
                   child: RefreshIndicator(
                     onRefresh: _controller.refresh,
@@ -277,6 +312,8 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                         if (widget.header case final header?)
                           SliverToBoxAdapter(child: header),
                         if (_controller.entries.isNotEmpty ||
+                            _controller.mediaFilter.isActive ||
+                            collectionControls ||
                             widget.toolbarControls.isNotEmpty ||
                             widget.toolbarAction != null ||
                             widget.toolbarMenuItems.isNotEmpty)
@@ -294,7 +331,11 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                                 _controller.entries.length,
                               ),
                               allowPageModeChange: widget.allowPageModeChange,
-                              controls: widget.toolbarControls,
+                              controls: [
+                                ...widget.toolbarControls,
+                                if (collectionControls)
+                                  const MediaTimelineControls(),
+                              ],
                               action: widget.toolbarAction,
                               menuItems: widget.toolbarMenuItems,
                             ),
@@ -743,7 +784,16 @@ final class NativeContentController extends ChangeNotifier
     this.pageMode = PageMode.infinite,
     this.initialPage = 1,
     this.onRefresh,
-  }) : page = initialPage;
+    GifTimingReader? readGifTiming,
+  }) : page = initialPage {
+    if (readGifTiming != null) {
+      _gifTimings = GifTimingProjection(readGifTiming, () {
+        if (_disposed || !current() || !_mediaFilter.filtersDuration) return;
+        _projectEntries();
+        notifyListeners();
+      });
+    }
+  }
   final ContentAccessContext access;
   final Future<NativeContentPage> Function(int page) fetchPage;
   final bool Function() current;
@@ -756,6 +806,48 @@ final class NativeContentController extends ChangeNotifier
   ValueNotifier<Object?> get errors => _errors;
   final entries = <ContentEntry>[];
   final viewerEntries = <ViewerEntry>[];
+  final _loadedEntries = <(ContentEntry, ViewerEntry)>[];
+  var _mediaFilter = const PostMediaFilter();
+  GifTimingProjection? _gifTimings;
+
+  PostMediaFilter get mediaFilter => _mediaFilter;
+
+  void setMediaFilter(PostMediaFilter filter) {
+    if (_disposed || filter == _mediaFilter) return;
+    _mediaFilter = filter;
+    _updateGifTiming();
+    _projectEntries();
+    notifyListeners();
+  }
+
+  void _updateGifTiming() {
+    _gifTimings?.update(
+      _mediaFilter,
+      _loadedEntries
+          .map((pair) => pair.$1)
+          .whereType<PostContentEntry>()
+          .map((entry) => entry.post),
+    );
+  }
+
+  void _projectEntries({int from = 0}) {
+    if (from == 0) {
+      entries.clear();
+      viewerEntries.clear();
+    }
+    for (final (entry, viewerEntry) in _loadedEntries.skip(from)) {
+      if (entry is PostContentEntry &&
+          !_mediaFilter.matches(
+            entry.post,
+            gifSeconds: _gifTimings?.secondsFor(entry.post),
+          )) {
+        continue;
+      }
+      entries.add(entry);
+      viewerEntries.add(viewerEntry);
+    }
+  }
+
   @override
   var refreshing = false;
   @override
@@ -794,7 +886,10 @@ final class NativeContentController extends ChangeNotifier
     replace: !_loaded || pageMode == PageMode.paginated,
   );
   @override
-  Future<void> fetchMore({bool Function()? canStart}) {
+  Future<void> fetchMore({
+    bool Function()? canStart,
+    bool Function()? canAdmit,
+  }) {
     if (canStart == null && !_disposed && !loadingMore && hasMore) {
       _manualContinuationRevision++;
       notifyListeners();
@@ -803,6 +898,7 @@ final class NativeContentController extends ChangeNotifier
       _loaded ? page + 1 : initialPage,
       replace: !_loaded || pageMode == PageMode.paginated,
       canStart: canStart,
+      canAdmit: canAdmit,
     );
   }
 
@@ -810,6 +906,7 @@ final class NativeContentController extends ChangeNotifier
     int requested, {
     required bool replace,
     bool Function()? canStart,
+    bool Function()? canAdmit,
   }) async {
     if (_disposed ||
         loadingMore ||
@@ -827,7 +924,7 @@ final class NativeContentController extends ChangeNotifier
         generation == _generation &&
         !token.isCancelled &&
         current() &&
-        (canStart?.call() ?? true);
+        (canAdmit?.call() ?? true);
     _continuationDispatchRevision++;
     loadingMore = true;
     _failedPage = null;
@@ -847,10 +944,8 @@ final class NativeContentController extends ChangeNotifier
       if (result.entries.any((entry) => !access.accepts(entry.reference))) {
         throw const FormatException('Foreign native listing entry');
       }
-      if (replace) {
-        entries.clear();
-        viewerEntries.clear();
-      }
+      if (replace) _loadedEntries.clear();
+      final previousLength = _loadedEntries.length;
       final config = access.config!;
       final binding = access.key.profileId == null
           ? ViewerSourceBinding.publicRead(
@@ -862,8 +957,7 @@ final class NativeContentController extends ChangeNotifier
             )
           : ViewerSourceBinding(config);
       for (final entry in result.entries) {
-        entries.add(entry);
-        viewerEntries.add(switch (entry) {
+        final viewerEntry = switch (entry) {
           GroupContentEntry(:final summary) => GroupViewerEntry(
             summary: summary,
             occurrenceId: Object(),
@@ -874,8 +968,11 @@ final class NativeContentController extends ChangeNotifier
             occurrenceId: Object(),
             source: binding,
           ),
-        });
+        };
+        _loadedEntries.add((entry, viewerEntry));
       }
+      _updateGifTiming();
+      _projectEntries(from: previousLength);
       indexForPosition = result.indexForPosition;
       page = requested;
       hasMore = result.hasMore;
@@ -897,6 +994,7 @@ final class NativeContentController extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _gifTimings?.clear();
     _request?.cancel('Native timeline disposed');
     errors.dispose();
     super.dispose();

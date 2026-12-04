@@ -70,8 +70,7 @@ class NhentaiSearchPage extends ConsumerWidget {
     return SearchPageScaffold<Post>(
       preserveOriginalQuery: true,
       params: params,
-      fetcher: (page, controller) =>
-          repository.getPostsFromController(controller.tagSet, page),
+      fetcher: (page, tags) => repository.getPostsFromController(tags, page),
       nativeResultBuilder:
           (
             context,

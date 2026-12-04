@@ -1,3 +1,6 @@
+import '../posts/filter/src/types/post_media_filter.dart';
+import '../posts/filter/src/widgets/media_filter_view.dart';
+
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +20,7 @@ import '../posts/listing/src/widgets/default_image_grid_item.dart';
 import '../posts/listing/src/widgets/default_multi_selection_actions.dart';
 import '../posts/listing/src/widgets/post_duplicate_checker.dart';
 import '../posts/listing/src/widgets/post_grid.dart';
+import '../posts/filter/src/providers/original_gif_timing.dart';
 import '../posts/listing/src/widgets/post_grid_controller.dart';
 import '../posts/listing/src/widgets/post_grid_config_icon_button.dart';
 import '../posts/post/types.dart';
@@ -260,6 +264,7 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
     _search.tagString.addListener(_appliedQueryChanged);
     _controller = PostGridController<Post>(
       fetcher: _fetchPage,
+      readGifTiming: (post) => readOriginalGifTiming(ref.read, post),
       blacklistedTagsFetcher: () async => const {},
       mountedChecker: () => mounted,
       duplicateTracker: PostDuplicateTracker(
@@ -336,7 +341,8 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
     return _suggestTags(draft).where((tag) => tag.value == name).firstOrNull;
   }
 
-  void _returnToLibrary() {
+  void _returnToLibrary(MediaFilterScope? media) {
+    media?.change((_) => const PostMediaFilter());
     _search.closeEditor();
     _search.textController.clear();
     _search.tagsController.clear();
@@ -362,86 +368,107 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
     });
     final color = Kurumi.themeOf(context).colorScheme.surface;
     final position = ref.watch(searchBarPositionProvider);
+    final search = RawSearchPageScaffold<Post>(
+      fetcher: (page, _) => _fetchPage(page),
+      params: const SearchParams(),
+      tagsController: _search.tagsController,
+      controller: _search,
+      selectionModeController: _selection,
+      onQueryChanged: (_) {},
+      onPostControllerCreated: (_) {},
+      resultHeader: const _ImportProgress(),
+      nativeResultBuilder: (
+        context,
+        query,
+        _,
+        _,
+        _,
+        header,
+        leadingSliver,
+      ) => _buildGrid(context, query, header, leadingSliver),
+      landingView: SingleChildScrollView(
+        child: SearchOptionsSection(
+          config: _localMediaSearchAuth,
+          pinStorageId: LocalMediaReference.namespace,
+          controller: _search,
+        ),
+      ),
+      searchSuggestions: DefaultSearchSuggestions(
+        config: _localMediaSearchAuth,
+        tagSuggestionConfig: localMediaTagAuth,
+        tagSuggestions: _suggestTags,
+        allowRawQuery: false,
+        multiSelectController: _selection,
+      ),
+      searchRegion: ListenableBuilder(
+        listenable: Listenable.merge([
+          _search.focus,
+          _search.state,
+          _search.tagString,
+        ]),
+        builder: (context, _) {
+          final media = MediaFilterScope.maybeOf(context);
+          final hasConditions =
+              _search.tagString.value.isNotEmpty ||
+              (media?.filter.isActive ?? false);
+          final active =
+              _search.focus.hasFocus ||
+              _search.state.value != SearchState.initial ||
+              hasConditions;
+          final profilePicker = NavigationProfilePicker(
+            favorites: false,
+            appliedSearch: () => _search.tagString.value,
+          );
+          return RawSearchRegion(
+            controller: _search,
+            searchBarPosition: position,
+            showOptions: active,
+            onBackPressed:
+                widget.initialTag != null || widget.initialTags != null
+                ? () => Navigator.maybePop(context)
+                : hasConditions
+                ? () => _returnToLibrary(media)
+                : null,
+            innerSearchButton: active
+                ? const SizedBox.shrink()
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [const _ImportButton(), profilePicker],
+                  ),
+            trailingSearchButton: active ? profilePicker : null,
+            tagList: ValueListenableBuilder(
+              valueListenable: _search.tagsController,
+              builder: (context, tags, _) =>
+                  tags.isEmpty &&
+                      !(MediaFilterScope.maybeOf(context)?.filter.isActive ??
+                          false)
+                  ? const SizedBox.shrink()
+                  : SizedBox(
+                      height: kSelectedSearchTagHeight,
+                      child: Center(
+                        child: SelectedTagList(
+                          tags: tags,
+                          auth: localMediaTagAuth,
+                          onClear: _search.tagsController.clear,
+                          onDelete: _search.tagsController.removeTag,
+                          onUpdate: null,
+                        ),
+                      ),
+                    ),
+            ),
+          );
+        },
+      ),
+    );
     return Scaffold(
       backgroundColor: color,
       resizeToAvoidBottomInset: false,
-      body: RawSearchPageScaffold<Post>(
-        fetcher: (page, _) => _fetchPage(page),
-        params: const SearchParams(),
-        tagsController: _search.tagsController,
-        controller: _search,
-        selectionModeController: _selection,
-        onQueryChanged: (_) {},
-        onPostControllerCreated: (_) {},
-        resultHeader: const _ImportProgress(),
-        nativeResultBuilder: (context, query, _, _, _, header, leadingSliver) =>
-            _buildGrid(context, query, header, leadingSliver),
-        landingView: SingleChildScrollView(
-          child: SearchOptionsSection(
-            config: _localMediaSearchAuth,
-            pinStorageId: LocalMediaReference.namespace,
-            controller: _search,
-          ),
-        ),
-        searchSuggestions: DefaultSearchSuggestions(
-          config: _localMediaSearchAuth,
-          tagSuggestionConfig: localMediaTagAuth,
-          tagSuggestions: _suggestTags,
-          allowRawQuery: false,
-          multiSelectController: _selection,
-        ),
-        searchRegion: ListenableBuilder(
-          listenable: Listenable.merge([
-            _search.focus,
-            _search.state,
-            _search.tagString,
-          ]),
-          builder: (context, _) {
-            final active =
-                _search.focus.hasFocus ||
-                _search.state.value != SearchState.initial ||
-                _search.tagString.value.isNotEmpty;
-            final profilePicker = NavigationProfilePicker(
-              favorites: false,
-              appliedSearch: () => _search.tagString.value,
-            );
-            return RawSearchRegion(
-              controller: _search,
-              searchBarPosition: position,
-              showOptions: active,
-              onBackPressed:
-                  widget.initialTag != null || widget.initialTags != null
-                  ? () => Navigator.maybePop(context)
-                  : _search.tagString.value.isNotEmpty
-                  ? _returnToLibrary
-                  : null,
-              innerSearchButton: active
-                  ? const SizedBox.shrink()
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [const _ImportButton(), profilePicker],
-                    ),
-              trailingSearchButton: active ? profilePicker : null,
-              tagList: ValueListenableBuilder(
-                valueListenable: _search.tagsController,
-                builder: (context, tags, _) => tags.isEmpty
-                    ? const SizedBox.shrink()
-                    : SizedBox(
-                        height: kSelectedSearchTagHeight,
-                        child: Center(
-                          child: SelectedTagList(
-                            tags: tags,
-                            auth: localMediaTagAuth,
-                            onClear: _search.tagsController.clear,
-                            onDelete: _search.tagsController.removeTag,
-                            onUpdate: null,
-                          ),
-                        ),
-                      ),
-              ),
-            );
-          },
-        ),
+      body: MediaFilterView(
+        onApplied: (filter) {
+          _controller.setMediaFilter(filter);
+          _search.closeEditor();
+        },
+        child: search,
       ),
     );
   }
@@ -467,14 +494,28 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
         ?leadingSliver,
         SliverToBoxAdapter(child: searchHeader),
         SliverToBoxAdapter(
-          child: Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: CurrentBooruConfigScope(
-              config: BooruConfig.empty,
-              child: PostGridConfigIconButton<Post>(
-                postController: _controller,
-                showBlacklist: false,
-              ),
+          child: ListenableBuilder(
+            listenable: _controller,
+            builder: (context, _) => Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                if (_controller.hasLocalMediaFilter)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 8),
+                    child: Text(
+                      context.t.posts.counter(n: _controller.visibleCount),
+                    ),
+                  )
+                else
+                  const SizedBox.shrink(),
+                CurrentBooruConfigScope(
+                  config: BooruConfig.empty,
+                  child: PostGridConfigIconButton<Post>(
+                    postController: _controller,
+                    showBlacklist: false,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -548,7 +589,11 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
         itemBuilder: itemBuilder,
         emptyBuilder: (_) => Padding(
           padding: const EdgeInsets.all(12),
-          child: Text(query.isEmpty ? t.empty : t.no_results),
+          child: Text(
+            query.isEmpty && !_controller.hasLocalMediaFilter
+                ? t.empty
+                : t.no_results,
+          ),
         ),
       ),
       itemBuilder: (context, index, scroll, hero) => DefaultImageGridItem(

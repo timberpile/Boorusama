@@ -7,6 +7,7 @@ import 'package:kurumi/material.dart';
 import '../../../../bulk_downloads/routes.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/create/routes.dart';
+import '../../../../posts/filter/src/widgets/media_filter_view.dart';
 import '../../../../settings/providers.dart';
 import '../../../../tags/metatag/providers.dart';
 import '../../../queries/providers.dart';
@@ -60,7 +61,9 @@ class SelectedTagListWithData extends ConsumerWidget {
       child: ValueListenableBuilder(
         valueListenable: controller,
         builder: (context, tags, child) {
-          return tags.isNotEmpty
+          final hasMedia =
+              MediaFilterScope.maybeOf(context)?.filter.isActive ?? false;
+          return tags.isNotEmpty || hasMedia
               ? SelectedTagList(
                   auth: config.auth,
                   profileMenu:

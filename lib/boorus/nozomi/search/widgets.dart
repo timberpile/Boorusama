@@ -33,8 +33,7 @@ class NozomiSearchPage extends ConsumerWidget {
     // There is no second sort state competing with the query item.
     return SearchPageScaffold<Post>(
       params: params,
-      fetcher: (page, controller) =>
-          postRepo.getPostsFromController(controller.tagSet, page),
+      fetcher: (page, tags) => postRepo.getPostsFromController(tags, page),
     );
   }
 }

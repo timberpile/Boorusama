@@ -11,6 +11,9 @@ import '../../../../configs/config/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../settings/providers.dart';
 import '../../../post/types.dart';
+import '../../../filter/src/providers/original_gif_timing.dart';
+import '../../../filter/src/types/post_media_filter.dart';
+import '../../../filter/src/widgets/media_filter_view.dart';
 import '../types/page_mode.dart';
 import 'post_duplicate_checker.dart';
 import 'post_grid_controller.dart';
@@ -21,6 +24,7 @@ typedef PostScopeReader = R Function<R>(ProviderListenable<R> provider);
 PostGridController<T> createScopedPostGridController<T extends Post>({
   required PostScopeReader read,
   required BooruConfigFilter Function() filter,
+  BooruConfigAuth Function()? auth,
   required PostGridFetcher<T> fetcher,
   required PageMode pageMode,
   required bool Function() mounted,
@@ -36,6 +40,8 @@ PostGridController<T> createScopedPostGridController<T extends Post>({
   bool cancelRefreshRequests = false,
 }) => PostGridController<T>(
   fetcher: fetcher,
+  readGifTiming: (post) =>
+      readOriginalGifTiming(read, post, activeConfig: auth?.call()),
   duplicateTracker: PostDuplicateTracker<T>(
     mode: duplicateCheckMode,
     identityExtractor: duplicateIdentity,
@@ -137,6 +143,7 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
     _controller = createScopedPostGridController<T>(
       read: ref.read,
       filter: () => ref.readConfigFilter,
+      auth: () => ref.readConfigAuth,
       fetcher: widget.cancelRefreshRequests
           ? (page) => widget.fetcher(page)
           : widget.fetcher,
@@ -164,6 +171,12 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
     _controller.dispose();
 
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _applyMediaFilter(context, _controller, () => mounted);
   }
 
   @override
@@ -233,6 +246,7 @@ class _RawPostScopeState<T extends Post>
     extends ConsumerState<RawPostScope<T>> {
   late final _controller = PostGridController<T>(
     fetcher: widget.fetcher,
+    readGifTiming: (post) => readOriginalGifTiming(ref.read, post),
     duplicateTracker: PostDuplicateTracker<T>(
       mode: widget.duplicateCheckMode,
       identityExtractor: widget.duplicateIdentity,
@@ -253,12 +267,31 @@ class _RawPostScopeState<T extends Post>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _applyMediaFilter(context, _controller, () => mounted);
+  }
+
+  @override
   Widget build(BuildContext context) {
     return _PostScope<T>(
       controller: _controller,
       child: widget.builder(context, _controller),
     );
   }
+}
+
+void _applyMediaFilter(
+  BuildContext context,
+  PostGridController<Post> controller,
+  bool Function() mounted,
+) {
+  final scope = MediaFilterScope.maybeOf(context);
+  if (scope == null && !controller.hasLocalMediaFilter) return;
+  final filter = scope?.localFilter ?? const PostMediaFilter();
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted()) controller.setMediaFilter(filter);
+  });
 }
 
 class _PostScope<T extends Post> extends InheritedWidget {

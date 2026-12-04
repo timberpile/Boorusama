@@ -1,3 +1,6 @@
+import '../../../posts/filter/src/widgets/media_filter_view.dart';
+import '../../../search/options/media_search_controls.dart';
+
 import '../../../backups/mitemite/actions.dart' show isCurrentSyncService;
 
 import '../../../posts/listing/src/widgets/related_grid_card.dart';
@@ -212,309 +215,316 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
 
   @override
   Widget build(BuildContext context) {
-    return RawPostScope<Post>(
-      // Canonical entries already deduplicate local record IDs. A retained
-      // snapshot may share inferred source facts with a different saved Post.
-      duplicateIdentity: (_) => null,
-      onError: (message) {
-        ref.read(loggerProvider).error('Bookmark Listing', message);
-      },
-      fetcher: (page) => TaskEither.Do(
-        ($) => performanceRecorder.measureAsync(
-          PerfOperation.bookmarkFetch,
-          () async {
-            final view = widget.view;
-            final searchTags = _parseTagsFromText(widget.searchController.text);
-            final sortType = ref.read(selectedBookmarkSortTypeProvider);
-            final selectedBooruUrl = ref.read(
-              effectiveBookmarkSourceProvider(widget.view),
-            );
-            final shuffleState = ref.read(bookmarkShuffleProvider);
-            final library = await ref.read(bookmarkProvider.future);
-            final availability =
-                ref.read(bookmarkProfileAvailabilityProvider) ??
-                BookmarkProfileAvailability(
-                  library,
-                  ref.read(bookmarkReadProfilesProvider),
-                );
-            final entries = selectBookmarkGridEntries(
-              state: library,
-              view: view,
-              selectedTags: searchTags,
-              sortType: sortType,
-              selectedBooruUrl: selectedBooruUrl,
-              shuffleState: shuffleState,
-              availablePostIds: availability.postIds,
-              availableCollectionIds: availability.collectionIds,
-              availableNativeGroupIds: availability.nativeGroupIds,
-            );
-            final posts = performanceRecorder.measureSync(
-              PerfOperation.bookmarkProject,
-              () => entries
-                  .whereType<BookmarkPostEntry>()
-                  .map((entry) => entry.bookmark.toPost())
-                  .toList(),
-              items: entries.length,
-            );
+    return MediaFilterView(
+      key: ValueKey((widget.view.kind, widget.view.groupId)),
+      child: _buildGrid(),
+    );
+  }
 
-            if (page == 1) {
-              _fetchedLibrary = library;
-              _fetchedView = view;
-              _fetchedEntries = entries;
-              _entries = entries;
-              _rawPostIndices = {
-                for (final (i, entry)
-                    in entries.whereType<BookmarkPostEntry>().indexed)
-                  entry.key: i,
-              };
-            }
-            return page == 1
-                ? PostResult(
-                    posts: posts,
-                    total: posts.length,
-                  )
-                : PostResult.empty();
-          },
-        ),
+  Widget _buildGrid() => RawPostScope<Post>(
+    // Canonical entries already deduplicate local record IDs. A retained
+    // snapshot may share inferred source facts with a different saved Post.
+    duplicateIdentity: (_) => null,
+    onError: (message) {
+      ref.read(loggerProvider).error('Bookmark Listing', message);
+    },
+    fetcher: (page) => TaskEither.Do(
+      ($) => performanceRecorder.measureAsync(
+        PerfOperation.bookmarkFetch,
+        () async {
+          final view = widget.view;
+          final searchTags = _parseTagsFromText(
+            widget.searchController.text,
+          );
+          final sortType = ref.read(selectedBookmarkSortTypeProvider);
+          final selectedBooruUrl = ref.read(
+            effectiveBookmarkSourceProvider(widget.view),
+          );
+          final shuffleState = ref.read(bookmarkShuffleProvider);
+          final library = await ref.read(bookmarkProvider.future);
+          final availability =
+              ref.read(bookmarkProfileAvailabilityProvider) ??
+              BookmarkProfileAvailability(
+                library,
+                ref.read(bookmarkReadProfilesProvider),
+              );
+          final entries = selectBookmarkGridEntries(
+            state: library,
+            view: view,
+            selectedTags: searchTags,
+            sortType: sortType,
+            selectedBooruUrl: selectedBooruUrl,
+            shuffleState: shuffleState,
+            availablePostIds: availability.postIds,
+            availableCollectionIds: availability.collectionIds,
+            availableNativeGroupIds: availability.nativeGroupIds,
+          );
+          final posts = performanceRecorder.measureSync(
+            PerfOperation.bookmarkProject,
+            () => entries
+                .whereType<BookmarkPostEntry>()
+                .map((entry) => entry.bookmark.toPost())
+                .toList(),
+            items: entries.length,
+          );
+
+          if (page == 1) {
+            _fetchedLibrary = library;
+            _fetchedView = view;
+            _fetchedEntries = entries;
+            _entries = entries;
+            _rawPostIndices = {
+              for (final (i, entry)
+                  in entries.whereType<BookmarkPostEntry>().indexed)
+                entry.key: i,
+            };
+          }
+          return page == 1
+              ? PostResult(
+                  posts: posts,
+                  total: posts.length,
+                )
+              : PostResult.empty();
+        },
       ),
-      builder: (context, controller) => Consumer(
-        builder: (context, ref, child) {
-          final library = ref.watch(bookmarkProvider).valueOrNull;
-          if (library != null &&
-              !library.mirrors.isReceived(widget.view.groupId ?? '')) {
-            _seenFilter = BookmarkSeenFilter.all;
-          }
-          final seenInputs = (library, widget.view);
-          if (!identical(_seenInputs?.$1, library) ||
-              _seenInputs?.$2 != widget.view) {
-            _seenProjection = library == null
-                ? null
-                : BookmarkSeenProjection(library, widget.view);
-            _seenInputs = seenInputs;
-          }
-          ref
-            ..listen(bookmarkReadProfilesProvider, (_, _) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) controller.refresh();
-              });
-            })
-            ..listen(anonymousSourcePolicyProvider, (_, _) {
-              _scheduleRefresh(controller);
-            })
-            ..listen(effectiveBookmarkSourceProvider(widget.view), (_, _) {
-              _selectionModeController.disable();
-              _scheduleRefresh(controller);
-            })
-            ..listen(selectedBookmarkSortTypeProvider, (_, _) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                controller.refresh();
-              });
-            })
-            ..listen(bookmarkShuffleProvider, (_, _) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                controller.refresh();
-              });
-            })
-            ..listen(
-              bookmarkDetailsMutationProvider.select(
-                (state) => state.isVisible,
-              ),
-              (_, visible) {
-                if (_refreshGate.onDetailsVisibilityChanged(visible)) {
-                  _scheduleRefresh(controller);
-                }
-              },
-            )
-            ..listen(bookmarkProvider, (previous, next) {
-              if (!bookmarkViewContentsChanged(
-                previous?.valueOrNull,
-                next.valueOrNull,
-                widget.view,
-              )) {
-                return;
-              }
-              if (_refreshGate.onLibraryChanged()) {
+    ),
+    builder: (context, controller) => Consumer(
+      builder: (context, ref, child) {
+        final library = ref.watch(bookmarkProvider).valueOrNull;
+        if (library != null &&
+            !library.mirrors.isReceived(widget.view.groupId ?? '')) {
+          _seenFilter = BookmarkSeenFilter.all;
+        }
+        final seenInputs = (library, widget.view);
+        if (!identical(_seenInputs?.$1, library) ||
+            _seenInputs?.$2 != widget.view) {
+          _seenProjection = library == null
+              ? null
+              : BookmarkSeenProjection(library, widget.view);
+          _seenInputs = seenInputs;
+        }
+        ref
+          ..listen(bookmarkReadProfilesProvider, (_, _) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) controller.refresh();
+            });
+          })
+          ..listen(anonymousSourcePolicyProvider, (_, _) {
+            _scheduleRefresh(controller);
+          })
+          ..listen(effectiveBookmarkSourceProvider(widget.view), (_, _) {
+            _selectionModeController.disable();
+            _scheduleRefresh(controller);
+          })
+          ..listen(selectedBookmarkSortTypeProvider, (_, _) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              controller.refresh();
+            });
+          })
+          ..listen(bookmarkShuffleProvider, (_, _) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              controller.refresh();
+            });
+          })
+          ..listen(
+            bookmarkDetailsMutationProvider.select(
+              (state) => state.isVisible,
+            ),
+            (_, visible) {
+              if (_refreshGate.onDetailsVisibilityChanged(visible)) {
                 _scheduleRefresh(controller);
               }
-            });
+            },
+          )
+          ..listen(bookmarkProvider, (previous, next) {
+            if (!bookmarkViewContentsChanged(
+              previous?.valueOrNull,
+              next.valueOrNull,
+              widget.view,
+            )) {
+              return;
+            }
+            if (_refreshGate.onLibraryChanged()) {
+              _scheduleRefresh(controller);
+            }
+          });
 
-          final auth = ref.watchConfigAuth;
-          final reduceMotion = ref.watch(
-            settingsProvider.select((settings) => settings.reduceAnimations),
-          );
-          final floatingAppBar = widget.floatingAppBar;
-          final appBar = floatingAppBar == null
-              ? null
-              : Builder(
-                  builder: (context) => SizedBox(
-                    height:
-                        AppBar.preferredHeightFor(
-                          context,
-                          floatingAppBar.preferredSize,
-                        ) +
-                        MediaQuery.paddingOf(context).top,
-                    child: floatingAppBar,
-                  ),
-                );
-          final hasLeadingContent = widget.leadingSlivers.isNotEmpty;
-          final toolbarSurface = Kurumi.themeOf(context).colorScheme.surface;
+        final auth = ref.watchConfigAuth;
+        final reduceMotion = ref.watch(
+          settingsProvider.select((settings) => settings.reduceAnimations),
+        );
+        final floatingAppBar = widget.floatingAppBar;
+        final appBar = floatingAppBar == null
+            ? null
+            : Builder(
+                builder: (context) => SizedBox(
+                  height:
+                      AppBar.preferredHeightFor(
+                        context,
+                        floatingAppBar.preferredSize,
+                      ) +
+                      MediaQuery.paddingOf(context).top,
+                  child: floatingAppBar,
+                ),
+              );
+        final hasLeadingContent = widget.leadingSlivers.isNotEmpty;
+        final toolbarSurface = Kurumi.themeOf(context).colorScheme.surface;
 
-          return PostGrid(
-            selectionModeController: _selectionModeController,
-            selectionScope: widget.view,
-            selectionKeysBuilder: (posts) => controller.refreshing
-                ? _entries.map((e) => e.key).toList()
-                : _synchronizeEntries(posts),
-            body: _mixedGrid(controller),
-            scrollController: widget.scrollController,
-            controller: controller,
-            enablePullToRefresh: true,
-            multiSelectActions: DefaultMultiSelectionActions(
-              postController: controller,
-              bookmark: false,
-              selectedPostsBuilder: (_) {
-                final posts = controller.itemsNotifier.value;
-                return [
-                  for (final entry
-                      in _selectedAvailableEntries()
-                          .whereType<BookmarkPostEntry>())
-                    posts[_rawPostIndices[entry.key]!],
-                ];
-              },
-              // Shared post actions use the source profile. Bookmark actions
-              // on unified library entries retain their exact saved record.
-              extraActions: (selectedPosts) {
-                final selected = _selectedAvailableEntries();
-                final library = _fetchedLibrary;
-                final unified = library?.hasUnifiedRecords ?? false;
-                final records = <Bookmark>[];
-                final pools = <CollectionBookmark>[];
-                for (final entry in selected) {
-                  switch (entry) {
-                    case BookmarkPostEntry(:final bookmark):
-                      if (unified) records.add(bookmark);
-                    case BookmarkNativeGroupEntry(:final bookmark):
-                      records.add(bookmark);
-                    case BookmarkPoolEntry(:final pool):
-                      if (unified) {
-                        final record = library!.byId[pool.bookmarkId];
-                        if (record != null) records.add(record);
-                      } else {
-                        pools.add(pool);
-                      }
-                  }
+        return PostGrid(
+          selectionModeController: _selectionModeController,
+          selectionScope: widget.view,
+          selectionKeysBuilder: (posts) => controller.refreshing
+              ? _entries.map((e) => e.key).toList()
+              : _synchronizeEntries(posts),
+          body: _mixedGrid(controller),
+          scrollController: widget.scrollController,
+          controller: controller,
+          enablePullToRefresh: true,
+          multiSelectActions: DefaultMultiSelectionActions(
+            postController: controller,
+            bookmark: false,
+            selectedPostsBuilder: (_) {
+              final posts = controller.itemsNotifier.value;
+              return [
+                for (final entry
+                    in _selectedAvailableEntries()
+                        .whereType<BookmarkPostEntry>())
+                  posts[_rawPostIndices[entry.key]!],
+              ];
+            },
+            // Shared post actions use the source profile. Bookmark actions
+            // on unified library entries retain their exact saved record.
+            extraActions: (selectedPosts) {
+              final selected = _selectedAvailableEntries();
+              final library = _fetchedLibrary;
+              final unified = library?.hasUnifiedRecords ?? false;
+              final records = <Bookmark>[];
+              final pools = <CollectionBookmark>[];
+              for (final entry in selected) {
+                switch (entry) {
+                  case BookmarkPostEntry(:final bookmark):
+                    if (unified) records.add(bookmark);
+                  case BookmarkNativeGroupEntry(:final bookmark):
+                    records.add(bookmark);
+                  case BookmarkPoolEntry(:final pool):
+                    if (unified) {
+                      final record = library!.byId[pool.bookmarkId];
+                      if (record != null) records.add(record);
+                    } else {
+                      pools.add(pool);
+                    }
                 }
-                return [
-                  if (_hasSelectedUnseen)
-                    MultiSelectButton(
-                      name: context.t.mitemite.mark_seen,
-                      icon: const Icon(Icons.done_all),
-                      onPressed: _markingSeen ? null : _markSelectionSeen,
-                    ),
-                  MultiSelectPopupButton(
-                    enabled:
-                        !controller.refreshing &&
-                        (records.isNotEmpty ||
-                            pools.isNotEmpty ||
-                            (!unified && selectedPosts.isNotEmpty)),
-                    icon: const Icon(Symbols.bookmarks),
-                    name: context.t.bookmark.bulk.title,
-                    items: [
-                      BookmarkMultiSelectionMenu(
-                        posts: unified ? const [] : selectedPosts,
-                        pools: pools,
-                        records: records,
-                        config: auth,
-                        currentGroupId:
-                            widget.view.kind == BookmarkViewKind.group
-                            ? widget.view.groupId
-                            : null,
-                        sourceGroupIds:
-                            widget.view.kind == BookmarkViewKind.subtree
-                            ? (ref
-                                      .read(bookmarkProvider)
-                                      .valueOrNull
-                                      ?.groupIdsForView(widget.view) ??
-                                  const <String>{})
-                            : null,
-                        onCompleted: () async {},
-                      ),
-                    ],
+              }
+              return [
+                if (_hasSelectedUnseen)
+                  MultiSelectButton(
+                    name: context.t.mitemite.mark_seen,
+                    icon: const Icon(Icons.done_all),
+                    onPressed: _markingSeen ? null : _markSelectionSeen,
                   ),
-                ];
-              },
-            ),
-            header: const SizedBox.shrink(),
-            itemBuilder: (context, index, autoScrollController, useHero) =>
-                _buildItem(
-                  index,
-                  controller,
-                ),
-            sliverHeaders: [
-              // Structure mode keeps subgroup cards between the title and
-              // the timeline controls.
-              if (appBar != null && hasLeadingContent)
-                MeasuredFloatingHeader(
-                  reduceMotion: reduceMotion,
-                  child: ColoredBox(color: toolbarSurface, child: appBar),
-                ),
-              ...widget.leadingSlivers,
-              TimelineHeaderSliver(
-                keepVisible: ref.watch(
-                  imageListingSettingsProvider.select(
-                    (settings) => settings.keepTimelineToolbarVisible,
-                  ),
-                ),
-                reduceMotion: reduceMotion,
-                backgroundColor: toolbarSurface,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!hasLeadingContent) ?appBar,
-                    BookmarkSearchBar(
-                      controller: widget.searchController,
-                      postController: controller,
-                      view: widget.view,
-                      revealTimelineOnFocus:
-                          widget.view.kind == BookmarkViewKind.group &&
-                          widget.leadingSlivers.isNotEmpty,
-                    ),
-                    ValueListenableBuilder(
-                      valueListenable: controller.itemsNotifier,
-                      builder: (_, posts, _) => BookmarkListControls(
-                        view: widget.view,
-                        count: _entries.length,
-                        seenFilter:
-                            _seenProjection?.showFilter(_seenFilter) ?? false
-                            ? BookmarkSeenFilterButton(
-                                value: _seenFilter,
-                                onSelected: (value) {
-                                  _selectionModeController.disable();
-                                  setState(() => _seenFilter = value);
-                                },
-                              )
-                            : null,
-                        unavailableIndicator: BookmarkUnavailableIndicator(
-                          counts: _unavailableCounts(),
-                          reasons: _unavailableSummary.reasons,
-                          onRetry: _retryObservedMedia,
-                        ),
-                        gridConfig: PostGridConfigIconButton(
-                          postController: controller,
-                          showBlacklist: false,
-                          itemCount: _entries.length,
-                        ),
-                      ),
+                MultiSelectPopupButton(
+                  enabled:
+                      !controller.refreshing &&
+                      (records.isNotEmpty ||
+                          pools.isNotEmpty ||
+                          (!unified && selectedPosts.isNotEmpty)),
+                  icon: const Icon(Symbols.bookmarks),
+                  name: context.t.bookmark.bulk.title,
+                  items: [
+                    BookmarkMultiSelectionMenu(
+                      posts: unified ? const [] : selectedPosts,
+                      pools: pools,
+                      records: records,
+                      config: auth,
+                      currentGroupId: widget.view.kind == BookmarkViewKind.group
+                          ? widget.view.groupId
+                          : null,
+                      sourceGroupIds:
+                          widget.view.kind == BookmarkViewKind.subtree
+                          ? (ref
+                                    .read(bookmarkProvider)
+                                    .valueOrNull
+                                    ?.groupIdsForView(widget.view) ??
+                                const <String>{})
+                          : null,
+                      onCompleted: () async {},
                     ),
                   ],
                 ),
+              ];
+            },
+          ),
+          header: const SizedBox.shrink(),
+          itemBuilder: (context, index, autoScrollController, useHero) =>
+              _buildItem(
+                index,
+                controller,
               ),
-            ],
-          );
-        },
-      ),
-    );
-  }
+          sliverHeaders: [
+            // Structure mode keeps subgroup cards between the title and
+            // the timeline controls.
+            if (appBar != null && hasLeadingContent)
+              MeasuredFloatingHeader(
+                reduceMotion: reduceMotion,
+                child: ColoredBox(color: toolbarSurface, child: appBar),
+              ),
+            ...widget.leadingSlivers,
+            TimelineHeaderSliver(
+              keepVisible: ref.watch(
+                imageListingSettingsProvider.select(
+                  (settings) => settings.keepTimelineToolbarVisible,
+                ),
+              ),
+              reduceMotion: reduceMotion,
+              backgroundColor: toolbarSurface,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!hasLeadingContent) ?appBar,
+                  BookmarkSearchBar(
+                    controller: widget.searchController,
+                    postController: controller,
+                    view: widget.view,
+                    revealTimelineOnFocus:
+                        widget.view.kind == BookmarkViewKind.group &&
+                        widget.leadingSlivers.isNotEmpty,
+                  ),
+                  ValueListenableBuilder(
+                    valueListenable: controller.itemsNotifier,
+                    builder: (_, posts, _) => BookmarkListControls(
+                      view: widget.view,
+                      count: _entries.length,
+                      seenFilter:
+                          _seenProjection?.showFilter(_seenFilter) ?? false
+                          ? BookmarkSeenFilterButton(
+                              value: _seenFilter,
+                              onSelected: (value) {
+                                _selectionModeController.disable();
+                                setState(() => _seenFilter = value);
+                              },
+                            )
+                          : null,
+                      unavailableIndicator: BookmarkUnavailableIndicator(
+                        counts: _unavailableCounts(),
+                        reasons: _unavailableSummary.reasons,
+                        onRetry: _retryObservedMedia,
+                      ),
+                      mediaFilter: const MediaTimelineControls(),
+                      gridConfig: PostGridConfigIconButton(
+                        postController: controller,
+                        showBlacklist: false,
+                        itemCount: _entries.length,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 
   List<Object> _synchronizeEntries(List<Post> posts) {
     final visible = visibleBookmarkGridEntries(_fetchedEntries, posts);

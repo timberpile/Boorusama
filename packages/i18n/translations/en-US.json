@@ -2966,6 +2966,8 @@
     "filter_limit": "Use up to 20 inclusions and 20 exclusions per group"
   },
   "search_options": {
+    "local_filter": "Local",
+    "local_filter_help": "Filters loaded posts. Posts with uncertain media details stay visible.",
     "title": "Search Options",
     "all_options": "All Search Options",
     "choose_visually": "Choose Visually…",

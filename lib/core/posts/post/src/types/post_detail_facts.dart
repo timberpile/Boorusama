@@ -8,6 +8,7 @@ final class PostDetailFacts extends Equatable {
     double? originalWidth,
     double? originalHeight,
     String? originalFormat,
+    this.originalAnimated,
     this.score,
     int? favoriteCount,
     int? commentCount,
@@ -30,6 +31,7 @@ final class PostDetailFacts extends Equatable {
       originalWidth: (value['originalWidth'] as num?)?.toDouble(),
       originalHeight: (value['originalHeight'] as num?)?.toDouble(),
       originalFormat: value['originalFormat'] as String?,
+      originalAnimated: value['originalAnimated'] as bool?,
       score: value['score'] as int?,
       favoriteCount: value['favoriteCount'] as int?,
       commentCount: value['commentCount'] as int?,
@@ -41,6 +43,7 @@ final class PostDetailFacts extends Equatable {
   final double? _originalWidth;
   final double? _originalHeight;
   final String? _originalFormat;
+  final bool? originalAnimated;
   final int? score;
   final int? _favoriteCount;
   final int? _commentCount;
@@ -67,6 +70,7 @@ final class PostDetailFacts extends Equatable {
     'originalWidth': ?originalWidth,
     'originalHeight': ?originalHeight,
     'originalFormat': ?originalFormat,
+    'originalAnimated': ?originalAnimated,
     'score': ?score,
     'favoriteCount': ?favoriteCount,
     'commentCount': ?commentCount,
@@ -79,6 +83,7 @@ final class PostDetailFacts extends Equatable {
     originalWidth,
     originalHeight,
     originalFormat,
+    originalAnimated,
     score,
     favoriteCount,
     commentCount,

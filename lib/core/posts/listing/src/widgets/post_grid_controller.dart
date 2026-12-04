@@ -14,6 +14,8 @@ import '../../../../../foundation/utils/collection_utils.dart';
 import '../../../../errors/types.dart';
 import '../../../../http/client/coordination.dart';
 import '../../../filter/types.dart';
+import '../../../filter/src/types/gif_timing_projection.dart';
+import '../../../filter/src/types/post_media_filter.dart';
 import '../../../post/types.dart';
 import '../types/page_mode.dart';
 import '../types/timeline_continuation_controller.dart';
@@ -54,9 +56,17 @@ class PostGridController<T extends Post> extends ChangeNotifier
     this.retainItemsOnContinuationError = false,
     this.cancelRefreshRequests = false,
     this.retainItemsOnRefresh = false,
+    GifTimingReader? readGifTiming,
   }) : _pageMode = pageMode,
        _duplicateTracker = duplicateTracker,
        _eventController = StreamController<PostControllerEvent>.broadcast() {
+    if (readGifTiming != null) {
+      _gifTimings = GifTimingProjection(readGifTiming, () {
+        if (_disposed || !_mediaFilter.filtersDuration) return;
+        _publishVisibleItems();
+        notifyListeners();
+      });
+    }
     if (initialPage != null) {
       _page = initialPage!;
       pageNotifier.value = initialPage!;
@@ -87,6 +97,20 @@ class PostGridController<T extends Post> extends ChangeNotifier
   final bool Function() mountedChecker;
   List<T> _items = [];
   List<T> _filteredItems = [];
+  List<T> _itemsBeforeMediaFilter = [];
+  var _mediaFilter = const PostMediaFilter();
+  GifTimingProjection? _gifTimings;
+
+  bool get hasLocalMediaFilter => _mediaFilter.isActive;
+
+  void setMediaFilter(PostMediaFilter filter) {
+    if (_disposed || filter == _mediaFilter) return;
+    _mediaFilter = filter;
+    _gifTimings?.update(filter, _itemsBeforeMediaFilter);
+    _publishVisibleItems();
+    notifyListeners();
+  }
+
   final PostDuplicateTracker<T> _duplicateTracker;
 
   int _page = _kFirstPage;
@@ -96,6 +120,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
   var _continuationDispatchRevision = 0;
   Completer<void>? _pendingFetchMore;
   bool Function()? _pendingFetchMoreCanStart;
+  bool Function()? _pendingFetchMoreCanAdmit;
   var _refreshing = false;
   var _preserveSelectionOnRefresh = false;
   var _refreshPending = false;
@@ -115,7 +140,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
     final ordered = [..._items]..sort(compare);
     if (listEquals(ordered, _items)) return false;
     _items = ordered;
-    _setFilteringItems([..._filteredItems]..sort(compare));
+    _setFilteringItems([..._itemsBeforeMediaFilter]..sort(compare));
     notifyListeners();
     return true;
   }
@@ -144,6 +169,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
   bool get preserveSelectionOnRefresh => _preserveSelectionOnRefresh;
   int get page => pageNotifier.value;
   int get total => _total;
+  int get visibleCount => _filteredItems.length;
 
   final ValueNotifier<int?> count = ValueNotifier(null);
   final ValueNotifier<int?> maxPage = ValueNotifier(null);
@@ -563,12 +589,14 @@ class PostGridController<T extends Post> extends ChangeNotifier
   Future<void> fetchMore({
     VoidCallback? onNoMoreData,
     bool Function()? canStart,
+    bool Function()? canAdmit,
     bool immediately = false,
   }) {
     if (_disposed || _refreshing) return Future.value();
     if (_pendingFetchMore case final pending?) {
       if (canStart == null && _pendingFetchMoreCanStart != null) {
         _pendingFetchMoreCanStart = null;
+        _pendingFetchMoreCanAdmit = null;
         _manualContinuationRevision++;
         notifyListeners();
       }
@@ -588,6 +616,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
     final errorTarget = keepsItems ? continuationError : errors;
     final pending = _pendingFetchMore = Completer<void>();
     _pendingFetchMoreCanStart = canStart;
+    _pendingFetchMoreCanAdmit = canAdmit;
     _debounceTimer?.cancel();
     _debounceTimer = Timer(immediately ? Duration.zero : debounceDuration, () async {
       final previousPage = _page;
@@ -601,7 +630,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
             !(_pendingFetchMoreCanStart?.call() ?? true)) {
           return;
         }
+        final admit = _pendingFetchMoreCanAdmit;
         _pendingFetchMoreCanStart = null;
+        _pendingFetchMoreCanAdmit = null;
         _continuationDispatchRevision++;
         _loading = true;
         if (advancesDuringLoad) _setPage(page);
@@ -615,12 +646,17 @@ class PostGridController<T extends Post> extends ChangeNotifier
                   requestClass: ApiRequestClass.userInitiated,
                   replaySafety: ApiReplaySafety.safeRead,
                   cancelToken: token,
-                  canAdmit: () => _isCurrentRequest(generation),
+                  canAdmit: () =>
+                      _isCurrentRequest(generation) && (admit?.call() ?? true),
                   allowCooldownRetry: false,
                 ),
                 () => _fetchPosts(page, generation, errorTarget: errorTarget),
               );
         if (!_isCurrentRequest(generation)) return;
+        if (!(admit?.call() ?? true)) {
+          if (advancesDuringLoad) _setPage(previousPage);
+          return;
+        }
         if (errorTarget.value != null) {
           if (advancesDuringLoad) _setPage(previousPage);
           return;
@@ -650,6 +686,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
           _loading = false;
           _pendingFetchMore = null;
           _pendingFetchMoreCanStart = null;
+          _pendingFetchMoreCanAdmit = null;
           _debounceTimer = null;
           if (!_disposed) notifyListeners();
         }
@@ -750,7 +787,6 @@ class PostGridController<T extends Post> extends ChangeNotifier
       _items = [];
     } else {
       _items.clear();
-      _filteredItems.clear();
       _setFilteringItems([]);
     }
     _duplicateTracker.clear();
@@ -772,6 +808,22 @@ class PostGridController<T extends Post> extends ChangeNotifier
   }
 
   void _setFilteringItems(List<T> items) {
+    _itemsBeforeMediaFilter = items;
+    _gifTimings?.update(_mediaFilter, items);
+    _publishVisibleItems();
+  }
+
+  void _publishVisibleItems() {
+    final items = _mediaFilter.isActive
+        ? _itemsBeforeMediaFilter
+              .where(
+                (post) => _mediaFilter.matches(
+                  post,
+                  gifSeconds: _gifTimings?.secondsFor(post),
+                ),
+              )
+              .toList()
+        : _itemsBeforeMediaFilter;
     performanceRecorder.measureSync(PerfOperation.gridPublish, () {
       _filteredItems = items;
       itemsNotifier.value = items;
@@ -782,6 +834,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
   void dispose() {
     grouping.dispose();
     _disposed = true;
+    _gifTimings?.clear();
     _blacklistGeneration++;
     _refreshing = false;
     _refreshToken?.cancel();

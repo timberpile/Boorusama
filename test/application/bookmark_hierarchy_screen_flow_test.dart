@@ -40,6 +40,56 @@ const _emptyChildId = '10000000-0000-4000-8000-000000000004';
 
 void main() {
   testWidgets(
+    'a duration filter keeps the viewer aligned with visible bookmarks',
+    (
+      tester,
+    ) async {
+      final scenario = await _mount(
+        tester,
+        stateBuilder: (config) {
+          final still = _record(config, 101, const {'video'});
+          final post = still.post.withDetailFacts(
+            const PostDetailFacts(originalFormat: 'jpg'),
+          );
+          return BookmarkLibraryState(
+            bookmarks: [
+              still.copyWith(
+                post: post,
+                snapshot: const StoredPostCodec().encode(post),
+              ),
+              _record(config, 102, const {'unknown_duration'}),
+            ],
+            groups: [
+              BookmarkGroup(
+                id: _rootId,
+                name: 'Root',
+                bookmarkIds: const {101, 102},
+              ),
+            ],
+          );
+        },
+      );
+      final harness = scenario.harness;
+      await _openGroup(tester, harness, _rootId);
+      expect(postTile(101), findsOneWidget);
+      expect(postTile(102), findsOneWidget);
+
+      final media = find.byKey(const ValueKey('timeline-media-duration'));
+      await tester.ensureVisible(media);
+      await harness.settle(tester);
+      await tester.tap(media);
+      await harness.settle(tester);
+      await tester.tap(find.text('≥ 60 s'));
+      await harness.settle(tester);
+      expect(postTile(101), findsNothing);
+      expect(postTile(102), findsOneWidget);
+      await tester.tap(postTile(102));
+      await harness.pumpUntilFound(tester, postDetailsScaffold());
+      expect(currentDetailPost(tester).id, 102);
+    },
+  );
+
+  testWidgets(
     'parent mosaic fills only spare cells with distinct subgroup covers',
     (
       tester,

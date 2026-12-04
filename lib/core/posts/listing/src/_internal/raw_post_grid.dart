@@ -461,7 +461,10 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
 
               return ValueListenableBuilder(
                 valueListenable: controller.continuationError,
-                builder: (context, error, _) => canScroll && error == null
+                builder: (context, error, _) =>
+                    canScroll &&
+                        error == null &&
+                        !controller.hasLocalMediaFilter
                     ? const SliverSizedBox.shrink()
                     : SliverPadding(
                         padding: const EdgeInsets.symmetric(

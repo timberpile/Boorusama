@@ -207,7 +207,9 @@ void main() {
     );
     final source = (await harness.repository.getById(feed.sourceIds.single))!;
     final cat = feedPostSnapshotFromPost(
-      _feedPost(42),
+      _feedPost(42).withDetailFacts(
+        const PostDetailFacts(originalFormat: 'jpg'),
+      ),
       dataCodec: const GelbooruV2PostCodec(),
     );
     final dog = feedPostSnapshotFromPost(
@@ -245,6 +247,20 @@ void main() {
     final before = await harness.repository.getById(source.id);
     PostGridController<Post> controller() =>
         tester.widget<PostGrid<Post>>(find.byType(PostGrid<Post>)).controller;
+    expect(controller().items.map((post) => post.id), [42, 41]);
+    final duration = find.byKey(const ValueKey('timeline-media-duration'));
+    await tester.ensureVisible(duration);
+    await settle(tester);
+    await tester.tap(duration);
+    await settle(tester);
+    await tester.tap(find.text('≥ 60 s'));
+    await settle(tester);
+    expect(controller().items.map((post) => post.id), [41]);
+    expect(historyRequests, 0);
+    await tester.tap(duration);
+    await settle(tester);
+    await tester.tap(find.text('Clear'));
+    await settle(tester);
     expect(controller().items.map((post) => post.id), [42, 41]);
     expect(
       find.byKey(const ValueKey('cached-feed-filter-input')),

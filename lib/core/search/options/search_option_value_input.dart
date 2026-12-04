@@ -7,6 +7,7 @@ import '../../../boorus/rule34video/search/options.dart';
 import '../../configs/config/types.dart';
 import 'entity_suggestions.dart';
 import 'labels.dart';
+import 'media_search_option.dart';
 import 'search_modal_back_handler.dart';
 import 'search_option.dart';
 import 'search_option_choices.dart';
@@ -149,7 +150,13 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
 
   Widget _field(TextEditingController controller, {bool last = false}) {
     final option = widget.option;
+    final label = option is MediaSearchOption
+        ? context.t.search_options.seconds
+        : context.t.search_options.value;
     return KurumiTextField(
+      key: option is MediaSearchOption
+          ? ValueKey(last ? 'media-maximum' : 'media-minimum')
+          : null,
       controller: controller,
       autocorrect: false,
       keyboardType: switch (option.input) {
@@ -166,9 +173,7 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
         _ => TextInputType.text,
       },
       decoration: InputDecoration(
-        labelText: _between
-            ? '${last ? '≤' : '≥'} ${context.t.search_options.value}'
-            : context.t.search_options.value,
+        labelText: _between ? '${last ? '≤' : '≥'} $label' : label,
         suffixIcon: option.input == SearchOptionInput.date
             ? IconButton(
                 tooltip: context.t.search_options.choose_date,

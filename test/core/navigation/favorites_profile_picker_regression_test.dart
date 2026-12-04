@@ -14,6 +14,7 @@ import 'package:boorusama/core/navigation/navigation_catalog_provider.dart';
 import 'package:boorusama/core/navigation/navigation_chrome_controller.dart';
 import 'package:boorusama/core/navigation/navigation_controller.dart';
 import 'package:boorusama/core/navigation/profile_context_menu.dart';
+import 'package:boorusama/core/posts/filter/src/widgets/media_filter_view.dart';
 import 'package:boorusama/core/posts/listing/widgets.dart';
 import 'package:boorusama/core/bookmarks/src/server_favorites/dialog.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_folder_picker_contents.dart';
@@ -153,6 +154,18 @@ void main() {
         await harness.settle(tester);
         expect(title.hitTestable(), findsOneWidget);
         final firstGrid = tester.state(find.byType(PostGrid));
+        MediaFilterScope media() =>
+            MediaFilterScope.maybeOf(tester.element(find.byType(PostGrid)))!;
+        final duration = find.byKey(const ValueKey('timeline-media-duration'));
+        await tester.ensureVisible(duration);
+        await harness.settle(tester);
+        await tester.tap(duration);
+        await harness.settle(tester);
+        await tester.tap(find.text('≥ 60 s'));
+        await harness.settle(tester);
+        expect(media().filter.minimumSeconds, 60);
+        position.jumpTo(0);
+        await harness.settle(tester);
         await tester.tap(find.byType(ProfileContextMenuButton));
         await harness.settle(tester);
         expect(find.text(backend.config.name), findsOneWidget);
@@ -171,6 +184,7 @@ void main() {
         await harness.settle(tester);
         final secondGrid = tester.state(find.byType(PostGrid));
         expect(secondGrid, isNot(same(firstGrid)));
+        expect(media().filter.isActive, isFalse);
         expect(ref.read(currentBooruConfigProvider).id, backend.config.id);
         expect(
           ref.read(navigationControllerProvider).lastFavoritesProfileId,
@@ -228,6 +242,7 @@ void main() {
         await tester.tap(find.text(backend.config.name));
         await harness.settle(tester);
         expect(tester.state(find.byType(PostGrid)), same(firstGrid));
+        expect(media().filter.isActive, isFalse);
         expect(
           ref.read(navigationControllerProvider).lastBrowseProfileId,
           backend.config.id,
