@@ -1083,6 +1083,7 @@ class _ViewerPageState extends State<_ViewerPage>
   }
 
   void _endModeTransition(Object? owner) {
+    if (_stableMediaSize != _latestMediaSize) setState(() {});
     if (owner == null) return;
     widget.controller.endModeTransition(owner);
     if (identical(_modeTransitionOwner, owner)) _modeTransitionOwner = null;
@@ -1134,7 +1135,6 @@ class _ViewerPageState extends State<_ViewerPage>
           .then(
             (_) {
               if (!mounted) return;
-              if (_stableMediaSize != _latestMediaSize) setState(() {});
               _restoreOffset();
               _endModeTransition(owner);
             },
@@ -1228,8 +1228,33 @@ class _ViewerPageState extends State<_ViewerPage>
   }
 
   Size? _stableMediaSize;
-  Size? get _latestMediaSize =>
-      widget.controller.videoGeometry.value[widget.index] ?? widget.mediaSize;
+  Size? _decodedImageSize;
+
+  Size? get _latestMediaSize {
+    final size = widget.mediaSize;
+    return widget.controller.videoGeometry.value[widget.index] ??
+        (size != null && size.isFinite && !size.isEmpty
+            ? size
+            : _decodedImageSize);
+  }
+
+  void _reportImageSize(Size size) {
+    if (!size.isFinite || size.isEmpty) return;
+    // Sample and original often differ in resolution but have the same fit.
+    final geometry = Size(size.aspectRatio, 1);
+    void update() {
+      if (!mounted || _decodedImageSize == geometry) return;
+      setState(() => _decodedImageSize = geometry);
+    }
+
+    // A cached image can decode synchronously during the descendant's build.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => update());
+    } else {
+      update();
+    }
+  }
 
   Widget _buildPage(BuildContext context) {
     if (!widget.isPost) return widget.itemBuilder(context);
@@ -1245,9 +1270,8 @@ class _ViewerPageState extends State<_ViewerPage>
           // horizontal pager so neither its geometry nor swipe travel is scaled
           // by the cover image.
           final mediaPager = widget.mediaNavigation() != null;
-          if (_mode.value == 0 ||
-              _mode.value == 1 ||
-              _stableMediaSize == null) {
+          // A decode during the gesture must wait for the frame to settle.
+          if (!_scrubbing && !_mode.isAnimating) {
             _stableMediaSize = _latestMediaSize;
           }
           final size = mediaPager ? null : _stableMediaSize;
@@ -1398,6 +1422,8 @@ class _ViewerPageState extends State<_ViewerPage>
                                                   child: _dismissibleMedia(
                                                     ViewerPresentationTransition(
                                                       progress: progress,
+                                                      onImageSize:
+                                                          _reportImageSize,
                                                       child: media,
                                                     ),
                                                   ),
@@ -1511,18 +1537,23 @@ class _ViewerPageState extends State<_ViewerPage>
 class ViewerPresentationTransition extends InheritedWidget {
   const ViewerPresentationTransition({
     required this.progress,
+    this.onImageSize,
     required super.child,
     super.key,
   });
   final double progress;
-  static double of(BuildContext context) =>
-      context
-          .dependOnInheritedWidgetOfExactType<ViewerPresentationTransition>()
-          ?.progress ??
-      0;
+
+  /// Supplies decoded geometry to the enclosing Details frame for a single image.
+  final ValueChanged<Size>? onImageSize;
+
+  static ViewerPresentationTransition? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<ViewerPresentationTransition>();
+
+  static double of(BuildContext context) => maybeOf(context)?.progress ?? 0;
+
   @override
   bool updateShouldNotify(ViewerPresentationTransition oldWidget) =>
-      progress != oldWidget.progress;
+      progress != oldWidget.progress || onImageSize != oldWidget.onImageSize;
 }
 
 /// Drives one ScrollPosition for the whole gesture. Media chooses the Page or

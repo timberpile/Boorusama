@@ -16,7 +16,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:booru_clients/generated.dart';
+import 'package:extended_image/src/image/raw_image.dart';
 import 'package:i18n/i18n.dart';
+import 'package:image/image.dart' as img;
 import 'package:kurumi/kurumi.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
@@ -94,6 +96,97 @@ void main() {
       expect(fetches, 1);
     },
   );
+
+  for (final (metadataSize, decodeTiming) in const [
+    (Size.zero, _DecodeTiming.beforeSwipe),
+    (Size.zero, _DecodeTiming.duringSwipe),
+    (Size.zero, _DecodeTiming.afterSwipe),
+    (Size(160, 80), _DecodeTiming.afterSwipe),
+  ]) {
+    testWidgets(
+      'Realbooru Details fits landscape media '
+      '(metadata=$metadataSize, decode=${decodeTiming.name})',
+      (tester) async {
+        tester.view.physicalSize = const Size(400, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final adapter = ControlledImageAdapter();
+        final fetched = Completer<Post?>();
+        final resolved = _post(
+          originalUrl: _originalUrl,
+          sampleUrl: _sampleUrl,
+          size: metadataSize,
+        );
+        await tester.pumpWidget(
+          _Harness(
+            post: _post(
+              originalUrl: _thumbnailUrl,
+              metadata: const PostMetadata(page: 1, search: 'landscape'),
+            ),
+            onFetch: () => fetched.future,
+            imageAdapter: adapter,
+            imageCache: TestImageCache({_thumbnailUrl: lowerPng}),
+          ),
+        );
+        await tester.runAsync(() => waitForPixel(tester, [255, 0, 0, 255]));
+        expect(tester.takeException(), isNull);
+        fetched.complete(resolved);
+        await tester.runAsync(() async {
+          await pumpUntil(
+            tester,
+            () => adapter.pending.containsKey(_sampleUrl),
+            reason: 'the resolved Realbooru sample request',
+          );
+        });
+        expect(tester.takeException(), isNull);
+
+        final mediaFrame = find.byKey(const ValueKey(('viewer-media', 0)));
+        Future<void> openDetails() async {
+          await tester.dragFrom(const Offset(200, 400), const Offset(0, -180));
+          await tester.pumpAndSettle();
+        }
+
+        TestGesture? heldSwipe;
+        if (decodeTiming == _DecodeTiming.duringSwipe) {
+          heldSwipe = await tester.startGesture(const Offset(200, 400));
+          await heldSwipe.moveBy(const Offset(0, -180));
+          await tester.pump();
+          expect(tester.getSize(mediaFrame).height, lessThan(800));
+        } else if (decodeTiming == _DecodeTiming.afterSwipe) {
+          await openDetails();
+          expect(
+            tester.getSize(mediaFrame).height,
+            closeTo(metadataSize == Size.zero ? 480 : 200, 0.01),
+          );
+        }
+        final frameHeightBeforeDecode = tester.getSize(mediaFrame).height;
+
+        final target = img.Image(
+          width: 160,
+          height: metadataSize == Size.zero ? 80 : 160,
+        )..clear(img.ColorRgb8(0, 255, 0));
+        await tester.runAsync(() async {
+          adapter.complete(_sampleUrl, img.encodePng(target));
+          await waitForPixel(tester, [0, 255, 0, 255]);
+        });
+        expect(tester.takeException(), isNull);
+        if (heldSwipe != null) {
+          expect(tester.getSize(mediaFrame).height, frameHeightBeforeDecode);
+          await heldSwipe.up();
+        } else if (decodeTiming == _DecodeTiming.beforeSwipe) {
+          await openDetails();
+        }
+        await tester.pumpAndSettle();
+
+        final image = find.byType(ExtendedRawImage);
+        expect(tester.getRect(image).width, closeTo(400, 0.01));
+        expect(tester.getSize(mediaFrame).height, closeTo(200, 0.01));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
 
   for (final swipeToVideo in [false, true]) {
     testWidgets(
@@ -345,6 +438,8 @@ void main() {
   });
 }
 
+enum _DecodeTiming { beforeSwipe, duringSwipe, afterSwipe }
+
 Post _visiblePost(WidgetTester tester) =>
     tester.widgetList<PostMedia<Post>>(find.byType(PostMedia<Post>)).first.post;
 
@@ -416,6 +511,7 @@ Post _post({
   String thumbnailUrl = _thumbnailUrl,
   String? sampleUrl,
   PostMetadata? metadata,
+  Size size = Size.zero,
 }) => Post(
   origin: PostOrigin.fromSource(
     booruType: BooruType.gelbooruV2,
@@ -429,8 +525,8 @@ Post _post({
     originalImageUrl: originalUrl,
     videoUrl: format == 'mp4' ? originalUrl : '',
     videoThumbnailUrl: '',
-    width: 0,
-    height: 0,
+    width: size.width,
+    height: size.height,
     format: format,
     md5: '0123456789abcdef0123456789abcdef',
     fileSize: 0,

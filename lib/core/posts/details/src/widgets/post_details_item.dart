@@ -358,7 +358,8 @@ class _PostDetailsItemState<T extends Post>
       _immersiveTransform = immersiveTransform;
       immersiveTransform.addListener(_syncDisplay);
     }
-    _presentationProgress = ViewerPresentationTransition.of(context);
+    final presentation = ViewerPresentationTransition.maybeOf(context);
+    _presentationProgress = presentation?.progress ?? 0;
     _syncDisplay();
     final automaticMediaLoadingEnabled = ref.watch(
       automaticMediaLoadingEnabledProvider,
@@ -438,6 +439,16 @@ class _PostDetailsItemState<T extends Post>
         post.height.isFinite &&
         post.width > 0 &&
         post.height > 0;
+    final reportImageSize = switch (post.booruData) {
+      VideoPreviewPostData(isVideoPreview: true) => null,
+      _
+          when widget.contentSize == null &&
+              !hasPostGeometry &&
+              !post.requiresDetailLookup &&
+              !post.isVideo =>
+        presentation?.onImageSize,
+      _ => null,
+    };
     final mediaSize =
         widget.contentSize ??
         (hasPostGeometry
@@ -505,14 +516,17 @@ class _PostDetailsItemState<T extends Post>
                           originalImagePostKeys.contains(
                             postViewerIdentity(post),
                           );
+                      String originalImageUrl(T imagePost) =>
+                          imagePost.originalImageUrl;
+                      final imageUrlBuilder = useOriginal
+                          ? originalImageUrl
+                          : widget.imageUrlBuilder;
 
                       final media = PostMedia<T>(
                         post: post,
                         config: widget.authConfig,
                         viewer: widget.viewerConfig,
-                        imageUrlBuilder: useOriginal
-                            ? (post) => post.originalImageUrl
-                            : widget.imageUrlBuilder,
+                        imageUrlBuilder: imageUrlBuilder,
                         mediaAspectRatioBuilder: useOriginal
                             ? (post) => post.effectiveOriginalAspectRatio
                             : widget.mediaAspectRatioBuilder,
@@ -530,6 +544,13 @@ class _PostDetailsItemState<T extends Post>
                           // Progressive previews share the image controller.
                           // Only accepted full renditions report their size.
                           _fullImageDecoded = true;
+                          if (reportImageSize != null) {
+                            final url = imageUrlBuilder(post);
+                            if (url.isNotEmpty &&
+                                url != post.thumbnailImageUrl) {
+                              reportImageSize(size);
+                            }
+                          }
                           widget.onImageSize?.call(size);
                           _notifyDisplayed();
                         },
