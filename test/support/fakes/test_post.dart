@@ -19,6 +19,7 @@ final class TestPost extends Post {
     double height = 100,
     int fileSize = 1024,
     String format = '.jpg',
+    double duration = kNoduration,
   }) : super(
          origin: origin ?? PostOrigin.forBooruType(BooruType.unknown),
          core: PostCoreData(
@@ -38,7 +39,7 @@ final class TestPost extends Post {
            hasParentOrChildren: false,
            source: source ?? PostSource.none(),
            score: 10,
-           duration: kNoduration,
+           duration: duration,
            videoThumbnailUrl: '',
            videoUrl: '',
          ),

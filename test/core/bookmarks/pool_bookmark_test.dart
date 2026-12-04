@@ -1,3 +1,7 @@
+import 'package:boorusama/core/boorus/booru/types.dart';
+import 'package:boorusama/core/content/types.dart';
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
+import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/bookmarks/src/types/pool_bookmark_cover.dart';
 import 'package:boorusama/boorus/danbooru/posts/listing/src/grid_thumbnail_url.dart';
 import 'package:boorusama/core/posts/listing/types.dart';
@@ -75,6 +79,62 @@ void main() {
     final visible = visibleBookmarkGridEntries([a, pool, b], [b.bookmark.post]);
     expect(visible.entries, [pool, b]);
     expect(visible.postIndices, {b.key: 0});
+  });
+
+  test(
+    'media filtering removes an unverified pool without shifting post indices',
+    () {
+      final ordinary = BookmarkPostEntry(testPoolPost(1));
+      final hydrated = testPoolPost(2).post.withDetailFacts(
+        const PostDetailFacts(originalFormat: 'gif'),
+      );
+      final local = BookmarkPostEntry(testPoolPost(2), mediaPost: hydrated);
+      final pool = BookmarkPoolEntry(testPool());
+      final visible = visibleBookmarkGridEntries(
+        [ordinary, pool, local],
+        [hydrated],
+        mediaFilter: const PostMediaFilter(mediaType: MediaType.gif),
+      );
+      expect(visible.entries, [local]);
+      expect(visible.postIndices, {local.key: 0});
+      expect(visibleBookmarkGridEntries([pool, local], [hydrated]).entries, [
+        pool,
+        local,
+      ]);
+    },
+  );
+
+  test('saved Pixiv illustration is an image without an exact format', () {
+    final reference = const ContentReferenceCodec().parse(
+      engine: BooruType.pixiv,
+      site: Uri.parse('https://www.pixiv.net'),
+      kind: ContentKind.group,
+      sourceKey: 'work:100',
+    );
+    final work = BookmarkNativeGroupEntry(
+      ContentGroupBookmark(
+        id: 1,
+        snapshot: StoredGroupSnapshot(
+          summary: ContentGroupSummary(reference: reference),
+        ),
+        createdAt: DateTime.utc(2026),
+        observedAt: DateTime.utc(2026),
+      ),
+    );
+    final pool = BookmarkPoolEntry(testPool());
+    final entries = [work, pool];
+    for (final (filter, expected) in const [
+      (PostMediaFilter(mediaType: MediaType.image), true),
+      (PostMediaFilter(mediaType: MediaType.video), false),
+      (PostMediaFilter(mediaType: MediaType.gif), false),
+      (PostMediaFilter(formats: {OriginalMediaFormat.jpg}), false),
+    ]) {
+      expect(
+        visibleBookmarkGridEntries(entries, [], mediaFilter: filter).entries,
+        expected ? [work] : isEmpty,
+      );
+    }
+    expect(visibleBookmarkGridEntries(entries, []).entries, entries);
   });
 
   BookmarkLibraryState library(

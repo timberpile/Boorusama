@@ -54,21 +54,21 @@ class DanbooruFavoritesPageInternal extends ConsumerWidget {
     return MediaFilterView(
       key: MediaFilterViewKey((config.id, config.auth, username)),
       collectionControls: true,
-      nativeTerms: (filter) =>
-          nativeMediaFilterTerms(config.search, filter, query),
+      resolve: (filter) => resolveMediaFilter(config.search, filter, query),
       child: Builder(
         builder: (context) {
           final terms = MediaFilterScope.maybeOf(context)!.nativeTerms;
           return CustomContextMenuOverlay(
             child: PostScope(
-              key: ValueKey(terms.join(' ')),
-              cancelRefreshRequests: terms.isNotEmpty,
+              nativeMediaQuery: terms.join(' '),
+              cancelRefreshRequests: true,
               fetcher: (page) => postRepo.getPosts(
                 appendMediaFilterTerms(query, terms),
                 page,
               ),
               builder: (context, controller) => PostGrid(
                 controller: controller,
+                compactErrors: true,
                 itemBuilder: (context, index, scrollController, useHero) =>
                     DanbooruPostListingContextMenu(
                       index: index,

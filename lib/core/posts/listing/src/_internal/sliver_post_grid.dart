@@ -219,7 +219,10 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
                   context,
                   e,
                 ),
-                _ => context.t.rule34video.subscriptions_load_failed,
+                _ =>
+                  postController.replacingQuery
+                      ? context.t.search.errors.failed_to_load_data
+                      : context.t.rule34video.subscriptions_load_failed,
               };
               if (message == null) return child!;
               return SliverMainAxisGroup(

@@ -1,3 +1,5 @@
+import '../../../posts/post/types.dart';
+
 import 'package:foundation/performance.dart';
 
 import '../providers/bookmark_group_selectors.dart';
@@ -17,8 +19,11 @@ sealed class BookmarkGridEntry {
 }
 
 final class BookmarkPostEntry extends BookmarkGridEntry {
-  BookmarkPostEntry(this.bookmark) : key = ('post', bookmark.localId);
+  BookmarkPostEntry(this.bookmark, {Post? mediaPost})
+    : listingPost = mediaPost ?? bookmark.post,
+      key = ('post', bookmark.localId);
   final PostBookmark bookmark;
+  final Post listingPost;
   @override
   final Object key;
   @override

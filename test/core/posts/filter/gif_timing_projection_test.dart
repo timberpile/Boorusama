@@ -106,7 +106,7 @@ void main() {
     projection.update(filter, [post]);
     expect(
       filter.matches(post, gifSeconds: projection.secondsFor(post)),
-      isTrue,
+      isFalse,
     );
     projection.clear();
     obsolete.complete(1);
@@ -115,5 +115,46 @@ void main() {
     expect(projection.secondsFor(post), isNull);
     expect(filter.matches(post, gifSeconds: 1), isFalse);
     expect(filter.matches(post, gifSeconds: 3), isTrue);
+  });
+
+  test('a GIF becomes a match once its original timing is resolved', () async {
+    final post = TestPost(id: 1).withDetailFacts(
+      const PostDetailFacts(originalFormat: 'gif'),
+    );
+    final timing = Completer<double?>();
+    final projected = Completer<void>();
+    final reads = <Post>[];
+    final projection = GifTimingProjection((candidate) {
+      reads.add(candidate);
+      return timing.future;
+    }, projected.complete);
+    final incompatibleFilters = [
+      const PostMediaFilter(minimumSeconds: 2, mediaType: MediaType.video),
+      const PostMediaFilter(
+        minimumSeconds: 2,
+        formats: {OriginalMediaFormat.png},
+      ),
+    ];
+    for (final filter in incompatibleFilters) {
+      projection.update(filter, [post]);
+      expect(reads, isEmpty);
+    }
+    const filter = PostMediaFilter(minimumSeconds: 2, mediaType: MediaType.gif);
+    projection.update(filter, [post]);
+    expect(reads, [post]);
+    expect(
+      filter.matches(post, gifSeconds: projection.secondsFor(post)),
+      isFalse,
+    );
+
+    timing.complete(3);
+    await projected.future;
+    expect(
+      filter.matches(post, gifSeconds: projection.secondsFor(post)),
+      isTrue,
+    );
+    for (final seconds in [0.0, -1.0, double.nan, double.infinity]) {
+      expect(filter.matches(post, gifSeconds: seconds), isFalse);
+    }
   });
 }

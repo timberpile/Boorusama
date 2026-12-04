@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/errors/types.dart';
 import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
 import 'package:boorusama/core/navigation/destination_activity.dart';
@@ -115,7 +116,13 @@ void main() {
     await h.advance(tester);
     expect(h.controller.visibleCount, 0);
     expect(h.pages, [1, 2, 3, 4, 5]);
-    await h.reply(tester, count: 1, more: false);
+    await h.reply(
+      tester,
+      count: 1,
+      more: false,
+      originalFormat: 'mp4',
+      duration: 3,
+    );
     await h.advance(tester);
     expect(h.controller.visibleCount, 1);
     expect(h.controller.hasMore, isFalse);
@@ -526,6 +533,7 @@ class _Harness {
     required int count,
     required bool more,
     String? originalFormat,
+    double duration = kNoduration,
   }) async {
     var completed = false;
     void observeCompletion() {
@@ -539,6 +547,8 @@ class _Harness {
           for (var i = 0; i < count; i++)
             TestPost(
               id: _nextId++,
+              origin: PostOrigin.forBooruType(BooruType.danbooru),
+              duration: duration,
             ).withDetailFacts(PostDetailFacts(originalFormat: originalFormat)),
         ],
         total: null,

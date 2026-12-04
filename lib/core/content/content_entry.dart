@@ -1,6 +1,7 @@
 import 'package:equatable/equatable.dart';
 
 import '../posts/post/types.dart';
+import '../posts/filter/src/types/post_media_filter.dart';
 import 'content_reference.dart';
 import 'groups/group_summary.dart';
 
@@ -37,10 +38,20 @@ final class PostContentEntry extends ContentEntry {
 }
 
 final class GroupContentEntry extends ContentEntry {
-  const GroupContentEntry({required this.summary});
+  const GroupContentEntry({
+    required this.summary,
+    this.loadedOriginalFormats,
+    this.mediaType,
+  });
   final ContentGroupSummary summary;
+
+  /// Verified originals from any member supplied by the listing.
+  final Set<OriginalMediaFormat>? loadedOriginalFormats;
+
+  /// A category guaranteed by the source even without member file metadata.
+  final MediaType? mediaType;
   @override
   ContentReference get reference => summary.reference;
   @override
-  List<Object?> get props => [summary];
+  List<Object?> get props => [summary, loadedOriginalFormats];
 }

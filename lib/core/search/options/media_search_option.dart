@@ -1,7 +1,16 @@
+import 'package:kurumi/material.dart';
+
 import '../../posts/filter/src/types/post_media_filter.dart';
+import 'labels.dart';
 import 'search_option.dart';
 
-const mediaSearchOptions = [MediaSearchOption.duration];
+final mediaSearchOptions = [
+  MediaSearchOption.duration,
+  MediaSearchOption.format,
+  MediaSearchOption.mediaType,
+];
+
+enum _MediaOptionKind { duration, format, mediaType }
 
 Map<String, MediaSearchOption> mediaSearchReplacements(bool available) => {
   if (available)
@@ -23,7 +32,8 @@ Map<String, SearchOption> mediaSearchCatalog(
 /// filter instead of becoming editable or persisted search expressions.
 class MediaSearchOption extends SearchOption {
   const MediaSearchOption._duration()
-    : super(
+    : _kind = _MediaOptionKind.duration,
+      super(
         kind: SearchOptionKind.metadata,
         key: 'duration',
         input: SearchOptionInput.decimal,
@@ -36,32 +46,102 @@ class MediaSearchOption extends SearchOption {
         ],
       );
 
+  MediaSearchOption._format()
+    : _kind = _MediaOptionKind.format,
+      super(
+        kind: SearchOptionKind.metadata,
+        key: 'filetype',
+        input: SearchOptionInput.choice,
+        choices: [
+          const SearchOptionChoice('all', 'all'),
+          for (final format in OriginalMediaFormat.values)
+            SearchOptionChoice(format.label, format.name, literal: true),
+        ],
+      );
+
+  const MediaSearchOption._mediaType()
+    : _kind = _MediaOptionKind.mediaType,
+      super(
+        kind: SearchOptionKind.metadata,
+        key: 'media_type',
+        input: SearchOptionInput.choice,
+        choices: const [
+          SearchOptionChoice('all', 'all'),
+          SearchOptionChoice('images', 'image'),
+          SearchOptionChoice('videos', 'video'),
+          SearchOptionChoice('gifs', 'gif'),
+        ],
+      );
+
   static const duration = MediaSearchOption._duration();
+  static final format = MediaSearchOption._format();
+  static const mediaType = MediaSearchOption._mediaType();
+
+  final _MediaOptionKind _kind;
+
+  bool get isMultiSelect => _kind == _MediaOptionKind.format;
+  bool get needsTimelineEditor => _kind == _MediaOptionKind.duration;
+
+  Iterable<SearchOptionChoice> choicesFor(Set<OriginalMediaFormat> formats) =>
+      isMultiSelect
+      ? choices.where(
+          (choice) =>
+              choice.value == 'all' ||
+              formats.contains(OriginalMediaFormat.fromExtension(choice.value)),
+        )
+      : choices;
 
   @override
-  List<String> get comparisons => const ['>=', '<='];
+  List<String> get comparisons =>
+      _kind == _MediaOptionKind.duration ? const ['>=', '<='] : const [];
 
-  List<String> get probes => const ['>=1', '<=30', '1..30'];
+  List<String> get _probes => switch (_kind) {
+    _MediaOptionKind.duration => const ['>=1', '<=30', '1..30'],
+    _MediaOptionKind.format => const ['jpg', 'png', 'jpg,png'],
+    _MediaOptionKind.mediaType => const ['image'],
+  };
 
-  List<String> get equivalentKeys => const ['duration', 'system:duration'];
+  List<String> get equivalentKeys => switch (_kind) {
+    _MediaOptionKind.duration => const ['duration', 'system:duration'],
+    _MediaOptionKind.format => const ['filetype', 'original_format', 'ext'],
+    _MediaOptionKind.mediaType => const ['media_type'],
+  };
 
-  String get initialDraft => '>=';
+  String get initialDraft => _kind == _MediaOptionKind.duration ? '>=' : 'all';
 
-  String valueOf(PostMediaFilter filter) {
-    final min = filter.minimumSeconds;
-    final max = filter.maximumSeconds;
-    return switch ((min, max)) {
+  String valueOf(PostMediaFilter filter) => switch (_kind) {
+    _MediaOptionKind.duration => switch ((
+      filter.minimumSeconds,
+      filter.maximumSeconds,
+    )) {
       (final min?, final max?) => '${_seconds(min)}..${_seconds(max)}',
       (final min?, null) => '>=${_seconds(min)}',
       (null, final max?) => '<=${_seconds(max)}',
       _ => 'all',
-    };
-  }
+    },
+    _MediaOptionKind.format =>
+      filter.formats.isEmpty
+          ? 'all'
+          : OriginalMediaFormat.values
+                .where(filter.formats.contains)
+                .map((format) => format.name)
+                .join(','),
+    _MediaOptionKind.mediaType => filter.mediaType?.name ?? 'all',
+  };
 
-  String displayValue(String value) => value
-      .replaceFirst('>=', '≥ ')
-      .replaceFirst('<=', '≤ ')
-      .replaceFirst('..', '–');
+  String displayValue(BuildContext context, String value) {
+    if (_kind == _MediaOptionKind.duration) {
+      return value
+          .replaceFirst('>=', '≥ ')
+          .replaceFirst('<=', '≤ ')
+          .replaceFirst('..', '–');
+    }
+    final selected = value.split(',').toSet();
+    return choices
+        .where((choice) => selected.contains(choice.value))
+        .map((choice) => searchOptionChoiceLabel(context, choice))
+        .join(', ');
+  }
 
   bool isLocalFor(
     PostMediaFilter current,
@@ -69,26 +149,54 @@ class MediaSearchOption extends SearchOption {
     String? draft,
   }) {
     final value = draft ?? valueOf(current);
-    final values = value == 'all' ? probes : [value];
+    final values = value == 'all' ? _probes : [value];
     return values.every(
       (value) => valueOf(localPart(applyTo(current, value))) != 'all',
     );
   }
 
   @override
-  bool accepts(String value) {
-    final bounds = _parseDuration(value);
-    return value == 'all' || bounds != null;
-  }
+  bool accepts(String value) =>
+      value == 'all' ||
+      switch (_kind) {
+        _MediaOptionKind.duration => _parseDuration(value) != null,
+        _MediaOptionKind.format =>
+          value
+              .split(',')
+              .every(
+                (name) => OriginalMediaFormat.fromExtension(name) != null,
+              ),
+        _MediaOptionKind.mediaType => MediaType.values.any(
+          (type) => type.name == value,
+        ),
+      };
 
   @override
   String? compose(String value, {bool exclude = false}) {
-    final normalized = value.trim().replaceAll(',', '.');
+    final trimmed = value.trim();
+    final normalized = _kind == _MediaOptionKind.duration
+        ? trimmed.replaceAll(',', '.')
+        : trimmed;
     return !exclude && accepts(normalized) ? normalized : null;
   }
 
-  PostMediaFilter applyTo(PostMediaFilter filter, String value) =>
-      _parseDuration(value) ?? const PostMediaFilter();
+  PostMediaFilter applyTo(PostMediaFilter filter, String value) {
+    final duration = _kind == _MediaOptionKind.duration
+        ? _parseDuration(value) ?? const PostMediaFilter()
+        : filter;
+    return PostMediaFilter(
+      minimumSeconds: duration.minimumSeconds,
+      maximumSeconds: duration.maximumSeconds,
+      formats: _kind == _MediaOptionKind.format
+          ? Set.unmodifiable(
+              value.split(',').map(OriginalMediaFormat.fromExtension).nonNulls,
+            )
+          : filter.formats,
+      mediaType: _kind == _MediaOptionKind.mediaType
+          ? MediaType.values.where((type) => type.name == value).firstOrNull
+          : filter.mediaType,
+    );
+  }
 }
 
 PostMediaFilter? _parseDuration(String value) {

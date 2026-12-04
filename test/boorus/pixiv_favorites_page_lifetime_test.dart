@@ -19,6 +19,7 @@ import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/content/content_media_dio.dart';
 import 'package:boorusama/core/http/client/providers.dart';
 import 'package:boorusama/core/posts/favorites/widgets.dart';
+import 'package:boorusama/core/posts/filter/src/widgets/media_filter_view.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/rendering.dart' show CacheExtentStyle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -99,6 +100,106 @@ void main() {
     expect(page.calls.last.options.queryParameters['max_bookmark_id'], isNull);
     page.calls.last.reply({'illusts': []});
     await _until(tester, () => controller.entries.isEmpty);
+    await page.close(tester);
+  });
+
+  testWidgets('a filtered Pixiv Favorites page follows its cursor to a GIF', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final page = _Harness(mediaFilters: true);
+    await page.pump(tester);
+    page.calls.single.complete(1, count: 60, more: true, cursor: '120');
+    final controller = page.controller(tester);
+    await _until(tester, () => !controller.loadingMore);
+    expect(page.calls, hasLength(1));
+
+    final type = find.byKey(const ValueKey('timeline-media-media_type'));
+    await tester.ensureVisible(type);
+    await tester.tap(type);
+    await _until(
+      tester,
+      () => find.text('GIFs').hitTestable().evaluate().isNotEmpty,
+    );
+    await tester.tap(find.text('GIFs').hitTestable());
+    await _until(tester, () => page.calls.length == 2);
+    expect(controller.entries, isEmpty);
+    expect(page.calls.last.options.queryParameters['max_bookmark_id'], '120');
+    page.calls.last.complete(22, originalFormat: 'gif');
+    await _until(tester, () => !controller.loadingMore);
+    expect(controller.entries.single.reference.sourceKey, 'work:22');
+    expect(controller.hasMore, isFalse);
+    expect(page.calls, hasLength(2));
+    await page.close(tester);
+  });
+
+  testWidgets('Pixiv Ugoira matches GIFs while video and PNG yield zero', (
+    tester,
+  ) async {
+    final page = _Harness(mediaFilters: true);
+    await page.pump(tester);
+    page.calls.single.complete(1, artworkType: 'ugoira');
+    final controller = page.controller(tester);
+    await _until(tester, () => !controller.loadingMore);
+    expect(controller.entries, hasLength(1));
+
+    final type = find.byKey(const ValueKey('timeline-media-media_type'));
+    await tester.tap(type);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Videos'));
+    await tester.pumpAndSettle();
+    expect(controller.entries, isEmpty);
+    await tester.tap(find.text('GIFs'));
+    await tester.pumpAndSettle();
+    expect(controller.entries, hasLength(1));
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(find.text('Videos'), findsOneWidget);
+    await tester.tapAt(const Offset(350, 480));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('timeline-media-filetype')));
+    await tester.pumpAndSettle();
+    expect(find.text('AVIF'), findsNothing);
+    expect(find.text('MP4'), findsNothing);
+    await tester.tap(find.text('PNG'));
+    await tester.pumpAndSettle();
+    expect(controller.entries, isEmpty);
+    await page.close(tester);
+  });
+
+  testWidgets('File Type toggles formats in one Favorites dropdown', (
+    tester,
+  ) async {
+    final page = _Harness(mediaFilters: true);
+    await page.pump(tester);
+    page.calls.single.complete(1);
+    final controller = page.controller(tester);
+    await _until(tester, () => !controller.loadingMore);
+    final fileType = find.byKey(const ValueKey('timeline-media-filetype'));
+    await tester.tap(fileType);
+    await tester.pumpAndSettle();
+    expect(find.text('Search expression'), findsNothing);
+    await tester.tap(find.text('PNG'));
+    await tester.pumpAndSettle();
+    expect(controller.mediaFilter.formats.map((format) => format.name), [
+      'png',
+    ]);
+    expect(controller.entries, isEmpty);
+    await tester.tap(find.text('JPEG'));
+    await tester.pumpAndSettle();
+    expect(
+      controller.mediaFilter.formats.map((format) => format.name),
+      unorderedEquals(['png', 'jpg']),
+    );
+    expect(controller.entries, hasLength(1));
+    expect(find.text('JPEG +1'), findsOneWidget);
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(controller.mediaFilter.formats, isEmpty);
+    expect(find.text('Search expression'), findsNothing);
     await page.close(tester);
   });
 
@@ -563,7 +664,12 @@ Future<void> _until(WidgetTester tester, bool Function() condition) async {
 }
 
 class _Harness {
-  _Harness({this.loadImages = false, this.onMediaRequest});
+  _Harness({
+    this.loadImages = false,
+    this.onMediaRequest,
+    this.mediaFilters = false,
+  });
+  final bool mediaFilters;
   final bool loadImages;
   final void Function(RequestOptions)? onMediaRequest;
   final calls = <_Request>[];
@@ -599,7 +705,16 @@ class _Harness {
   );
 
   Future<void> pump(WidgetTester tester) async {
-    await harness.pump(tester, const PixivFavoritesPage());
+    await harness.pump(
+      tester,
+      mediaFilters
+          ? const MediaFilterView(
+              collectionControls: true,
+              child: PixivFavoritesPage(),
+            )
+          : const PixivFavoritesPage(),
+    );
+
     await _until(tester, () => calls.isNotEmpty);
   }
 
@@ -641,6 +756,8 @@ class _Request {
     bool visible = true,
     String cursor = '90',
     int count = 1,
+    String originalFormat = 'jpg',
+    String artworkType = 'illust',
   }) => response.complete(
     ResponseBody.fromString(
       jsonEncode({
@@ -650,14 +767,14 @@ class _Request {
               'id': artworkId,
               'width': 100,
               'height': 100,
-              'type': 'illust',
+              'type': artworkType,
               'page_count': 1,
               'visible': visible,
               'user': {'id': 99, 'name': 'Fixture'},
               'image_urls': {'medium': 'https://i.pximg.net/$artworkId.jpg'},
               'meta_single_page': {
                 'original_image_url':
-                    'https://i.pximg.net/original/$artworkId.jpg',
+                    'https://i.pximg.net/original/$artworkId.$originalFormat',
               },
             },
         ],

@@ -196,23 +196,30 @@ class _SearchOptionEditorState extends State<SearchOptionEditor> {
                 option: option,
                 value: _value,
                 config: widget.config,
+                availableFormats: mediaScope?.availableFormats,
                 onChanged: (value) => setState(() => _value = value),
               ),
-              const SizedBox(height: 8),
-              Text(
-                t.preview,
-                style: Kurumi.themeOf(context).textTheme.labelSmall,
-              ),
-              const SizedBox(height: 4),
-              SelectableText(
-                mediaOption == null
-                    ? _query ?? '${option.key}:…'
-                    : switch (_query) {
-                        null => '…',
-                        'all' => context.t.bookmark.groups.all,
-                        final value => mediaOption.displayValue(value),
-                      },
-              ),
+              if (mediaOption == null ||
+                  option.input != SearchOptionInput.choice) ...[
+                const SizedBox(height: 8),
+                Text(
+                  t.preview,
+                  style: Kurumi.themeOf(context).textTheme.labelSmall,
+                ),
+                const SizedBox(height: 4),
+                SelectableText(
+                  mediaOption == null
+                      ? _query ?? '${option.key}:…'
+                      : switch (_query) {
+                          null => '…',
+                          'all' => context.t.bookmark.groups.all,
+                          final value => mediaOption.displayValue(
+                            context,
+                            value,
+                          ),
+                        },
+                ),
+              ],
               if (hasDraftValue && _query == null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),

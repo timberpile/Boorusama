@@ -5,6 +5,8 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../boorus/rule34video/search/options.dart';
 import '../../configs/config/types.dart';
+import '../../posts/filter/src/types/post_media_filter.dart';
+import 'media_format_catalog.dart';
 import 'entity_suggestions.dart';
 import 'labels.dart';
 import 'media_search_option.dart';
@@ -19,12 +21,14 @@ class SearchOptionValueInput extends StatefulWidget {
     required this.value,
     required this.onChanged,
     this.config,
+    this.availableFormats,
     super.key,
   });
   final SearchOption option;
   final String value;
   final ValueChanged<String> onChanged;
   final BooruConfigAuth? config;
+  final Set<OriginalMediaFormat>? availableFormats;
   @override
   State<SearchOptionValueInput> createState() => _SearchOptionValueInputState();
 }
@@ -220,13 +224,23 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
   Widget build(BuildContext context) {
     final option = widget.option;
     final t = context.t.search_options;
-    if (option is Rule34VideoTypesOption) {
+    if (option is Rule34VideoTypesOption ||
+        (option is MediaSearchOption && option.isMultiSelect)) {
       final selected = _value.isEmpty || _value == 'all'
           ? <String>{}
           : _value.split(',').toSet();
+      final choices = option is MediaSearchOption
+          ? option.choicesFor({
+              ...widget.availableFormats ??
+                  (widget.config == null
+                      ? commonMediaFormats
+                      : mediaFormatsFor(widget.config!.booruType)),
+              ...selected.map(OriginalMediaFormat.fromExtension).nonNulls,
+            })
+          : option.choices;
       return SearchOptionChoices(
         children: [
-          for (final choice in option.choices)
+          for (final choice in choices)
             FilterChip(
               label: Text(searchOptionChoiceLabel(context, choice)),
               selected: choice.value == 'all'

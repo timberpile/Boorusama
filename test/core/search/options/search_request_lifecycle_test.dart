@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/cache/providers.dart';
 import 'package:boorusama/core/errors/types.dart';
 import 'package:boorusama/core/posts/listing/providers.dart';
@@ -181,7 +182,14 @@ void main() {
       final more = grid.goToNextPage();
       await drain(tester);
       expect(search.queries, ['cat|1', 'cat|2']);
-      search.complete(1, [TestPost(id: 2)], hasMore: false);
+      search.complete(1, [
+        TestPost(
+          id: 2,
+          origin: PostOrigin.forBooruType(BooruType.danbooru),
+          duration: 3,
+        ).withDetailFacts(const PostDetailFacts(originalFormat: 'mp4')),
+        TestPost(id: 3),
+      ], hasMore: false);
       await more;
       await drain(tester);
       expect(grid.items.map((post) => post.id), [2]);
@@ -223,6 +231,174 @@ void main() {
       );
     },
   );
+
+  testWidgets('format selections are local, cancellable and layout-safe', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    final search = _SearchHarness(
+      interactive: true,
+      params: const SearchParams(query: 'cat', page: 1),
+    );
+    await search.pump(tester);
+    search.complete(0, [
+      TestPost(id: 1)
+          .withDetailFacts(const PostDetailFacts(originalFormat: 'jpeg')),
+      TestPost(id: 2)
+          .withDetailFacts(const PostDetailFacts(originalFormat: 'png')),
+      TestPost(id: 3)
+          .withDetailFacts(const PostDetailFacts(originalFormat: 'mp4')),
+      TestPost(id: 4),
+      TestPost(id: 5)
+          .withDetailFacts(const PostDetailFacts(originalFormat: 'gif')),
+    ], hasMore: false);
+    await drain(tester);
+
+    Future<Finder> option(String key) async {
+      if (search.input.state.value != SearchState.options) {
+        search.input.toggleOptions();
+        await drain(tester);
+      }
+      final card = find.byKey(ValueKey('search-option.$key'));
+      await tester.scrollUntilVisible(
+        card,
+        150,
+        scrollable: find
+            .descendant(
+              of: find.byType(SearchOptionsSection),
+              matching: find.byWidgetPredicate(
+                (widget) =>
+                    widget is Scrollable &&
+                    widget.axisDirection == AxisDirection.down,
+              ),
+            )
+            .first,
+      );
+      return card;
+    }
+
+    Future<void> open() async {
+      final card = await option('filetype');
+      await tester.tap(
+        find.descendant(
+          of: card,
+          matching: find.text('File Type'),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> close(String label) async {
+      final button = find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text(label),
+      );
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await drain(tester);
+    }
+
+    final jpeg = find.widgetWithText(FilterChip, 'JPEG');
+    final png = find.widgetWithText(FilterChip, 'PNG');
+    await open();
+    await tester.ensureVisible(jpeg);
+    await tester.tap(jpeg);
+    await tester.pump();
+    expect(tester.widget<FilterChip>(jpeg).selected, isTrue);
+    await close('Cancel');
+    expect(search.posts.value!.items.map((post) => post.id), [1, 2, 3, 4, 5]);
+
+    await open();
+    await tester.ensureVisible(jpeg);
+    expect(tester.widget<FilterChip>(jpeg).selected, isFalse);
+    await tester.tap(jpeg);
+    await tester.pump();
+    await tester.ensureVisible(png);
+    await tester.tap(png);
+    await tester.pump();
+    await close('Apply');
+
+    expect(search.posts.value!.items.map((post) => post.id), [1, 2]);
+    final filetypeChip = find.byKey(const ValueKey('selected-media-filetype'));
+    expect(filetypeChip, findsOneWidget);
+    await tester.ensureVisible(filetypeChip);
+    await tester.pumpAndSettle();
+    await tester.tap(filetypeChip);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilterChip>(jpeg).selected, isTrue);
+    expect(tester.widget<FilterChip>(png).selected, isTrue);
+    await close('Clear');
+    expect(search.posts.value!.items.map((post) => post.id), [1, 2, 3, 4, 5]);
+
+    final mediaType = await option('media_type');
+    final gifs = find.descendant(of: mediaType, matching: find.text('GIFs'));
+    await tester.ensureVisible(gifs);
+    await tester.tap(gifs);
+    await drain(tester);
+    expect(search.posts.value!.items.map((post) => post.id), [5]);
+    expect(
+      find.byKey(const ValueKey('selected-media-media_type')),
+      findsOneWidget,
+    );
+    expect(search.queries, ['cat|1']);
+    expect(search.input.tagString.value, 'cat');
+    expect(find.text('LOCAL'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a media option alone starts a search with no query tags', (
+    tester,
+  ) async {
+    final search = _SearchHarness(interactive: true);
+    await search.pump(tester);
+    search.input.toggleOptions();
+    await drain(tester);
+    expect(search.queries, isEmpty);
+
+    final card = find.byKey(const ValueKey('search-option.media_type'));
+    await tester.scrollUntilVisible(
+      card,
+      150,
+      scrollable: find
+          .descendant(
+            of: find.byType(SearchOptionsSection),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Scrollable &&
+                  widget.axisDirection == AxisDirection.down,
+            ),
+          )
+          .first,
+    );
+    final videos = find.descendant(of: card, matching: find.text('Videos'));
+    await tester.ensureVisible(videos);
+    await tester.tap(videos);
+    await drain(tester);
+    expect(search.queries, ['|1']);
+    search.complete(0, [
+      TestPost(id: 1).withDetailFacts(
+        const PostDetailFacts(originalFormat: 'jpg'),
+      ),
+      TestPost(id: 2).withDetailFacts(
+        const PostDetailFacts(originalFormat: 'mp4'),
+      ),
+    ]);
+    await drain(tester);
+    expect(search.posts.value!.items.map((post) => post.id), [2]);
+    expect(search.input.tagsController.tags, isEmpty);
+    expect(
+      find.byKey(const ValueKey('selected-media-media_type')).hitTestable(),
+      findsOneWidget,
+    );
+  });
 
   testWidgets('a new query completes without waiting for an obsolete request', (
     tester,

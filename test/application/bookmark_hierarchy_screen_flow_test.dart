@@ -51,19 +51,30 @@ void main() {
           final post = still.post.withDetailFacts(
             const PostDetailFacts(originalFormat: 'jpg'),
           );
+          final video = _record(config, 102, const {'video'});
+          final timedPost = TestPost(
+            id: 102,
+            origin: video.post.origin,
+            booruData: video.post.booruData,
+            duration: 75,
+          ).withDetailFacts(const PostDetailFacts(originalFormat: 'mp4'));
           return BookmarkLibraryState(
             bookmarks: [
               still.copyWith(
                 post: post,
                 snapshot: const StoredPostCodec().encode(post),
               ),
-              _record(config, 102, const {'unknown_duration'}),
+              video.copyWith(
+                post: timedPost,
+                snapshot: const StoredPostCodec().encode(timedPost),
+              ),
+              _record(config, 103, const {'unknown_duration'}),
             ],
             groups: [
               BookmarkGroup(
                 id: _rootId,
                 name: 'Root',
-                bookmarkIds: const {101, 102},
+                bookmarkIds: const {101, 102, 103},
               ),
             ],
           );
@@ -73,6 +84,7 @@ void main() {
       await _openGroup(tester, harness, _rootId);
       expect(postTile(101), findsOneWidget);
       expect(postTile(102), findsOneWidget);
+      expect(postTile(103), findsOneWidget);
 
       final media = find.byKey(const ValueKey('timeline-media-duration'));
       await tester.ensureVisible(media);
@@ -83,6 +95,7 @@ void main() {
       await harness.settle(tester);
       expect(postTile(101), findsNothing);
       expect(postTile(102), findsOneWidget);
+      expect(postTile(103), findsNothing);
       await tester.tap(postTile(102));
       await harness.pumpUntilFound(tester, postDetailsScaffold());
       expect(currentDetailPost(tester).id, 102);

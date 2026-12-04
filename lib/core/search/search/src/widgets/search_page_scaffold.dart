@@ -1,3 +1,4 @@
+import '../../../options/media_format_catalog.dart';
 import '../../../../posts/filter/src/types/post_media_filter.dart';
 import '../../../../posts/filter/src/widgets/media_filter_view.dart';
 import '../../../options/media_filter_query.dart';
@@ -579,9 +580,10 @@ class _SearchPageScaffoldState<T extends Post>
     );
     return MediaFilterView(
       key: MediaFilterViewKey((profile.id, profile.auth)),
-      nativeTerms: widget.siteLocal || nativeResults != null
+      availableFormats: mediaFormatsFor(profile.auth.booruType),
+      resolve: widget.siteLocal || nativeResults != null
           ? null
-          : (filter) => nativeMediaFilterTerms(
+          : (filter) => resolveMediaFilter(
               profile.search,
               filter,
               _controller.tagString.value,

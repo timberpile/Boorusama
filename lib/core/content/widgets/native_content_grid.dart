@@ -836,13 +836,18 @@ final class NativeContentController extends ChangeNotifier
       viewerEntries.clear();
     }
     for (final (entry, viewerEntry) in _loadedEntries.skip(from)) {
-      if (entry is PostContentEntry &&
-          !_mediaFilter.matches(
-            entry.post,
-            gifSeconds: _gifTimings?.secondsFor(entry.post),
-          )) {
-        continue;
-      }
+      final matches = switch (entry) {
+        PostContentEntry(:final post) => _mediaFilter.matches(
+          post,
+          gifSeconds: _gifTimings?.secondsFor(post),
+        ),
+        GroupContentEntry(:final loadedOriginalFormats, :final mediaType) =>
+          _mediaFilter.matchesGroup(
+            originals: loadedOriginalFormats,
+            type: mediaType,
+          ),
+      };
+      if (!matches) continue;
       entries.add(entry);
       viewerEntries.add(viewerEntry);
     }

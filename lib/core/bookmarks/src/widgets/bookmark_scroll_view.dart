@@ -1,3 +1,6 @@
+import '../../../search/options/media_format_catalog.dart';
+import '../../../local_media/local_media_providers.dart';
+import '../../../posts/filter/src/types/post_media_filter.dart';
 import '../../../posts/filter/src/widgets/media_filter_view.dart';
 import '../../../search/options/media_search_controls.dart';
 
@@ -56,7 +59,6 @@ import '../../../posts/listing/widgets.dart';
 import '../../../posts/post/types.dart';
 import '../../../widgets/widgets.dart';
 import '../../types.dart';
-import '../data/bookmark_convert.dart';
 import '../data/bookmark_view_refresh_gate.dart';
 import '../providers/bookmark_details_mutation_notifier.dart';
 import '../providers/bookmark_provider.dart';
@@ -104,6 +106,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
   BookmarkLibraryState? _fetchedLibrary;
   BookmarkView? _fetchedView;
   List<BookmarkGridEntry> _entries = const [];
+  Set<OriginalMediaFormat> _availableFormats = commonMediaFormats;
   Map<Object, int> _rawPostIndices = const {};
   var _seenFilter = BookmarkSeenFilter.all;
   BookmarkSeenProjection? _seenProjection;
@@ -248,7 +251,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                 library,
                 ref.read(bookmarkReadProfilesProvider),
               );
-          final entries = selectBookmarkGridEntries(
+          var entries = selectBookmarkGridEntries(
             state: library,
             view: view,
             selectedTags: searchTags,
@@ -259,11 +262,38 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
             availableCollectionIds: availability.collectionIds,
             availableNativeGroupIds: availability.nativeGroupIds,
           );
+          if (entries.whereType<BookmarkPostEntry>().any(
+            (entry) => entry.bookmark.post.booruData is LocalMediaPostData,
+          )) {
+            final mediaLibrary = await ref
+                .read(localMediaLibraryProvider.future)
+                .then(
+                  (value) => value,
+                  onError: (Object _, StackTrace _) => null,
+                );
+            if (mediaLibrary != null) {
+              entries = [
+                for (final entry in entries)
+                  if (entry case BookmarkPostEntry(
+                    :final bookmark,
+                    listingPost: Post(
+                      booruData: LocalMediaPostData(:final reference),
+                    ),
+                  ))
+                    BookmarkPostEntry(
+                      bookmark,
+                      mediaPost: mediaLibrary.find(reference)?.toPost(),
+                    )
+                  else
+                    entry,
+              ];
+            }
+          }
           final posts = performanceRecorder.measureSync(
             PerfOperation.bookmarkProject,
             () => entries
                 .whereType<BookmarkPostEntry>()
-                .map((entry) => entry.bookmark.toPost())
+                .map((entry) => entry.listingPost)
                 .toList(),
             items: entries.length,
           );
@@ -272,6 +302,23 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
             _fetchedLibrary = library;
             _fetchedView = view;
             _fetchedEntries = entries;
+            _availableFormats = entries.isEmpty
+                ? commonMediaFormats
+                : {
+                    for (final source in {
+                      for (final entry in entries)
+                        switch (entry) {
+                          BookmarkPostEntry(:final listingPost) =>
+                            listingPost.origin.booruType,
+                          BookmarkPoolEntry(:final pool) =>
+                            pool.origin.booruType,
+                          BookmarkNativeGroupEntry(:final bookmark) =>
+                            bookmark.reference.engine,
+                        },
+                    })
+                      ...mediaFormatsFor(source),
+                    ...posts.map(originalMediaFormatOf).nonNulls,
+                  };
             _entries = entries;
             _rawPostIndices = {
               for (final (i, entry)
@@ -370,12 +417,16 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
         final hasLeadingContent = widget.leadingSlivers.isNotEmpty;
         final toolbarSurface = Kurumi.themeOf(context).colorScheme.surface;
 
+        final media = MediaFilterScope.maybeOf(context);
         return PostGrid(
           selectionModeController: _selectionModeController,
           selectionScope: widget.view,
           selectionKeysBuilder: (posts) => controller.refreshing
               ? _entries.map((e) => e.key).toList()
-              : _synchronizeEntries(posts),
+              : _synchronizeEntries(
+                  posts,
+                  media?.localFilter ?? const PostMediaFilter(),
+                ),
           body: _mixedGrid(controller),
           scrollController: widget.scrollController,
           controller: controller,
@@ -509,7 +560,9 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                         reasons: _unavailableSummary.reasons,
                         onRetry: _retryObservedMedia,
                       ),
-                      mediaFilter: const MediaTimelineControls(),
+                      mediaFilter: MediaTimelineControls(
+                        availableFormats: _availableFormats,
+                      ),
                       gridConfig: PostGridConfigIconButton(
                         postController: controller,
                         showBlacklist: false,
@@ -526,8 +579,12 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
     ),
   );
 
-  List<Object> _synchronizeEntries(List<Post> posts) {
-    final visible = visibleBookmarkGridEntries(_fetchedEntries, posts);
+  List<Object> _synchronizeEntries(List<Post> posts, PostMediaFilter filter) {
+    final visible = visibleBookmarkGridEntries(
+      _fetchedEntries,
+      posts,
+      mediaFilter: filter,
+    );
     final filtered = [
       for (final entry in visible.entries)
         if (_seenProjection?.includes(entry, _seenFilter) ?? true) entry,

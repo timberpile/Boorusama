@@ -62,7 +62,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
        _eventController = StreamController<PostControllerEvent>.broadcast() {
     if (readGifTiming != null) {
       _gifTimings = GifTimingProjection(readGifTiming, () {
-        if (_disposed || !_mediaFilter.filtersDuration) return;
+        if (_disposed || !_visibleMediaFilter.filtersDuration) return;
         _publishVisibleItems();
         notifyListeners();
       });
@@ -99,15 +99,23 @@ class PostGridController<T extends Post> extends ChangeNotifier
   List<T> _filteredItems = [];
   List<T> _itemsBeforeMediaFilter = [];
   var _mediaFilter = const PostMediaFilter();
+  PostMediaFilter? _retainedMediaFilter;
   GifTimingProjection? _gifTimings;
 
-  bool get hasLocalMediaFilter => _mediaFilter.isActive;
+  PostMediaFilter get _visibleMediaFilter =>
+      _retainedMediaFilter ?? _mediaFilter;
+  bool get hasLocalMediaFilter => _visibleMediaFilter.isActive;
 
-  void setMediaFilter(PostMediaFilter filter) {
-    if (_disposed || filter == _mediaFilter) return;
+  void setMediaFilter(
+    PostMediaFilter filter, {
+    PostMediaFilter? retainedFilter,
+  }) {
+    if (_disposed) return;
+    final previous = _visibleMediaFilter;
     _mediaFilter = filter;
-    _gifTimings?.update(filter, _itemsBeforeMediaFilter);
-    _publishVisibleItems();
+    _retainedMediaFilter = _replacingQuery ? retainedFilter : null;
+    if (previous == _visibleMediaFilter) return;
+    _setFilteringItems(_itemsBeforeMediaFilter);
     notifyListeners();
   }
 
@@ -124,6 +132,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
   var _refreshing = false;
   var _preserveSelectionOnRefresh = false;
   var _refreshPending = false;
+  var _replacingQuery = false;
   var _pendingMaintainPage = false;
   var _pendingPreserveSelection = false;
   var _pendingInvalidateSource = false;
@@ -155,7 +164,8 @@ class PostGridController<T extends Post> extends ChangeNotifier
   Iterable<T> get items => _filteredItems;
   Iterable<T> get allItems => _items;
   @override
-  bool get hasMore => _hasMore;
+  bool get hasMore => _hasMore && !_replacingQuery;
+  bool get replacingQuery => _replacingQuery;
   bool get loading => _loading;
   @override
   bool get loadingMore => _loading || (_debounceTimer?.isActive ?? false);
@@ -393,6 +403,19 @@ class PostGridController<T extends Post> extends ChangeNotifier
     invalidateSource: true,
   );
 
+  /// Keep matching retained cards while restarting at page one. The previous
+  /// query's cursor stays disabled until the new first page commits.
+  Future<void> replaceQuery({
+    required PostMediaFilter filter,
+    required PostMediaFilter retainedFilter,
+  }) {
+    if (_disposed) return Future.value();
+    _replacingQuery = true;
+    setMediaFilter(filter, retainedFilter: retainedFilter);
+    errors.value = null;
+    return refresh();
+  }
+
   /// Loads a detached controller through the ordinary filtering pipeline.
   Future<void> prepareInitialPage({int additionalEmptyPages = 0}) async {
     if (_hasLoadedPage || _refreshing) {
@@ -502,23 +525,28 @@ class PostGridController<T extends Post> extends ChangeNotifier
     final useInitialPage =
         _initialPagePending && initialPage != null && initialPage! > 0;
     _initialPagePending = false;
-    final page = switch (_pageMode) {
-      PageMode.infinite => _kFirstPage,
-      PageMode.paginated =>
+    final page = switch ((_replacingQuery, _pageMode)) {
+      (true, _) || (false, PageMode.infinite) => _kFirstPage,
+      (false, PageMode.paginated) =>
         requestedPage ??
             (maintainPage || forcedPageMode || useInitialPage
                 ? previousPage
                 : _kFirstPage),
     };
     final keepItems =
-        retainItemsOnRefresh &&
-        _items.isNotEmpty &&
-        (_pageMode == PageMode.infinite || page == previousPage);
+        _replacingQuery ||
+        (retainItemsOnRefresh &&
+            _items.isNotEmpty &&
+            (_pageMode == PageMode.infinite || page == previousPage));
     final token = cancelRefreshRequests ? CancelToken() : null;
     _refreshToken = token;
     _preserveSelectionOnRefresh = preserveSelection;
     try {
-      _setRefreshing(true, showPlaceholders: !keepItems);
+      _setRefreshing(
+        true,
+        showPlaceholders:
+            !keepItems || (_replacingQuery && _filteredItems.isEmpty),
+      );
       refreshError.value = null;
       _eventController.add(const PostControllerRefreshStarted());
       if (!keepItems) {
@@ -544,7 +572,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
             );
       if (!_isCurrentRequest(generation)) return;
       if (keepItems && refreshError.value != null) {
-        _hasLoadedPage = true;
+        _hasLoadedPage = !_replacingQuery;
         return;
       }
       _clear(keepVisible: keepItems);
@@ -553,6 +581,13 @@ class PostGridController<T extends Post> extends ChangeNotifier
       // Retained cards keep their last committed cursor until replacement.
       if (keepItems) _setPage(page);
       _hasLoadedPage = errors.value == null;
+      _replacingQuery = false;
+      // The endpoint has applied the native predicates to the new page.
+      final retainedFilter = _retainedMediaFilter;
+      _retainedMediaFilter = null;
+      if (retainedFilter != null && retainedFilter != _mediaFilter) {
+        _setFilteringItems(_itemsBeforeMediaFilter);
+      }
       _hasMore = _canLoadMore(newItems);
       count.value = newItems.total;
       maxPage.value = newItems.maxPage;
@@ -602,7 +637,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
       }
       return pending.future;
     }
-    if (_loading || !_hasMore || !(canStart?.call() ?? true)) {
+    if (_loading || !hasMore || !(canStart?.call() ?? true)) {
       return Future.value();
     }
     // A successful empty filtered page may advance; a failed initial page may not.
@@ -720,9 +755,11 @@ class PostGridController<T extends Post> extends ChangeNotifier
   }
 
   bool hasPreviousPage() =>
-      _pageMode == PageMode.paginated && _page > _kFirstPage;
+      _pageMode == PageMode.paginated &&
+      !_replacingQuery &&
+      _page > _kFirstPage;
   bool hasNextPage() =>
-      _pageMode == PageMode.paginated && _hasLoadedPage && _hasMore;
+      _pageMode == PageMode.paginated && _hasLoadedPage && hasMore;
 
   void moveAndInsert({
     required int fromIndex,
@@ -809,15 +846,16 @@ class PostGridController<T extends Post> extends ChangeNotifier
 
   void _setFilteringItems(List<T> items) {
     _itemsBeforeMediaFilter = items;
-    _gifTimings?.update(_mediaFilter, items);
+    _gifTimings?.update(_visibleMediaFilter, items);
     _publishVisibleItems();
   }
 
   void _publishVisibleItems() {
-    final items = _mediaFilter.isActive
+    final filter = _visibleMediaFilter;
+    final items = filter.isActive
         ? _itemsBeforeMediaFilter
               .where(
-                (post) => _mediaFilter.matches(
+                (post) => filter.matches(
                   post,
                   gifSeconds: _gifTimings?.secondsFor(post),
                 ),

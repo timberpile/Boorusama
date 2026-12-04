@@ -301,8 +301,24 @@ void main() {
       expect(sorting, findsOneWidget);
       optionPosition.jumpTo(initialOptionOffset);
       await tester.pump();
-      await tester.tap(find.text('PNG').hitTestable());
+      final fileType = find.byKey(const ValueKey('search-option.filetype'));
+      await tester.tap(
+        find
+            .descendant(of: fileType, matching: find.text('File Type'))
+            .hitTestable(),
+      );
       await harness.settle(tester);
+      final png = find.widgetWithText(FilterChip, 'PNG');
+      await tester.ensureVisible(png);
+      await tester.tap(png.hitTestable());
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Apply').hitTestable(),
+      );
+      await harness.settle(tester);
+      final appliedFileType = find.byKey(
+        const ValueKey('selected-media-filetype'),
+      );
+      expect(appliedFileType.hitTestable(), findsOneWidget);
       expect(back, findsOneWidget);
       final item = find.bySubtype<DefaultImageGridItem>();
       await harness.pumpUntilFound(tester, item);
@@ -436,6 +452,10 @@ void main() {
       await openedTag;
       await harness.settle(tester);
 
+      await tester.tap(back.hitTestable());
+      await harness.settle(tester);
+      expect(appliedFileType, findsNothing);
+      expect(upload, findsOneWidget);
       await tester.tap(selectSource);
       await harness.settle(tester);
       await tester.tap(find.text(backend.config.name).hitTestable());

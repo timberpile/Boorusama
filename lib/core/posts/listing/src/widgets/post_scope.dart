@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kurumi/material.dart';
@@ -82,6 +84,7 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
     this.pageMode,
     this.cancelRefreshRequests = false,
     this.retainItemsOnRefresh = false,
+    this.nativeMediaQuery,
     this.initialPage,
     this.duplicateIdentity,
     this.onRefresh,
@@ -100,6 +103,9 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
   final PageMode? pageMode;
   final bool cancelRefreshRequests;
   final bool retainItemsOnRefresh;
+
+  /// Identity of a server-side media query that can change within this scope.
+  final String? nativeMediaQuery;
   final int? initialPage;
   final DuplicateCheckMode duplicateCheckMode;
 
@@ -135,16 +141,20 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
 
 class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
   late final PostGridController<T> _controller;
+  late PostGridFetcher<T> _queryFetcher;
 
   @override
   void initState() {
     super.initState();
 
+    _queryFetcher = widget.fetcher;
     _controller = createScopedPostGridController<T>(
       read: ref.read,
       filter: () => ref.readConfigFilter,
       auth: () => ref.readConfigAuth,
-      fetcher: widget.cancelRefreshRequests
+      fetcher: widget.nativeMediaQuery != null
+          ? (page) => _queryFetcher(page)
+          : widget.cancelRefreshRequests
           ? (page) => widget.fetcher(page)
           : widget.fetcher,
       cancelRefreshRequests: widget.cancelRefreshRequests,
@@ -176,7 +186,30 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _applyMediaFilter(context, _controller, () => mounted);
+    _applyMediaFilter(
+      context,
+      _controller,
+      () => mounted,
+      retainNativeProjection: widget.nativeMediaQuery != null,
+    );
+  }
+
+  @override
+  void didUpdateWidget(PostScope<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final query = widget.nativeMediaQuery;
+    if (query == null || query == oldWidget.nativeMediaQuery) return;
+    final scope = MediaFilterScope.maybeOf(context);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || query != widget.nativeMediaQuery) return;
+      _queryFetcher = widget.fetcher;
+      unawaited(
+        _controller.replaceQuery(
+          filter: scope?.localFilter ?? const PostMediaFilter(),
+          retainedFilter: scope?.filter ?? const PostMediaFilter(),
+        ),
+      );
+    });
   }
 
   @override
@@ -284,13 +317,17 @@ class _RawPostScopeState<T extends Post>
 void _applyMediaFilter(
   BuildContext context,
   PostGridController<Post> controller,
-  bool Function() mounted,
-) {
+  bool Function() mounted, {
+  bool retainNativeProjection = false,
+}) {
   final scope = MediaFilterScope.maybeOf(context);
   if (scope == null && !controller.hasLocalMediaFilter) return;
   final filter = scope?.localFilter ?? const PostMediaFilter();
+  final retainedFilter = retainNativeProjection ? scope?.filter : null;
   WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (mounted()) controller.setMediaFilter(filter);
+    if (mounted()) {
+      controller.setMediaFilter(filter, retainedFilter: retainedFilter);
+    }
   });
 }
 

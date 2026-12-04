@@ -11,7 +11,7 @@ typedef ChangeMediaFilter = void Function(
   PostMediaFilter Function(PostMediaFilter) change,
 );
 
-typedef MediaFilterTerms = List<String> Function(PostMediaFilter filter);
+typedef MediaFilterResolver = MediaFilterPlan Function(PostMediaFilter filter);
 
 /// Keep profile and account identity out of widget diagnostics.
 class MediaFilterViewKey extends ValueKey<Object> {
@@ -25,16 +25,18 @@ class MediaFilterViewKey extends ValueKey<Object> {
 class MediaFilterView extends StatefulWidget {
   const MediaFilterView({
     required this.child,
-    this.nativeTerms,
+    this.resolve,
     this.onApplied,
     this.collectionControls = false,
+    this.availableFormats,
     super.key,
   });
 
   final Widget child;
-  final MediaFilterTerms? nativeTerms;
+  final MediaFilterResolver? resolve;
   final ValueChanged<PostMediaFilter>? onApplied;
   final bool collectionControls;
+  final Set<OriginalMediaFormat>? availableFormats;
 
   @override
   State<MediaFilterView> createState() => _MediaFilterViewState();
@@ -55,9 +57,11 @@ class _MediaFilterViewState extends State<MediaFilterView> {
     final revision = _profileRevision;
     final listing = MediaFilterScope(
       filter: _filter,
-      resolveTerms: widget.nativeTerms,
-      termsAtBuild: widget.nativeTerms?.call(_filter) ?? const [],
+      profileRevision: revision,
+      resolve: widget.resolve,
+      termsAtBuild: widget.resolve?.call(_filter).nativeTerms ?? const [],
       collectionControls: widget.collectionControls,
+      availableFormats: widget.availableFormats,
       change: (change) {
         if (mounted && revision == _profileRevision) _apply(change(_filter));
       },
@@ -76,8 +80,12 @@ class _MediaFilterViewState extends State<MediaFilterView> {
                 : preferences.lastFavoritesProfileId,
           ),
           (_, _) {
-            _profileRevision++;
-            _apply(const PostMediaFilter());
+            final changed = _filter.isActive;
+            setState(() {
+              _profileRevision++;
+              _filter = const PostMediaFilter();
+            });
+            if (changed) widget.onApplied?.call(_filter);
           },
         );
         return child!;
@@ -90,27 +98,29 @@ class _MediaFilterViewState extends State<MediaFilterView> {
 class MediaFilterScope extends InheritedWidget {
   const MediaFilterScope({
     required this.filter,
-    required this.resolveTerms,
+    required this.profileRevision,
+    required this.resolve,
     required this.termsAtBuild,
     required this.collectionControls,
+    this.availableFormats,
     required this.change,
     required super.child,
     super.key,
   });
 
   final PostMediaFilter filter;
-  final MediaFilterTerms? resolveTerms;
+  final int profileRevision;
+  final MediaFilterResolver? resolve;
   final List<String> termsAtBuild;
-  List<String> get nativeTerms => resolveTerms?.call(filter) ?? const [];
+  List<String> get nativeTerms => resolve?.call(filter).nativeTerms ?? const [];
   final bool collectionControls;
+  final Set<OriginalMediaFormat>? availableFormats;
   final ChangeMediaFilter change;
 
   PostMediaFilter get localFilter => localPart(filter);
 
   PostMediaFilter localPart(PostMediaFilter value) =>
-      (resolveTerms?.call(value).isEmpty ?? true)
-      ? value
-      : const PostMediaFilter();
+      resolve?.call(value).localFilter ?? value;
 
   static MediaFilterScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<MediaFilterScope>();
@@ -118,6 +128,8 @@ class MediaFilterScope extends InheritedWidget {
   @override
   bool updateShouldNotify(MediaFilterScope oldWidget) =>
       filter != oldWidget.filter ||
+      profileRevision != oldWidget.profileRevision ||
       !listEquals(termsAtBuild, oldWidget.termsAtBuild) ||
-      collectionControls != oldWidget.collectionControls;
+      collectionControls != oldWidget.collectionControls ||
+      !setEquals(availableFormats, oldWidget.availableFormats);
 }

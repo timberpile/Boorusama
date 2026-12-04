@@ -339,11 +339,13 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                         controller: _autoScrollController,
                         slivers: [
                           ...?widget.sliverHeaders,
-                          ConditionalValueListenableBuilder(
+                          ValueListenableBuilder(
                             valueListenable: controller.refreshingNotifier,
-                            useFalseChildAsCache: true,
-                            trueChild: const SliverSizedBox.shrink(),
-                            falseChild: Consumer(
+                            builder: (_, refreshing, child) =>
+                                refreshing && !controller.replacingQuery
+                                ? const SliverSizedBox.shrink()
+                                : child!,
+                            child: Consumer(
                               builder: (_, ref, _) => TimelineHeaderSliver(
                                 keepVisible: ref.watch(
                                   imageListingSettingsProvider.select(

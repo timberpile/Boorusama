@@ -96,6 +96,12 @@ class SearchOptionsSection extends ConsumerWidget {
     final replacements = mediaSearchReplacements(media != null);
     final optionsByKey = mediaSearchCatalog(nativeCatalog, replacements);
     final catalog = optionsByKey.values.toList();
+    if (catalog.remove(MediaSearchOption.mediaType)) {
+      catalog.insert(
+        catalog.indexOf(MediaSearchOption.format),
+        MediaSearchOption.mediaType,
+      );
+    }
     if (catalog.isEmpty) return const SizedBox.shrink();
     final storageKey =
         'search_options.pins.${pinStorageId ?? ref.watchConfig.id}';
@@ -335,6 +341,8 @@ class SearchOptionsSection extends ConsumerWidget {
                         ),
                       ),
                       if (option is! Rule34VideoTypesOption &&
+                          !(option is MediaSearchOption &&
+                              option.isMultiSelect) &&
                           option.choices.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),

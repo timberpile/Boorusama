@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:boorusama/core/content/types.dart';
 import 'package:boorusama/core/content/widgets/native_content_grid.dart';
 import 'package:boorusama/core/navigation/destination_activity.dart';
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
 import 'package:boorusama/core/posts/listing/src/types/page_mode.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_grid_prefetch.dart';
 import 'package:flutter/material.dart';
@@ -30,6 +31,51 @@ GroupContentEntry entry(int id) => GroupContentEntry(
 );
 
 void main() {
+  test(
+    'group formats reproject loaded entries and retain viewer identities',
+    () async {
+      final known = GroupContentEntry(
+        summary: entry(101).summary,
+        loadedOriginalFormats: const {
+          OriginalMediaFormat.jpg,
+          OriginalMediaFormat.png,
+        },
+      );
+      final unknown = entry(102);
+      var requests = 0;
+      final controller = NativeContentController(
+        access: workAccess(),
+        current: () => true,
+        fetchPage: (_) async {
+          requests++;
+          return NativeContentPage(entries: [known, unknown], hasMore: true);
+        },
+      );
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      final knownOccurrence = controller.viewerEntries.first;
+      controller.setMediaFilter(
+        const PostMediaFilter(formats: {OriginalMediaFormat.webp}),
+      );
+      expect(controller.entries, isEmpty);
+      expect(controller.hasMore, isTrue);
+      controller.setMediaFilter(
+        const PostMediaFilter(mediaType: MediaType.gif),
+      );
+      expect(controller.entries, isEmpty);
+      controller.setMediaFilter(
+        const PostMediaFilter(formats: {OriginalMediaFormat.png}),
+      );
+      expect(controller.entries, [known]);
+      expect(controller.viewerEntries.first, same(knownOccurrence));
+      controller.setMediaFilter(const PostMediaFilter(maximumSeconds: 5));
+      expect(controller.entries, isEmpty);
+      expect(controller.viewerEntries, isEmpty);
+      expect(controller.hasMore, isTrue);
+      expect(requests, 1);
+    },
+  );
+
   testWidgets(
     'initial placeholders and retained refresh avoid a competing spinner',
     (tester) async {

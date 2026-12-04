@@ -255,7 +255,7 @@ void main() {
     await settle(tester);
     await tester.tap(find.text('≥ 60 s'));
     await settle(tester);
-    expect(controller().items.map((post) => post.id), [41]);
+    expect(controller().items, isEmpty);
     expect(historyRequests, 0);
     await tester.tap(duration);
     await settle(tester);

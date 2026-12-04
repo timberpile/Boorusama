@@ -128,10 +128,17 @@ class SelectedTagList extends StatelessWidget {
                             editMediaSearchOption(context, media, option),
                         onDeleted: () =>
                             applyMediaSearchOption(media, option, 'all'),
-                        label: Text(
-                          '${searchOptionTitle(context, option)}: ${option.displayValue(option.valueOf(media!.filter))}',
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                          maxLines: 1,
+                        label: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: MediaQuery.sizeOf(context).width * 0.65,
+                          ),
+                          child: Text(
+                            '${searchOptionTitle(context, option)}: ${option.displayValue(context, option.valueOf(media!.filter))}',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            textScaler: TextScaler.noScaling,
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                          ),
                         ),
                       ),
                     ),

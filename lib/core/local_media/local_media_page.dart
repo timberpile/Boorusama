@@ -1,3 +1,4 @@
+import '../search/options/media_format_catalog.dart';
 import '../posts/filter/src/types/post_media_filter.dart';
 import '../posts/filter/src/widgets/media_filter_view.dart';
 
@@ -464,6 +465,7 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
       backgroundColor: color,
       resizeToAvoidBottomInset: false,
       body: MediaFilterView(
+        availableFormats: mediaFormatsFor(BooruType.localMedia),
         onApplied: (filter) {
           _controller.setMediaFilter(filter);
           _search.closeEditor();

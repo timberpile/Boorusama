@@ -1,3 +1,5 @@
+import '../../../core/posts/filter/src/types/post_media_filter.dart';
+
 import 'package:booru_clients/pixiv.dart';
 
 import '../../../core/boorus/booru/types.dart';
@@ -68,8 +70,28 @@ List<ContentEntry> pixivWorkListingEntries(
             title: dto.title,
           )
       else
-        GroupContentEntry(summary: pixivWorkSummary(dto, access)),
+        GroupContentEntry(
+          summary: pixivWorkSummary(dto, access),
+          loadedOriginalFormats: _knownOriginalFormats(dto),
+          mediaType: MediaType.image,
+        ),
 ];
+
+Set<OriginalMediaFormat> _knownOriginalFormats(PixivIllustDto dto) {
+  final count = dto.pageCount;
+  final originals = count != null && count > 1
+      ? dto.metaPages
+            .take(count)
+            .map((page) => page.imageUrls?.original)
+            .nonNulls
+      : dto.originalImageUrls;
+  return Set.unmodifiable(
+    originals
+        .map(pixivOriginalFormat)
+        .map(OriginalMediaFormat.fromExtension)
+        .nonNulls,
+  );
+}
 
 bool pixivWorkIsVisible(PixivIllustDto dto) =>
     (dto.id ?? 0) > 0 &&

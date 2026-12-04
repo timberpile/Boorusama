@@ -95,6 +95,12 @@ bool _isUsableOriginal(String value) {
       uri.host.isNotEmpty;
 }
 
+/// Resolves only a full-resolution URL supplied by the list's page metadata.
+String? pixivOriginalFormat(String url) =>
+    _isUsableOriginal(url) && !_isPlaceholder(url)
+    ? originalFormatFromUrl(url)
+    : null;
+
 /// Flattens a page of illusts, preserving order.
 List<Post> illustDtosToPosts(
   List<PixivIllustDto> dtos, {

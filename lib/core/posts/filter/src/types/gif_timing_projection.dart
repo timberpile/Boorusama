@@ -27,11 +27,7 @@ class GifTimingProjection {
       return;
     }
     _current = HashSet<Post>.identity()
-      ..addAll(
-        posts.where(
-          (post) => filter.needsGifTiming(post) && filter.matches(post),
-        ),
-      );
+      ..addAll(posts.where(filter.needsGifTiming));
     _timings.removeWhere((post, _) => !_current.contains(post));
     _pending
       ..clear()
