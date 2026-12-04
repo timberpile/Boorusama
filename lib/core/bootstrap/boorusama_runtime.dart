@@ -26,7 +26,6 @@ import '../cache/misc_data_store.dart';
 import '../cache/persistent_cache_store.dart';
 import '../configs/config/types.dart';
 import '../debug/data.dart';
-import '../debug/types.dart';
 import '../developer_options/src/developer_options_repository.dart';
 import '../developer_options/types.dart';
 import '../downloads/downloader/types.dart';
@@ -53,14 +52,12 @@ final class BoorusamaInitialState {
     required this.configs,
     required this.settings,
     required this.developerOptions,
-    required this.logOptions,
   });
 
   final BooruConfig initialConfig;
   final List<BooruConfig> configs;
   final Settings settings;
   final DeveloperOptions developerOptions;
-  final LogOptions logOptions;
 }
 
 final class BoorusamaRuntimeDependencies {
@@ -83,7 +80,6 @@ final class BoorusamaRuntimeDependencies {
     required this.tagInfo,
     required this.appLogger,
     required this.logger,
-    required this.logOptionsRepository,
     required this.miscDataStore,
     required this.persistentCacheStore,
     required this.platform,
@@ -122,7 +118,6 @@ final class BoorusamaRuntimeDependencies {
   final TagInfo tagInfo;
   final AppLogger appLogger;
   final Logger logger;
-  final LogOptionsRepository logOptionsRepository;
   final MiscDataStore miscDataStore;
   final PersistentCacheStore persistentCacheStore;
   final AppRatingService? appRatingService;

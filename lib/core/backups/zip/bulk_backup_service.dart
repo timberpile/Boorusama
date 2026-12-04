@@ -76,9 +76,10 @@ class _SourceSkipped extends _SourceExportResult {
 }
 
 class _SourceFailed extends _SourceExportResult {
-  const _SourceFailed(this.error);
+  const _SourceFailed(this.error, this.stackTrace);
 
-  final ExportException error;
+  final Object error;
+  final StackTrace stackTrace;
 }
 
 final bulkBackupServiceProvider = Provider<BulkBackupService>((ref) {
@@ -160,73 +161,68 @@ class BulkBackupService {
 
   Future<ZipPreviewResult> previewZip(String zipPath) async {
     logger.verbose(
-      'Backup.Preview',
-      'Starting streaming zip preview: $zipPath',
+      'Backup',
+      'Starting streaming zip preview',
     );
 
-    try {
-      // Use streaming decoder to avoid loading entire zip into memory
-      final inputStream = InputFileStream(zipPath);
-      final archive = ZipDecoder().decodeStream(inputStream);
+    // Use streaming decoder to avoid loading entire zip into memory
+    final inputStream = InputFileStream(zipPath);
+    final archive = ZipDecoder().decodeStream(inputStream);
 
-      // Find manifest file without extracting other files
-      ArchiveFile? manifestFile;
-      for (final file in archive.files) {
-        if (file.name == _manifestFileName) {
-          manifestFile = file;
-          break;
-        }
+    // Find manifest file without extracting other files
+    ArchiveFile? manifestFile;
+    for (final file in archive.files) {
+      if (file.name == _manifestFileName) {
+        manifestFile = file;
+        break;
       }
-
-      await inputStream.close();
-
-      if (manifestFile == null) {
-        throw Exception('Manifest file not found in zip: $_manifestFileName');
-      }
-
-      // Read manifest content directly from archive file
-      final manifestContent = manifestFile.readBytes();
-
-      if (manifestContent == null || manifestContent.isEmpty) {
-        throw Exception('Manifest file is empty: $_manifestFileName');
-      }
-
-      final manifestJson =
-          jsonDecode(utf8.decode(manifestContent)) as Map<String, dynamic>;
-      final manifest = BulkBackupManifest.fromJson(manifestJson);
-
-      logger.verbose(
-        'Backup.Preview',
-        'Loaded manifest with ${manifest.sources.length} sources: ${manifest.sources.join(', ')}',
-      );
-
-      // Check which sources are available in current registry
-      final availableSources = <BackupDataSource>[];
-      final missingSources = <String>[];
-
-      for (final sourceId in manifest.sources) {
-        final source = registry.getSource(sourceId);
-        if (source != null) {
-          availableSources.add(source);
-        } else {
-          missingSources.add(sourceId);
-        }
-      }
-
-      logger.verbose(
-        'Backup.Preview',
-        'Preview result: ${availableSources.length} available, ${missingSources.length} missing',
-      );
-
-      return ZipPreviewResult(
-        manifest: manifest,
-        availableSources: availableSources,
-        missingSources: missingSources,
-      );
-    } catch (e) {
-      logger.error('Backup.Preview', 'Streaming preview failed: $e');
-      rethrow;
     }
+
+    await inputStream.close();
+
+    if (manifestFile == null) {
+      throw Exception('Manifest file not found in zip: $_manifestFileName');
+    }
+
+    // Read manifest content directly from archive file
+    final manifestContent = manifestFile.readBytes();
+
+    if (manifestContent == null || manifestContent.isEmpty) {
+      throw Exception('Manifest file is empty: $_manifestFileName');
+    }
+
+    final manifestJson =
+        jsonDecode(utf8.decode(manifestContent)) as Map<String, dynamic>;
+    final manifest = BulkBackupManifest.fromJson(manifestJson);
+
+    logger.verbose(
+      'Backup',
+      'Loaded manifest with ${manifest.sources.length} sources',
+    );
+
+    // Check which sources are available in current registry
+    final availableSources = <BackupDataSource>[];
+    final missingSources = <String>[];
+
+    for (final sourceId in manifest.sources) {
+      final source = registry.getSource(sourceId);
+      if (source != null) {
+        availableSources.add(source);
+      } else {
+        missingSources.add(sourceId);
+      }
+    }
+
+    logger.verbose(
+      'Backup',
+      'Preview result: ${availableSources.length} available, ${missingSources.length} missing',
+    );
+
+    return ZipPreviewResult(
+      manifest: manifest,
+      availableSources: availableSources,
+      missingSources: missingSources,
+    );
   }
 
   Future<BulkExportResult> exportToZip(
@@ -235,8 +231,8 @@ class BulkBackupService {
     void Function(ZipProgressUpdate)? onProgress,
   }) async {
     logger.verbose(
-      'Backup.Export',
-      'Starting export to zip for ${sourceIds.length} sources: ${sourceIds.join(', ')}',
+      'Backup',
+      'Starting ZIP export for ${sourceIds.length} requested sources',
     );
 
     await BackupUtils.ensureStoragePermissions(ref);
@@ -245,10 +241,7 @@ class BulkBackupService {
     final zipFileName = 'boorusama_backup_$timestamp.zip';
     final zipPath = p.join(directoryPath, zipFileName);
 
-    logger.verbose('Backup.Export', 'Export target: $zipPath');
-
     final tempDirPath = await fs.createTempDirectory('boorusama_backup_');
-    logger.verbose('Backup.Export', 'Created temp directory: $tempDirPath');
 
     try {
       // Filter sources by provided IDs
@@ -258,7 +251,7 @@ class BulkBackupService {
           .toList();
 
       logger.verbose(
-        'Backup.Export',
+        'Backup',
         'Found ${selectedSources.length} sources to export from ${allSources.length} total sources',
       );
 
@@ -268,25 +261,28 @@ class BulkBackupService {
 
       // Export each selected source to temp directory
       for (final source in selectedSources) {
-        logger.verbose('Backup.Export', 'Exporting source: ${source.id}');
+        logger.verbose('Backup', 'Exporting source: ${source.id}');
         final result = await _exportSource(source, tempDirPath);
         switch (result) {
-          case _SourceFailed(:final error):
-            logger.error(
-              'Backup.Export',
-              'Failed to export source ${source.id}: $error',
+          case _SourceFailed(:final error, :final stackTrace):
+            logger.handledError(
+              'Backup',
+              'export_zip_source',
+              error: error,
+              stackTrace: stackTrace,
+              outcome: 'source=${source.id}',
             );
             failed.add(source.id);
           case _SourceSkipped(:final reason):
             logger.verbose(
-              'Backup.Export',
+              'Backup',
               'Skipped source ${source.id}: $reason',
             );
             skipped.add(source.id);
           case _SourceExported(:final fileName):
             logger.verbose(
-              'Backup.Export',
-              'Successfully exported source ${source.id} to $fileName',
+              'Backup',
+              'Successfully exported source ${source.id}',
             );
             sourceFiles[source.id] = fileName;
         }
@@ -299,14 +295,14 @@ class BulkBackupService {
       );
       if (missingSourceIds.isNotEmpty) {
         logger.warn(
-          'Backup.Export',
-          'Missing source IDs not found in registry: ${missingSourceIds.join(', ')}',
+          'Backup',
+          '${missingSourceIds.length} requested sources missing from registry',
         );
         failed.addAll(missingSourceIds);
       }
 
       logger.verbose(
-        'Backup.Export',
+        'Backup',
         'Export summary: ${sourceFiles.length} successful, ${skipped.length} skipped, ${failed.length} failed',
       );
 
@@ -323,13 +319,15 @@ class BulkBackupService {
       final manifestPath = p.join(tempDirPath, _manifestFileName);
       await fs.writeString(manifestPath, jsonEncode(manifest.toJson()));
       logger
-        ..verbose('Backup.Export', 'Created manifest file')
-        ..verbose('Backup.Export', 'Starting zip creation');
+        ..verbose('Backup', 'Created manifest file')
+        ..verbose('Backup', 'Starting zip creation');
       await _createZipWithProgress(tempDirPath, zipPath, onProgress);
       final zipSize = await _verifyZipCreated(zipPath);
-      logger.verbose(
-        'Backup.Export',
-        'Zip creation completed: $zipPath ($zipSize bytes)',
+      logger.logEvent(
+        'Backup',
+        'create_zip_archive',
+        'ZIP archive created ($zipSize bytes)',
+        level: LogLevel.verbose,
       );
 
       return BulkExportResult(
@@ -339,16 +337,19 @@ class BulkBackupService {
         skipped: skipped,
         filePath: zipPath,
       );
-    } catch (e) {
-      logger.error('Backup.Export', 'Export failed with exception: $e');
-      rethrow;
     } finally {
       // Cleanup temp directory
       try {
         await fs.deleteDirectory(tempDirPath, recursive: true);
-        logger.verbose('Backup.Export', 'Cleaned up temp directory');
-      } catch (e) {
-        logger.warn('Backup.Export', 'Failed to cleanup temp directory: $e');
+        logger.verbose('Backup', 'Cleaned up temp directory');
+      } catch (error, stackTrace) {
+        logger.handledError(
+          'Backup',
+          'cleanup_zip_temp',
+          error: error,
+          stackTrace: stackTrace,
+          level: LogLevel.warning,
+        );
       }
     }
   }
@@ -380,8 +381,8 @@ class BulkBackupService {
 
       // Use the first new file (sources should only create one file)
       return _SourceExported(p.basename(newFiles.first));
-    } catch (e) {
-      return _SourceFailed(ExportException('Export failed: $e'));
+    } catch (error, stackTrace) {
+      return _SourceFailed(error, stackTrace);
     }
   }
 
@@ -449,32 +450,28 @@ class BulkBackupService {
     List<String>? onlySourceIds,
   }) async {
     final sourceFilter = onlySourceIds != null
-        ? 'filtering for ${onlySourceIds.join(', ')}'
+        ? '${onlySourceIds.length} requested sources'
         : 'all sources';
     logger.verbose(
-      'Backup.Import',
-      'Starting import from zip: $zipPath - $sourceFilter',
+      'Backup',
+      'Starting zip import - $sourceFilter',
     );
 
     await BackupUtils.ensureStoragePermissions(ref);
 
     final tempDirPath = await fs.createTempDirectory('boorusama_import_');
     final restarts = <Future<void> Function()>[];
-    logger.verbose(
-      'Backup.Import',
-      'Created temp directory for import: $tempDirPath',
-    );
 
     try {
       final bytes = await fs.readBytes(zipPath);
       logger.verbose(
-        'Backup.Import',
+        'Backup',
         'Read ${bytes.length} bytes from zip file',
       );
 
       final archive = ZipDecoder().decodeBytes(bytes);
       logger.verbose(
-        'Backup.Import',
+        'Backup',
         'Decoded zip archive with ${archive.length} files',
       );
 
@@ -488,15 +485,11 @@ class BulkBackupService {
           await fs.writeBytes(extractedPath, Uint8List.fromList(data));
         }
       }
-      logger.verbose('Backup.Import', 'Extracted all files from archive');
+      logger.verbose('Backup', 'Extracted all files from archive');
 
       // Read manifest
       final manifestPath = p.join(tempDirPath, _manifestFileName);
       if (!fs.fileExistsSync(manifestPath)) {
-        logger.error(
-          'Backup.Import',
-          'Manifest file not found: $_manifestFileName',
-        );
         throw Exception(
           'Manifest file not found in zip: $_manifestFileName',
         );
@@ -507,8 +500,8 @@ class BulkBackupService {
       final manifest = BulkBackupManifest.fromJson(manifestJson);
 
       logger.verbose(
-        'Backup.Import',
-        'Loaded manifest with ${manifest.sources.length} sources: ${manifest.sources.join(', ')}',
+        'Backup',
+        'Loaded manifest with ${manifest.sources.length} sources',
       );
 
       // Determine sources to process
@@ -517,8 +510,8 @@ class BulkBackupService {
           : manifest.sources;
 
       logger.verbose(
-        'Backup.Import',
-        'Processing ${sourcesToProcess.length} sources: ${sourcesToProcess.join(', ')}',
+        'Backup',
+        'Processing ${sourcesToProcess.length} sources',
       );
 
       final imported = <String>[];
@@ -533,8 +526,8 @@ class BulkBackupService {
         );
         if (notInZip.isNotEmpty) {
           logger.warn(
-            'Backup.Import',
-            'Requested sources not found in zip: ${notInZip.join(', ')}',
+            'Backup',
+            '${notInZip.length} requested sources missing from ZIP',
           );
           failed.addAll(notInZip);
         }
@@ -551,13 +544,13 @@ class BulkBackupService {
       // Prepare every source before any source writes.
       for (final source in sourcesToImport) {
         final sourceId = source.id;
-        logger.verbose('Backup.Import', 'Processing source: $sourceId');
+        logger.verbose('Backup', 'Processing source: $sourceId');
 
         try {
           final source = registry.getSource(sourceId);
           if (source == null) {
             logger.warn(
-              'Backup.Import',
+              'Backup',
               'Source not found in registry, skipping: $sourceId',
             );
             skipped.add(sourceId);
@@ -567,7 +560,7 @@ class BulkBackupService {
           final fileCapability = source.capabilities.file;
           if (fileCapability == null) {
             logger.warn(
-              'Backup.Import',
+              'Backup',
               'Source has no file capability, skipping: $sourceId',
             );
             skipped.add(sourceId);
@@ -578,7 +571,7 @@ class BulkBackupService {
           final fileName = manifest.sourceFiles[sourceId];
           if (fileName == null) {
             logger.error(
-              'Backup.Import',
+              'Backup',
               'No filename found in manifest for source: $sourceId',
             );
             failed.add(sourceId);
@@ -588,16 +581,16 @@ class BulkBackupService {
           final sourceFilePath = p.join(tempDirPath, fileName);
           if (!fs.fileExistsSync(sourceFilePath)) {
             logger.error(
-              'Backup.Import',
-              'Source file does not exist: $fileName for source: $sourceId',
+              'Backup',
+              'Source file does not exist for source: $sourceId',
             );
             failed.add(sourceId);
             continue;
           }
 
           logger.verbose(
-            'Backup.Import',
-            'Preparing import for source $sourceId from file: $fileName',
+            'Backup',
+            'Preparing import for source $sourceId',
           );
           final preparation = await fileCapability.prepareImport(
             sourceFilePath,
@@ -607,10 +600,13 @@ class BulkBackupService {
           prepared[sourceId] = preparation;
         } on ImportCancelledException {
           rethrow;
-        } catch (e) {
-          logger.error(
-            'Backup.Import',
-            'Failed to import source $sourceId: $e',
+        } catch (error, stackTrace) {
+          logger.handledError(
+            'Backup',
+            'prepare_zip_source',
+            error: error,
+            stackTrace: stackTrace,
+            outcome: 'source=$sourceId',
           );
           failed.add(sourceId);
         }
@@ -655,10 +651,13 @@ class BulkBackupService {
           if (entry.value.restartApp case final restart?) restarts.add(restart);
         } on ImportCancelledException {
           rethrow;
-        } catch (e) {
-          logger.error(
-            'Backup.Import',
-            'Failed to import source ${entry.key}: $e',
+        } catch (error, stackTrace) {
+          logger.handledError(
+            'Backup',
+            'apply_zip_source',
+            error: error,
+            stackTrace: stackTrace,
+            outcome: 'source=${entry.key}',
           );
           failed.add(entry.key);
           if (entry.key == 'profiles') profilesFailed = true;
@@ -666,7 +665,7 @@ class BulkBackupService {
       }
 
       logger.verbose(
-        'Backup.Import',
+        'Backup',
         'Import completed: ${imported.length} imported, ${failed.length} failed, ${skipped.length} skipped',
       );
 
@@ -676,31 +675,25 @@ class BulkBackupService {
         failed: failed,
         skipped: skipped,
       );
-    } catch (e) {
-      logger.error('Backup.Import', 'Import failed with exception: $e');
-      rethrow;
     } finally {
       // Cleanup temp directory
       try {
         await fs.deleteDirectory(tempDirPath, recursive: true);
-        logger.verbose('Backup.Import', 'Cleaned up temp directory');
-      } catch (e) {
-        logger.warn('Backup.Import', 'Failed to cleanup temp directory: $e');
+        logger.verbose('Backup', 'Cleaned up temp directory');
+      } catch (error, stackTrace) {
+        logger.handledError(
+          'Backup',
+          'cleanup_zip_temp',
+          error: error,
+          stackTrace: stackTrace,
+          level: LogLevel.warning,
+        );
       }
       for (final restart in restarts) {
         await restart();
       }
     }
   }
-}
-
-class ExportException implements Exception {
-  const ExportException(this.message);
-
-  final String message;
-
-  @override
-  String toString() => 'ExportException: $message';
 }
 
 typedef FileName = String;

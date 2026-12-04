@@ -10,6 +10,6 @@ AppLogger createAppLogger({LogLevel initialLevel = LogLevel.info}) => AppLogger(
   output: kReleaseMode
       ? null
       : ConsoleLogger(
-          options: const ConsoleLoggerOptions(decodeUriParameters: true),
+          options: const ConsoleLoggerOptions.defaults(),
         ),
 );

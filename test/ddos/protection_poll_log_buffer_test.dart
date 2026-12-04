@@ -5,7 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:boorusama/core/ddos/diagnostics/data.dart';
 import 'package:boorusama/core/ddos/solver/types.dart';
 import 'package:boorusama/core/debug/data.dart';
-import 'package:boorusama/core/debug/types.dart';
 
 void main() {
   test(
@@ -73,12 +72,10 @@ void main() {
   );
 
   test(
-    'redaction mid-check preserves pending page contents',
+    'redaction mid-check removes pending page contents',
     () {
       final h = _Harness();
-      h.logger.applyOptions(
-        LogOptions.defaults,
-      );
+      h.logger.setIncludeSensitiveDetails(true);
       h.start(1);
       h.emit(
         const PageEvaluated(
@@ -87,17 +84,16 @@ void main() {
         ),
         sensitive: const ProtectionPageContents('PRIVATE_PAGE'),
       );
-      h.logger.applyOptions(const LogOptions(redactSensitiveDetails: true));
-      h.logger.applyOptions(
-        LogOptions.defaults,
-      );
+      h.logger.setIncludeSensitiveDetails(false);
+      h.logger.setIncludeSensitiveDetails(true);
       h.emit(
         const CompletionCheckFinished(
           outcome: CheckOutcome.pageRejected,
           alreadyCompleted: false,
         ),
       );
-      expect(h.logger.dump(), contains('PRIVATE_PAGE'));
+      expect(h.logger.dump(), isNot(contains('PRIVATE_PAGE')));
+      expect(h.logger.logs.single.message, contains('pageRejected'));
     },
   );
 
@@ -117,9 +113,7 @@ void main() {
     'published state retains opted-in snapshot and acceptance is never suppressed',
     () {
       final h = _Harness();
-      h.logger.applyOptions(
-        LogOptions.defaults,
-      );
+      h.logger.setIncludeSensitiveDetails(true);
       h.start(1);
       h.emit(
         const PageEvaluated(

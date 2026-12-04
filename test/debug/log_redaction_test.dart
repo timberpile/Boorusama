@@ -1,238 +1,140 @@
-// Dart imports:
 import 'dart:io';
-import 'dart:typed_data';
 
-// Package imports:
-import 'package:coreutils/coreutils.dart';
-import 'package:dio/dio.dart';
-import 'package:flutter_test/flutter_test.dart';
-
-// Project imports:
 import 'package:boorusama/core/debug/data.dart';
-import 'package:boorusama/core/debug/types.dart';
-import 'package:boorusama/core/http/client/src/interceptors/dio_logger_interceptor.dart';
 import 'package:boorusama/foundation/filesystem.dart';
 import 'package:boorusama/foundation/loggers.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('URL redaction removes fragments without adding a trailing marker', () {
+  test('URL redaction retains only the HTTP origin', () {
     for (final url in [
-      'https://example.com/posts',
-      'https://example.com/posts#',
-      'https://example.com/posts#SECRET',
+      'https://example.com:8443',
+      'https://example.com:8443/path-secret?tags=search-secret',
+      'https://user:password@example.com:8443/api?api%5Fkey=secret#fragment',
     ]) {
-      expect(redactLogUri(Uri.parse(url)), 'https://example.com/posts');
-      expect(redactLogMessage('GET $url'), 'GET https://example.com/posts');
-    }
-    final redacted = redactLogUri(
-      Uri.parse('https://example.com/posts?key=SECRET#FRAGMENT'),
-    );
-    expect(Uri.parse(redacted).hasFragment, isFalse);
-    expect(Uri.parse(redacted).queryParameters['key'], '[REDACTED]');
-    expect(redactLogUri(Uri.parse(redacted)), redacted);
-  });
-
-  test('redaction preserves diagnostic parameters and repeated values', () {
-    final uri = Uri.parse(
-      'https://example.com/posts?limit=100&page=2&tags=cat%20dog'
-      '&tags=rating%3Asafe&rating_service_key=service&token_count=7'
-      '&api%5Fkey=FIRST_SECRET&api_key=SECOND_SECRET&key=THIRD_SECRET',
-    );
-    for (final output in [
-      redactLogUri(uri),
-      redactLogMessage('GET $uri').substring(4),
-    ]) {
-      final params = Uri.parse(output).queryParametersAll;
-      expect(params['limit'], ['100']);
-      expect(params['page'], ['2']);
-      expect(params['tags'], ['cat dog', 'rating:safe']);
-      expect(params['rating_service_key'], ['service']);
-      expect(params['token_count'], ['7']);
-      expect(params['api_key'], ['[REDACTED]', '[REDACTED]']);
-      expect(params['key'], ['[REDACTED]']);
-      expect(output, isNot(contains('SECRET')));
+      expect(redactLogUri(Uri.parse(url)), 'https://example.com:8443');
+      expect(redactLogMessage('GET $url'), 'GET https://example.com:8443');
     }
     expect(
-      redactLogMessage('limit=100 rating_service_key=service token_count=7'),
-      'limit=100 rating_service_key=service token_count=7',
+      redactLogUri(Uri.parse('app://example.com/secret')),
+      '[REDACTED URL]',
+    );
+    expect(
+      redactLogMessage(
+        'GET https%3A%2F%2Fexample.com%2Fsecret%3Ftags%3Dprivate',
+      ),
+      'GET [REDACTED URL]',
     );
   });
 
-  test('redaction hides encoded URLs, headers and nested fields', () {
-    final logger = AppLogger()
-      ..applyOptions(const LogOptions(redactSensitiveDetails: true));
-    logger.info(
-      'Network',
-      'https://user:USER_SECRET@example.com/posts?api%5Fkey=URL_SECRET&api_key=SECOND_SECRET#FRAGMENT_SECRET\n'
-          'Authorization: Bearer HEADER_SECRET\n'
-          'Cookie: session=COOKIE_SECRET\n'
-          '{"nested":{"password":"BODY_SECRET","refresh_token":"TOKEN_SECRET"}}',
-    );
-    final output = logger.dump();
-    expect(output, isNot(contains('_SECRET')));
-    expect(output, contains('example.com/posts'));
-    expect(logger.logs.single.sensitiveMessage, isNull);
-  });
-
-  test('redaction is reversible for existing and newly captured details', () {
-    final logger = AppLogger();
-    logger.info('Network', 'safe', sensitiveMessage: 'STARTUP_SECRET');
-    expect(logger.dump(), contains('STARTUP_SECRET'));
-    logger.applyOptions(const LogOptions(redactSensitiveDetails: true));
-    logger.info('Network', 'safe', sensitiveMessage: 'LATER_SECRET');
-    expect(logger.dump(), isNot(contains('SECRET')));
-    expect(logger.logs.every((log) => log.sensitiveMessage == null), isTrue);
-    logger.applyOptions(LogOptions.defaults);
-    expect(logger.dump(), contains('STARTUP_SECRET'));
-    expect(logger.dump(), contains('LATER_SECRET'));
-    expect(logger.dump(), contains('SENSITIVE DETAILS INCLUDED'));
-    logger.clearLogsAtOrBelow(LogLevel.error);
-    logger.applyOptions(const LogOptions(redactSensitiveDetails: true));
-    logger.applyOptions(LogOptions.defaults);
-    expect(logger.logs, isEmpty);
-  });
-
-  test('fanout never gives raw details to a destination while disabled', () {
+  test('report, console and new sessions start redacted', () {
     final destination = _RecordingLogger();
-    final store = AppLogger(output: MultiChannelLogger(loggers: [destination]))
-      ..applyOptions(const LogOptions(redactSensitiveDetails: true));
-    final logger = store;
+    final logger = AppLogger(
+      output: MultiChannelLogger(loggers: [destination]),
+    );
     logger.info(
       'Network',
-      'api_key=KEY_SECRET',
+      'https://user:SECRET@example.com/SECRET?tags=SECRET#SECRET\n'
+          'Authorization: Bearer SECRET\n'
+          'Cookie: session=SECRET\n'
+          '{"nested":{"password":"SECRET","refresh_token":"SECRET"}}',
+      sensitiveMessage: 'STARTUP_SECRET',
+    );
+    expect(logger.dump(), isNot(contains('SECRET')));
+    expect(logger.dump(), contains('example.com'));
+    expect(logger.logs.single.sensitiveMessage, isNull);
+    expect(destination.messages.single, isNot(contains('SECRET')));
+
+    logger.setIncludeSensitiveDetails(true);
+    logger.logEvent(
+      'Network',
+      'test_event',
+      'safe details',
+      level: LogLevel.info,
+      sensitiveMessage: 'ACTIVE_SECRET',
+    );
+    expect(logger.dump(), contains('ACTIVE_SECRET'));
+    expect(logger.dump(), contains('SENSITIVE DETAILS INCLUDED'));
+    expect(logger.dump(), isNot(contains('STARTUP_SECRET')));
+    expect(destination.messages.last, '[test_event] safe details');
+    expect(AppLogger().includesSensitiveDetails, isFalse);
+
+    logger.setIncludeSensitiveDetails(false);
+    logger.setIncludeSensitiveDetails(true);
+    expect(logger.dump(), isNot(contains('SECRET')));
+    expect(logger.logs.last.eventId, 'test_event');
+    expect(logger.logs.last.sensitiveMessage, isNull);
+  });
+
+  test('quoted credential values can contain escaped quotation marks', () {
+    final logger = AppLogger()
+      ..info('Legacy', r'''{"password":"first\"PRIVATE_PASSWORD"}''')
+      ..info('Legacy', r'''secret='first\'PRIVATE_SECRET' ''');
+
+    expect(logger.logs.first.message, '{"password":[REDACTED]}');
+    expect(logger.logs.last.message, 'secret=[REDACTED] ');
+    expect(logger.dump(), isNot(contains('PRIVATE')));
+  });
+
+  test('file and clipboard formatter use the same snapshot', () async {
+    final directory = await Directory.systemTemp.createTemp('booru-log-test-');
+    addTearDown(() => directory.delete(recursive: true));
+    final logger = AppLogger()..setIncludeSensitiveDetails(true);
+    logger.updateReportContext({'networkTransports': 'wifi'});
+    logger.logEvent(
+      'Verification',
+      'solver_result',
+      'safe details',
+      level: LogLevel.warning,
       sensitiveMessage: 'RAW_SECRET',
     );
-    expect(destination.messages.single, isNot(contains('SECRET')));
-    store.applyOptions(
-      LogOptions.defaults,
-    );
-    logger.info('Network', 'safe', sensitiveMessage: 'RAW_SECRET');
-    expect(destination.messages.last, 'RAW_SECRET');
-    store.applyOptions(const LogOptions(redactSensitiveDetails: true));
-    logger.info('Network', 'api_key=KEY_SECRET');
-    expect(destination.messages.last, isNot(contains('SECRET')));
-    expect(store.dump(), isNot(contains('SECRET')));
-  });
 
-  test(
-    'redaction can reveal an already captured HTTP failure without retrying',
-    () async {
-      final store = AppLogger();
-      final dio = Dio()..httpClientAdapter = _RejectingAdapter();
-      addTearDown(dio.close);
-      dio.interceptors.add(LoggingInterceptor(logger: store));
-      Future<void> record() => expectLater(
-        dio.get<Object>('https://example.com/api?api_key=KEY_SECRET'),
-        throwsA(isA<DioException>()),
-      );
-      await record();
-      expect(store.dump(), contains('BODY_SECRET'));
-      store.applyOptions(const LogOptions(redactSensitiveDetails: true));
-      expect(store.dump(), isNot(contains('SECRET')));
-      expect(store.dump(), contains('403'));
-      store.applyOptions(
-        LogOptions.defaults,
-      );
-      expect(store.dump(), contains('BODY_SECRET'));
-      store.applyOptions(const LogOptions(redactSensitiveDetails: true));
-      expect(store.dump(), isNot(contains('SECRET')));
-    },
-  );
-
-  test(
-    'file export and clipboard formatter use the same safe snapshot',
-    () async {
-      final directory = await Directory.systemTemp.createTemp(
-        'booru-log-test-',
-      );
-      addTearDown(() => directory.delete(recursive: true));
-      final store = AppLogger()
-        ..applyOptions(
-          LogOptions.defaults,
-        );
-      store.updateReportContext({
-        'app': '1.2.3+45',
-        'networkTransports': 'wifi',
-      });
-      store.info('Network', 'safe', sensitiveMessage: 'RAW_SECRET');
-      final sensitiveFile = await writeDebugLogsToFilePath(
-        const IoFileSystem(),
-        directory.path,
-        store.logs,
-        context: store.reportContext,
-      );
-      expect(await File(sensitiveFile).readAsString(), store.dump());
-      expect(store.dump(), contains('SENSITIVE DETAILS INCLUDED'));
-      store.applyOptions(const LogOptions(redactSensitiveDetails: true));
-      final safeFile = await writeDebugLogsToFilePath(
-        const IoFileSystem(),
-        directory.path,
-        store.logs,
-        context: store.reportContext,
-      );
-      expect(await File(safeFile).readAsString(), store.dump());
-      expect(store.dump(), isNot(contains('RAW_SECRET')));
-    },
-  );
-
-  test('private Favorite requests omit query and body in all log modes', () async {
-    final store = AppLogger();
-    final dio = Dio()..httpClientAdapter = _RejectingAdapter();
-    addTearDown(dio.close);
-    dio.interceptors.add(LoggingInterceptor(logger: store));
-    await expectLater(
-      dio.get<Object>(
-        'https://rule34.xxx/index.php?page=favorites&s=view&id=ACCOUNT_SECRET',
-        options: Options(extra: {privateRequestDiagnosticsKey: true}),
-      ),
-      throwsA(isA<DioException>()),
+    Future<String> save() => writeDebugLogsToFilePath(
+      const IoFileSystem(),
+      directory.path,
+      logger.logs,
+      context: logger.reportContext,
     );
 
-    for (final enabled in [false, true]) {
-      store.applyOptions(LogOptions(redactSensitiveDetails: enabled));
-      expect(store.dump(), contains('rule34.xxx/index.php'));
-      expect(store.dump(), contains('403'));
-      expect(store.dump(), isNot(contains('SECRET')));
-      expect(store.logs.every((log) => log.sensitiveMessage == null), true);
-    }
+    final sensitiveFile = await save();
+    expect(await File(sensitiveFile).readAsString(), logger.dump());
+    expect(logger.dump(), contains('[warning][Verification][solver_result]'));
+
+    logger.setIncludeSensitiveDetails(false);
+    final safeFile = await save();
+    expect(safeFile, isNot(sensitiveFile));
+    expect(await File(safeFile).readAsString(), logger.dump());
+    expect(logger.dump(), isNot(contains('RAW_SECRET')));
   });
 }
 
 class _RecordingLogger implements Logger {
   final messages = <String>[];
+
   @override
-  String getDebugName() => 'recording destination';
+  String getDebugName() => 'test';
+
   @override
   void info(String serviceName, String message, {String? sensitiveMessage}) {
     messages.add(sensitiveMessage ?? message);
   }
 
   @override
-  void debug(String serviceName, String message, {String? sensitiveMessage}) =>
-      throw UnimplementedError();
+  void warn(String serviceName, String message, {String? sensitiveMessage}) =>
+      info(serviceName, message, sensitiveMessage: sensitiveMessage);
+
   @override
   void error(String serviceName, String message, {String? sensitiveMessage}) =>
-      throw UnimplementedError();
-  @override
-  void warn(String serviceName, String message, {String? sensitiveMessage}) =>
-      throw UnimplementedError();
+      info(serviceName, message, sensitiveMessage: sensitiveMessage);
+
   @override
   void verbose(
     String serviceName,
     String message, {
     String? sensitiveMessage,
-  }) => throw UnimplementedError();
-}
-
-class _RejectingAdapter implements HttpClientAdapter {
-  @override
-  Future<ResponseBody> fetch(
-    RequestOptions options,
-    Stream<Uint8List>? requestStream,
-    Future<void>? cancelFuture,
-  ) async =>
-      ResponseBody.fromString('<html>unlabelled BODY_SECRET</html>', 403);
+  }) => info(serviceName, message, sensitiveMessage: sensitiveMessage);
 
   @override
-  void close({bool force = false}) {}
+  void debug(String serviceName, String message, {String? sensitiveMessage}) =>
+      info(serviceName, message, sensitiveMessage: sensitiveMessage);
 }

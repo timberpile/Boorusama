@@ -11,9 +11,8 @@ enum LogLevel {
   bool shouldLog(LogLevel threshold) => priority >= threshold.priority;
 }
 
-/// Messages must contain safe diagnostic text. Supply raw server bodies,
-/// exceptions or credential-bearing URLs only as `sensitiveMessage` arguments;
-/// the application controls how those details are displayed and exported.
+/// Messages must contain safe diagnostic text. Use `sensitiveMessage` only for
+/// explicitly supported opt-in diagnostics.
 abstract class Logger {
   String getDebugName();
 
@@ -22,6 +21,17 @@ abstract class Logger {
   void error(String serviceName, String message, {String? sensitiveMessage});
   void verbose(String serviceName, String message, {String? sensitiveMessage});
   void debug(String serviceName, String message, {String? sensitiveMessage});
+}
+
+/// Optional structured output for loggers that retain event metadata.
+abstract interface class EventLogSink {
+  void writeEvent(
+    String serviceName,
+    String eventId,
+    String message, {
+    required LogLevel level,
+    String? sensitiveMessage,
+  });
 }
 
 extension LoggerX on Logger {
@@ -44,6 +54,33 @@ extension LoggerX on Logger {
       case null:
         info(serviceName, message, sensitiveMessage: sensitiveMessage);
     }
+  }
+
+  void logEvent(
+    String serviceName,
+    String eventId,
+    String message, {
+    required LogLevel level,
+    String? sensitiveMessage,
+  }) {
+    if (this case final EventLogSink sink) {
+      sink.writeEvent(
+        serviceName,
+        eventId,
+        message,
+        level: level,
+        sensitiveMessage: sensitiveMessage,
+      );
+      return;
+    }
+    log(
+      serviceName,
+      '[$eventId] $message',
+      level: level,
+      sensitiveMessage: sensitiveMessage == null
+          ? null
+          : '[$eventId] $sensitiveMessage',
+    );
   }
 
   void debugBoot(String message) {

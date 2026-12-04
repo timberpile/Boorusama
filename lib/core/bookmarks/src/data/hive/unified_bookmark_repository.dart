@@ -15,7 +15,7 @@ import '../../../../local_media/local_media_reference.dart';
 import '../../../../../foundation/cooperative_work.dart';
 import '../../../../../foundation/data_mutation_coordinator.dart';
 import '../../../../../foundation/filesystem.dart';
-import '../../../../../foundation/loggers/logger.dart';
+import '../../../../../foundation/loggers.dart';
 import '../../../../boorus/booru/types.dart';
 import '../../../../content/content_map.dart';
 import '../../../../content/types.dart';
@@ -1040,11 +1040,13 @@ class BookmarkHiveRepository extends BookmarkRepository<Post>
   Future<void> _discardSpooledRows() async {
     try {
       await fs.deleteFileIfExists(_spooledRows.path);
-    } on Exception catch (error) {
-      logger?.warn(
-        'Bookmark recovery',
-        'Unable to remove the finished Bookmark journal payload',
-        sensitiveMessage: error.toString(),
+    } on Exception catch (error, stackTrace) {
+      logger?.handledError(
+        'Bookmarks',
+        'cleanup_recovery_journal',
+        error: error,
+        stackTrace: stackTrace,
+        level: LogLevel.warning,
       );
     }
   }

@@ -262,12 +262,6 @@ List<Override> buildBoorusamaOverrides(
     packageInfoProvider.overrideWithValue(dependencies.packageInfo),
     appInfoProvider.overrideWithValue(dependencies.appInfo),
     appLoggerProvider.overrideWithValue(dependencies.appLogger),
-    logOptionsRepositoryProvider.overrideWithValue(
-      dependencies.logOptionsRepository,
-    ),
-    logOptionsProvider.overrideWith(
-      () => LogOptionsNotifier(initialState.logOptions),
-    ),
     miscDataStoreProvider.overrideWithValue(dependencies.miscDataStore),
     persistentCacheStoreProvider.overrideWithValue(
       dependencies.persistentCacheStore,

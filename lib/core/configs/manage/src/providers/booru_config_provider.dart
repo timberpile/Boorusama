@@ -402,7 +402,7 @@ class BooruConfigNotifier extends Notifier<List<BooruConfig>> {
         return;
       }
 
-      _logInfo('Updated config: $oldConfigId');
+      _logInfo('Profile updated');
       onSuccess?.call(updatedConfig);
 
       ref
@@ -585,11 +585,11 @@ class BooruConfigNotifier extends Notifier<List<BooruConfig>> {
   }
 
   void _logError(String message) {
-    ref.read(loggerProvider).error('Configs', message);
+    ref.read(loggerProvider).error('Profiles', message);
   }
 
   void _logInfo(String message) {
-    ref.read(loggerProvider).verbose('Configs', message);
+    ref.read(loggerProvider).verbose('Profiles', message);
   }
 }
 

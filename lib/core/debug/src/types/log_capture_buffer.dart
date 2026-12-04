@@ -5,4 +5,5 @@ import '../../../../foundation/loggers/logger.dart';
 /// Registered buffers participate synchronously in log clearing.
 abstract interface class LogCaptureBuffer {
   void clearAtOrBelow(LogLevel level);
+  void removeSensitiveDetails();
 }

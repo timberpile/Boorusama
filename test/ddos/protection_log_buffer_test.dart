@@ -14,7 +14,6 @@ import 'package:boorusama/core/ddos/diagnostics/data.dart';
 import 'package:boorusama/core/ddos/handler/types.dart';
 import 'package:boorusama/core/ddos/solver/types.dart';
 import 'package:boorusama/core/debug/data.dart';
-import 'package:boorusama/core/debug/types.dart';
 import 'package:boorusama/core/http/client/src/interceptors/dio_protection_interceptor.dart';
 
 import 'protection_solver_test.dart' show FakeCookieJar, FakeUserAgentProvider;
@@ -61,7 +60,7 @@ void main() {
   test(
     'detection flushes preceding context once, preserving capture-time timestamps',
     () {
-      final logger = AppLogger();
+      final logger = AppLogger()..setIncludeSensitiveDetails(true);
       final recorder = ProtectionLogRecorder(logger);
       addTearDown(recorder.dispose);
       final attempt = ProtectionAttempt(
@@ -98,12 +97,9 @@ void main() {
   );
 
   test(
-    'redaction preserves sensitive pending context for later inclusion',
+    'redaction removes sensitive pending context before publication',
     () {
-      final logger = AppLogger()
-        ..applyOptions(
-          LogOptions.defaults,
-        );
+      final logger = AppLogger()..setIncludeSensitiveDetails(true);
       final recorder = ProtectionLogRecorder(logger);
       addTearDown(recorder.dispose);
       final attempt = ProtectionAttempt(
@@ -117,14 +113,13 @@ void main() {
           Uri.parse('https://example.com?key=OLD_SECRET'),
         ),
       );
-      logger.applyOptions(const LogOptions(redactSensitiveDetails: true));
-      logger.applyOptions(
-        LogOptions.defaults,
-      );
+      logger.setIncludeSensitiveDetails(false);
+      logger.setIncludeSensitiveDetails(true);
       attempt.record(
         const DetectorEvaluated(type: 'cloudflare', score: 1, threshold: 0.3),
       );
-      expect(logger.dump(), contains('OLD_SECRET'));
+      expect(logger.dump(), isNot(contains('OLD_SECRET')));
+      expect(logger.dump(), contains('request method=GET'));
       attempt.record(
         const RequestSent(method: 'GET', backend: 'test', retry: true),
         sensitive: ProtectionRequestDetails(

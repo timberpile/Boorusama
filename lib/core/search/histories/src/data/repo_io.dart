@@ -57,7 +57,12 @@ final class SqliteSearchHistoryRepositoryFactory
     );
 
     if (db == null) {
-      logger.warn(_kServiceName, 'Fallback to empty search history repository');
+      logger.logEvent(
+        _kServiceName,
+        'use_empty_search_history',
+        'Search history is unavailable for this session',
+        level: LogLevel.info,
+      );
       return EmptySearchHistoryRepository();
     }
 

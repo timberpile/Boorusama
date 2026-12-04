@@ -111,6 +111,7 @@ class ProtectionPollLogBuffer {
           serviceName: entry.serviceName,
           safeMessage: '${entry.safeMessage}$details',
           level: entry.level,
+          eventId: entry.eventId,
           sensitiveMessage: sensitive.isEmpty
               ? null
               : '${entry.safeMessage}$details\n$sensitive',
@@ -128,6 +129,16 @@ class ProtectionPollLogBuffer {
   }
 
   void clear() => _sessions.clear();
+
+  void removeSensitiveDetails() {
+    for (final session in _sessions.values) {
+      for (final check in session.checks.values) {
+        for (var index = 0; index < check.entries.length; index++) {
+          check.entries[index] = check.entries[index].withoutSensitiveDetails();
+        }
+      }
+    }
+  }
 }
 
 LogData _append(LogData entry, String suffix) => LogData(
@@ -138,6 +149,7 @@ LogData _append(LogData entry, String suffix) => LogData(
       ? null
       : '${entry.sensitiveMessage}$suffix',
   level: entry.level,
+  eventId: entry.eventId,
 );
 
 class _PollSession {

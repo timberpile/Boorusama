@@ -66,8 +66,13 @@ class BackupTriggerNotifier extends Notifier<BackupTriggerState> {
       await ref
           .read(backupProvider.notifier)
           .performAutoBackupIfNeeded(autoBackupSettings);
-    } catch (e) {
-      logger.error('AutoBackupTrigger', 'Auto backup trigger failed: $e');
+    } catch (error, stackTrace) {
+      logger.handledError(
+        'Automatic Backup',
+        'trigger_auto_backup',
+        error: error,
+        stackTrace: stackTrace,
+      );
     }
   }
 }

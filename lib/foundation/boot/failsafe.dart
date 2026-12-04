@@ -9,6 +9,7 @@ import 'package:kurumi/material.dart';
 // Project imports:
 import '../error_monitor.dart';
 import '../info/device_info.dart';
+import '../loggers/handled_error.dart';
 import 'crash_report_writer.dart';
 import 'file_system_crash_report_writer.dart';
 import 'runtime_error_widget.dart';
@@ -59,8 +60,7 @@ class AppFailedToInitialize extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final deviceInfo = ref.watch(deviceInfoProvider);
-    final stackString = stackTrace?.prettyPrinted(maxFrames: 10);
-    final errorString = '$error\n\n$stackString';
+    final errorString = describeLogError(error, stackTrace: stackTrace);
     final data = wrapIntoCodeBlock(errorString);
 
     return Scaffold(

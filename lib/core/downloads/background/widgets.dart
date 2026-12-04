@@ -49,13 +49,14 @@ class _BackgroundDownloadRuntimeState
           final store = await ref.read(sidecarStoreProvider.future);
           await finishDownloadSidecar(update, store: store);
         }
-      } catch (error) {
+      } catch (error, stackTrace) {
         ref
             .read(loggerProvider)
-            .error(
+            .handledError(
               'Download',
-              'Metadata finalization failed: ${error.runtimeType}',
-              sensitiveMessage: error.toString(),
+              'finalize_metadata',
+              error: error,
+              stackTrace: stackTrace,
             );
       }
       final attempt = _attempts.putIfAbsent(
@@ -201,13 +202,14 @@ class _BackgroundDownloadRuntimeState
   @override
   Widget build(BuildContext context) {
     ref.listen(sidecarRecoveryProvider, (_, next) {
-      if (next case AsyncError(:final error)) {
+      if (next case AsyncError(:final error, :final stackTrace)) {
         ref
             .read(loggerProvider)
-            .error(
+            .handledError(
               'Download',
-              'Metadata recovery failed: ${error.runtimeType}',
-              sensitiveMessage: error.toString(),
+              'recover_metadata',
+              error: error,
+              stackTrace: stackTrace,
             );
       }
     });

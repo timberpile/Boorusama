@@ -8,7 +8,6 @@ import 'package:boorusama/core/ddos/diagnostics/providers.dart';
 import 'package:boorusama/core/ddos/solver/types.dart';
 import 'package:boorusama/core/debug/data.dart';
 import 'package:boorusama/core/debug/providers.dart';
-import 'package:boorusama/core/debug/types.dart';
 import 'package:boorusama/foundation/loggers/logger.dart';
 
 void main() {
@@ -77,16 +76,14 @@ void main() {
         ),
       );
       expect(logger.logs, hasLength(1));
-      logger.applyOptions(
-        LogOptions.defaults,
-      );
-      logger.applyOptions(const LogOptions(redactSensitiveDetails: true));
+      logger.setIncludeSensitiveDetails(true);
+      logger.setIncludeSensitiveDetails(false);
       expect(logger.logs, hasLength(1));
     },
   );
 
   test(
-    'typed recorder redacts and restores previously captured payloads',
+    'typed recorder captures payloads only after explicit opt-in',
     () {
       final logger = AppLogger();
       final recorder = ProtectionLogRecorder(logger);
@@ -126,8 +123,11 @@ void main() {
       }
 
       emit();
+      expect(logger.dump(), isNot(contains('SECRET')));
+      logger.setIncludeSensitiveDetails(true);
+      emit();
       expect(logger.dump(), contains('BODY_SECRET'));
-      logger.applyOptions(const LogOptions(redactSensitiveDetails: true));
+      logger.setIncludeSensitiveDetails(false);
       expect(logger.dump(), isNot(contains('SECRET')));
       expect(logger.dump(), contains('reason=challengeMarker'));
       expect(logger.dump(), contains('check=${check.id}'));
@@ -136,18 +136,13 @@ void main() {
         logger.logs.every((entry) => entry.sensitiveMessage == null),
         isTrue,
       );
-      logger.applyOptions(
-        LogOptions.defaults,
-      );
-      expect(logger.dump(), contains('BODY_SECRET'));
-      expect(logger.dump(), contains('QUERY_SECRET'));
-      expect(logger.dump(), contains('NAV_SECRET'));
+      logger.setIncludeSensitiveDetails(true);
+      expect(logger.dump(), isNot(contains('SECRET')));
       expect(
         logger.logs.map((entry) => entry.safeMessage).join('\n'),
         isNot(contains('SECRET')),
       );
-      logger.applyOptions(const LogOptions(redactSensitiveDetails: true));
-      expect(logger.dump(), isNot(contains('SECRET')));
+      logger.setIncludeSensitiveDetails(false);
       check.finish(CheckOutcome.pageRejected, alreadyCompleted: false);
     },
   );
@@ -155,10 +150,7 @@ void main() {
   test(
     'credential comparison events have no credential payload even with capture enabled',
     () {
-      final logger = AppLogger()
-        ..applyOptions(
-          LogOptions.defaults,
-        );
+      final logger = AppLogger()..setIncludeSensitiveDetails(true);
       final recorder = ProtectionLogRecorder(logger);
       addTearDown(recorder.dispose);
       final attempt = ProtectionAttempt(

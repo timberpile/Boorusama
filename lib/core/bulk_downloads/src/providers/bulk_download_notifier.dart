@@ -183,11 +183,14 @@ class BulkDownloadNotifier extends Notifier<BulkDownloadState> {
           fileSize = await ref.read(
             taskFileSizeResolverProvider(event.task).future,
           );
-        } catch (error) {
-          logger.warn(
+        } catch (error, stackTrace) {
+          logger.handledError(
             _serviceName,
-            'Could not read completed download size: ${error.runtimeType}',
-            sensitiveMessage: error.toString(),
+            'read_completed_download_size',
+            error: error,
+            stackTrace: stackTrace,
+            outcome: 'completion_retained',
+            level: LogLevel.warning,
           );
         }
       }
@@ -209,11 +212,12 @@ class BulkDownloadNotifier extends Notifier<BulkDownloadState> {
       if (event.status == TaskStatus.complete) {
         await tryCompleteSession(event.task.group);
       }
-    } catch (error) {
-      logger.error(
+    } catch (error, stackTrace) {
+      logger.handledError(
         _serviceName,
-        'Could not apply download status: ${error.runtimeType}',
-        sensitiveMessage: error.toString(),
+        'apply_download_status',
+        error: error,
+        stackTrace: stackTrace,
       );
       state = state.copyWith(error: () => error);
     }

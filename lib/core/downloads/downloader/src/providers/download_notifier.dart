@@ -261,7 +261,7 @@ Future<DownloadTaskInfo?> _download(
 
   if (!(isCurrent?.call() ?? true)) return null;
   if (fileNameBuilder == null) {
-    logger.error('Single Download', 'No file name builder found, aborting...');
+    logger.error('Download', 'No file name builder found, aborting...');
     // if (ref.context.mounted) {
     //   Kurumi.showErrorToast(ref.context, 'Download aborted, cannot create file name');
     // }
@@ -474,7 +474,7 @@ Future<DownloadTaskInfo?> _download(
             final error => error,
           };
           logger.handledError(
-            'Single Download',
+            'Download',
             'save_media',
             error: cause,
             outcome: switch (e.error) {
@@ -497,7 +497,7 @@ Future<DownloadTaskInfo?> _download(
   if (permission == PermissionStatus.granted) {
     return download();
   } else {
-    logger.info('Single Download', 'Permission not granted, requesting...');
+    logger.info('Download', 'Permission not granted, requesting...');
     DownloadTaskInfo? info;
 
     await deviceStoragePermissionNotifier.requestPermission(
@@ -506,7 +506,7 @@ Future<DownloadTaskInfo?> _download(
           info = await download();
         } else {
           logger.info(
-            'Single Download',
+            'Download',
             'Storage permission request denied, aborting...',
           );
         }
@@ -518,7 +518,7 @@ Future<DownloadTaskInfo?> _download(
 }
 
 void _showDownloadUnavailable(Ref ref, Logger logger, Post post) {
-  logger.error('Single Download', 'No download url found, aborting...');
+  logger.error('Download', 'No download url found, aborting...');
   final context = ref.read(appNavigationProvider).navigatorKey.currentContext;
   final message =
       (context?.t ?? Translations()).post.action.share_media_unavailable;

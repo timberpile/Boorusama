@@ -67,7 +67,11 @@ void main() {
       expect(fs.writes.keys, [
         p.join('/synthetic-diagnostics', 'boorusama_crash.txt'),
       ]);
-      expect(fs.writes.values.single, contains('controlled bootstrap failure'));
+      expect(fs.writes.values.single, contains('error=StateError'));
+      expect(
+        fs.writes.values.single,
+        isNot(contains('controlled bootstrap failure')),
+      );
       expect(fs.writes.values.single, contains('synthetic boot log'));
       expect(fs.flushed, isTrue);
       expect(find.text('Crash report saved'), findsOneWidget);

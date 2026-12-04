@@ -1,4 +1,5 @@
 // Project imports:
+import '../../../../foundation/loggers/logger.dart';
 import '../../../debug/data.dart';
 import '../../solver/types.dart';
 import 'protection_log_buffer.dart';
@@ -28,20 +29,36 @@ class ProtectionLogRecorder {
     final safeDetails = switch (sensitive) {
       ProtectionRequestDetails(:final uri) => ' uri=${redactLogUri(uri)}',
       ProtectionNavigationDetails(:final url) =>
-        ' url=${redactLogMessage(url)}',
+        ' url=${redactLogUri(Uri.tryParse(url) ?? Uri())}',
       ProtectionPageContents() || null => '',
     };
-    final rawDetails = switch (sensitive) {
-      ProtectionRequestDetails(:final uri, :final userAgent) =>
-        ' uri=$uri${userAgent == null ? '' : ' userAgent=$userAgent'}',
-      ProtectionNavigationDetails(:final url) => ' url=$url',
-      ProtectionPageContents(:final contents) =>
-        ' page=${contents.length > 2000 ? contents.substring(0, 2000) : contents}',
-      null => null,
-    };
+    final rawDetails = !_logger.includesSensitiveDetails
+        ? null
+        : switch (sensitive) {
+            ProtectionRequestDetails(:final uri, :final userAgent) =>
+              ' uri=$uri${userAgent == null ? '' : ' userAgent=$userAgent'}',
+            ProtectionNavigationDetails(:final url) => ' url=$url',
+            ProtectionPageContents(:final contents) =>
+              ' page=${contents.length > 2000 ? contents.substring(0, 2000) : contents}',
+            null => null,
+          };
     final entry = _logger.captureEntry(
       'Verification',
       '$safe$safeDetails',
+      level: switch (record.event) {
+        ProtectionOperationFailed() ||
+        RecoveryStopped(
+          reason: RecoveryStopReason.retryLimit ||
+              RecoveryStopReason.blockedAfterSolve,
+        ) => LogLevel.warning,
+        _ => LogLevel.info,
+      },
+      eventId: switch (record.event) {
+        ProtectionOperationFailed() => 'protection_operation_failed',
+        RecoveryStopped() => 'protection_recovery_stopped',
+        DialogClosed() => 'protection_dialog_closed',
+        _ => null,
+      },
       sensitiveMessage: rawDetails == null ? null : '$safe$rawDetails',
     );
     if (entry != null) _logger.publishEntries(_buffer.accept(record, entry));

@@ -171,11 +171,12 @@ class BackgroundDownloader implements DownloadService {
           if (result case DownloadCompleted(:final info)) {
             try {
               await sidecars.complete(task.taskId, info.path);
-            } catch (error) {
-              logger?.error(
-                'BackgroundDownloader',
-                'Metadata finalization failed: ${error.runtimeType}',
-                sensitiveMessage: error.toString(),
+            } catch (error, stackTrace) {
+              logger?.handledError(
+                'Download',
+                'finalize_metadata',
+                error: error,
+                stackTrace: stackTrace,
               );
             }
           } else {
@@ -185,9 +186,7 @@ class BackgroundDownloader implements DownloadService {
         return metadataSkipped ? result.withMetadataSkipped() : result;
       }
 
-      _log(
-        'Starting download: ${options.url} to $targetDir/${options.filename}',
-      );
+      logger?.debug('Download', 'Starting background download');
 
       final result = await FileDownloader().enqueueIfNeeded(
         task,
@@ -269,12 +268,17 @@ class BackgroundDownloader implements DownloadService {
             options.filename,
             options.skipIfExists,
           );
-          _log(
-            'Downloaded from video cache: ${options.url} to $targetDir/${options.filename}',
-          );
+          logger?.debug('Download', 'Downloaded from video cache');
           return result;
-        } catch (e) {
-          // Fall back to normal download if cache copy fails
+        } catch (error, stackTrace) {
+          logger?.handledError(
+            'Download',
+            'copy_video_cache',
+            error: error,
+            stackTrace: stackTrace,
+            level: LogLevel.verbose,
+            outcome: 'network_download_selected',
+          );
         }
       }
     }
@@ -373,18 +377,17 @@ class BackgroundDownloader implements DownloadService {
     try {
       await sidecars.prepare(taskId, path, snapshot);
       return sidecars;
-    } on SidecarDestinationException catch (error) {
-      logger?.warn(
-        'BackgroundDownloader',
-        'Metadata preparation failed at destination: ${error.osError?.errorCode}',
-        sensitiveMessage: error.toString(),
+    } on SidecarDestinationException catch (error, stackTrace) {
+      logger?.handledError(
+        'Download',
+        'prepare_metadata',
+        error: error,
+        stackTrace: stackTrace,
+        level: LogLevel.warning,
+        outcome: 'media_only_download',
       );
       return null;
     }
-  }
-
-  void _log(String message) {
-    logger?.debug('BackgroundDownloader', message);
   }
 }
 

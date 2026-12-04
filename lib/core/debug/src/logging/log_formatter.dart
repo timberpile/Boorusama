@@ -1,8 +1,12 @@
 // Project imports:
 import '../types/log_data.dart';
 
-String formatLogEntry(LogData log) =>
-    '[${log.dateTime}][${log.serviceName}]: ${log.message}';
+String formatLogEntry(LogData log) {
+  final eventId = log.eventId;
+  final event = eventId == null ? '' : '[$eventId]';
+  return '[${log.dateTime}][${log.level.name}][${log.serviceName}]$event: '
+      '${log.message}';
+}
 
 String formatLogs(
   List<LogData> logs, {

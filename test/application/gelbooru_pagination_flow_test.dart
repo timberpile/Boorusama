@@ -29,7 +29,6 @@ import 'package:boorusama/core/bulk_downloads/src/types/download_configs.dart';
 import 'package:boorusama/core/bulk_downloads/src/types/download_options.dart';
 import 'package:boorusama/core/bulk_downloads/src/types/download_session.dart';
 import 'package:boorusama/core/bulk_downloads/src/widgets/tasks/task_tile.dart';
-import 'package:boorusama/core/debug/types.dart';
 import 'package:boorusama/core/developer_options/types.dart';
 import 'package:boorusama/core/download_manager/src/pages/download_manager_page.dart';
 import 'package:boorusama/core/posts/listing/providers.dart';
@@ -566,7 +565,6 @@ class _GelbooruFlow {
           ),
         ),
         developerOptions: DeveloperOptions.defaults,
-        logOptions: LogOptions.defaults,
       ),
       booruDb: BooruDb(
         boorus: {BooruType.gelbooru: const BooruScaffold(config: yaml)},

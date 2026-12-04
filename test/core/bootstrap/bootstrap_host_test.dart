@@ -67,7 +67,6 @@ void main() {
           configs: state.configs,
           settings: state.settings.copyWith(clearImageCacheOnStartup: true),
           developerOptions: state.developerOptions,
-          logOptions: state.logOptions,
         ),
       );
       final fileSystem = _StartupCacheFileSystem();
@@ -112,11 +111,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('test failure'), findsOneWidget);
+      expect(find.textContaining('error=StateError'), findsOneWidget);
+      expect(find.textContaining('test failure'), findsNothing);
       await tester.tap(find.byIcon(Icons.download));
       await tester.pump();
 
       expect(writer.savedData, contains('known test log'));
+      expect(writer.savedData, contains('error=StateError'));
+      expect(writer.savedData, isNot(contains('test failure')));
     },
   );
 }
