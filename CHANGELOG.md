@@ -1,3 +1,42 @@
+# 4.6.3-timberpile.1
+
+## Breaking Changes
+
+- 💾 Full Backup Restores Default to Replace. Choose Merge Where Available to Keep Local Items
+- 🔄 Update Older Boorusama Timber Installations Before Importing New Bookmark Backups or Receiving New MiteMite Shares
+
+## Features
+
+- 🗂️ Local Media Library with Backup, Restore, and Metadata Lookup
+- 🎬 Rule34Video Support
+- 📚 Native nhentai Gallery Browsing
+- 🎛️ Customizable Post Viewer Toolbar
+- 🔎 Post Filters for Media Duration and Original File Format
+- 🔄 Optional Daily MiteMite Sync on Android
+- ⚡ Faster Large Bookmark Transfers and Incremental MiteMite Bookmark Updates
+- 🎞️ Pixiv Ugoira Playback
+- 🎨 Related Illustrations on Pixiv
+- ⭐ Favorite Pixiv Artwork and Import Favorites into Bookmark Groups
+- 🔗 Match Selected Posts and Find Pixiv Sources Across Profiles
+- 📋 Import and Export Data as Text with Optional Credentials
+- 🔑 Import Website Credentials
+- 🔔 Automatic Backup Failure Notifications
+
+## Fixes and Improvements
+
+- 🌐 Fixed e621 Post Loading, Deep Gelbooru Pagination, and Zerochan Browsing
+- 🔒 App Lock Recovery and Preservation of Local Lock Settings During Restore
+- 📥 Bulk Downloads Keep Posts Collected Before a Page Fails
+- 🧾 Verified Original File Sizes in Post Details
+- 🖼️ More Reliable Viewer Preloading, Video Autoplay, and Realbooru Image Sizing
+- 🔖 Improved Bookmark Folder Covers and Favorites Sync
+- 🗃️ MiteMite Share Cleanup and Shared Folder Recovery
+- 📄 Up to 1,000 Posts per Page
+- 💬 Collapsible Danbooru Commentary
+- 📱 Fixed Repeated Android Notification Navigation
+- 📦 Update Saved Export Templates
+- 🧰 Easier Debug Log Filtering
+
 # 4.6.1-timberpile.4
 
 ## Breaking Changes
