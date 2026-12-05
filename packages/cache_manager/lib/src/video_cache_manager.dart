@@ -10,6 +10,7 @@ import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'cache_manager.dart';
+import 'completed_media_transfer.dart';
 
 class VideoCacheManager implements ImageCacheManager {
   VideoCacheManager({
@@ -36,6 +37,7 @@ class VideoCacheManager implements ImageCacheManager {
   Future<Directory>? _cacheDirFuture;
   final _activeLeases = <String, int>{};
   final _pendingDeletes = <String>{};
+  final _completedTransfers = <String, CompletedMediaTransfer>{};
   final _guardedTokens = <CancelToken>{};
   Future<void> _guardedQueue = Future.value();
   bool _disposed = false;
@@ -255,6 +257,9 @@ class VideoCacheManager implements ImageCacheManager {
         final lease = VideoCacheLease._(
           cached.path,
           () => _releaseVideo(key, cached),
+          transfer: _completedTransfers[key]?.byteLength == size
+              ? _completedTransfers[key]
+              : null,
         );
         await _touchFile(cached);
         try {
@@ -289,8 +294,9 @@ class VideoCacheManager implements ImageCacheManager {
         throw const VideoCacheException('Video exceeds cache size limit');
       }
       final body = response.data;
-      if (body == null)
+      if (body == null) {
         throw const VideoCacheException('Missing video response body');
+      }
       stage = File(
         join(dir.path, '$key.${identityHashCode(this)}.${_stageSerial++}.part'),
       );
@@ -345,16 +351,26 @@ class VideoCacheManager implements ImageCacheManager {
       }
       stage.renameSync(destination.path);
       stage = null;
+      final transfer = CompletedMediaTransfer.fromResponse(response, size);
+      _completedTransfers.remove(key);
+      if (transfer != null) {
+        _completedTransfers[key] = transfer;
+        if (_completedTransfers.length > 1024) {
+          _completedTransfers.remove(_completedTransfers.keys.first);
+        }
+      }
       _activeLeases[key] = (_activeLeases[key] ?? 0) + 1;
       if (!retain) _pendingDeletes.add(key);
       return VideoCacheLease._(
         destination.path,
         () => _releaseVideo(key, destination),
+        transfer: transfer,
       );
     } finally {
       try {
-        if (!ownedToken.isCancelled)
+        if (!ownedToken.isCancelled) {
           ownedToken.cancel('Guarded transfer finished');
+        }
         try {
           if (sink != null) await sink.close();
         } finally {
@@ -380,6 +396,7 @@ class VideoCacheManager implements ImageCacheManager {
     try {
       if (await file.exists()) await file.delete();
       _pendingDeletes.remove(key);
+      _completedTransfers.remove(key);
     } catch (e) {
       _log('Error deleting released video cache file: $e');
     }
@@ -501,6 +518,7 @@ class VideoCacheManager implements ImageCacheManager {
         await cacheFile.delete();
       }
       _pendingDeletes.remove(key);
+      _completedTransfers.remove(key);
     } catch (e) {
       _log('Error clearing video cache: $e');
     } finally {
@@ -525,6 +543,7 @@ class VideoCacheManager implements ImageCacheManager {
         if (_activeLeases.isEmpty) {
           await cacheDir.delete(recursive: true);
           _pendingDeletes.clear();
+          _completedTransfers.clear();
           invalidateCacheDirectory();
         } else {
           await for (final entity in cacheDir.list(followLinks: false)) {
@@ -535,6 +554,7 @@ class VideoCacheManager implements ImageCacheManager {
             } else {
               await entity.delete();
               _pendingDeletes.remove(key);
+              _completedTransfers.remove(key);
             }
           }
         }
@@ -562,6 +582,7 @@ class VideoCacheManager implements ImageCacheManager {
       token.cancel('Video cache disposed');
     }
     await _guardedQueue;
+    _completedTransfers.clear();
     _cacheDir = null;
     _cacheDirFuture = null;
   }
@@ -623,6 +644,7 @@ class VideoCacheManager implements ImageCacheManager {
 
       try {
         await fileWithStat.file.delete();
+        _completedTransfers.remove(key);
         currentSize -= fileWithStat.stat.size;
         _log(
           'Evicted file: ${fileWithStat.file.path} (${fileWithStat.stat.size} bytes)',
@@ -641,9 +663,10 @@ class VideoCacheManager implements ImageCacheManager {
 }
 
 class VideoCacheLease {
-  VideoCacheLease._(this.path, this._release);
+  VideoCacheLease._(this.path, this._release, {this.transfer});
 
   final String path;
+  final CompletedMediaTransfer? transfer;
   final Future<void> Function() _release;
   Future<void>? _released;
 

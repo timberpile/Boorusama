@@ -42,6 +42,9 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
     super.key,
     this.blockOverlay,
     this.leadingIcons,
+    this.selectionEnabled = true,
+    this.showRelatedBadge = true,
+    this.title,
   });
 
   final T post;
@@ -53,8 +56,11 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
   final int? score;
   final BlockOverlayItem? blockOverlay;
   final bool multiSelectEnabled;
+  final bool selectionEnabled;
+  final bool showRelatedBadge;
   final List<Widget>? leadingIcons;
   final BooruConfigAuth config;
+  final String? title;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -89,7 +95,7 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
     );
 
     return GestureDetector(
-      onLongPress: multiSelectEnabled || longPressOpensMenu
+      onLongPress: !selectionEnabled || multiSelectEnabled || longPressOpensMenu
           ? null
           : () {
               final action = gestures?.longPress;
@@ -107,8 +113,9 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
         children: [
           ImageGridItem(
             leadingIcons: leadingIcons,
+            title: title,
             borderRadius: BorderRadius.circular(imageBorderRadius),
-            isGif: post.isGif,
+            isGif: post.showsGifBadge,
             isAI: post.isAI,
             hideOverlay: hideOverlay,
             quickActionButton: quickActionButton,
@@ -127,6 +134,7 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
             isTranslated: post.isTranslated,
             hasComments: post.hasComment,
             hasParentOrChildren:
+                showRelatedBadge &&
                 !ref.watch(
                   settingsProvider.select((s) => s.groupRelatedPosts),
                 ) &&

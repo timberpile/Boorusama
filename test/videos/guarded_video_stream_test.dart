@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:boorusama/boorus/rule34video/client_provider.dart';
 import 'package:boorusama/core/content/anonymous_source_policy.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/http/client/src/data/public_read_http_adapter.dart';
@@ -12,7 +13,6 @@ import 'package:boorusama/core/videos/engines/types.dart';
 import 'package:cache_manager/cache_manager.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mocktail/mocktail.dart';
 
 const upstream = 'https://private.example/install/video.webm';
 const total = 200 * 1024 * 1024;
@@ -32,10 +32,10 @@ class _Cache extends Fake implements VideoCacheManager {
     required CancelToken cancelToken,
     Map<String, String>? headers,
     bool retain = true,
-  }) async {
+  }) => Future.sync(() {
     reads++;
     throw StateError('Large video must not require a cache file');
-  }
+  });
 }
 
 class _Adapter implements HttpClientAdapter {
@@ -133,6 +133,48 @@ void main() {
       },
     );
   }
+
+  test('reports only a finished full original video response', () async {
+    final adapter = _Adapter((options, _) async {
+      final ranged = options.headers.containsKey('range');
+      return ResponseBody.fromBytes(
+        ranged ? [1] : [1, 2, 3],
+        ranged ? 206 : 200,
+        headers: {
+          'content-length': [ranged ? '1' : '3'],
+          'content-type': ['video/webm'],
+          if (ranged) 'content-range': ['bytes 0-0/3'],
+        },
+      )..extra[effectiveMediaUriKey] = options.uri;
+    });
+    final dio = _private(adapter, () => true);
+    addTearDown(() => dio.close(force: true));
+    final observed = <CompletedMediaTransfer>[];
+    final prepared = await prepareBoundVideo(
+      url: upstream,
+      namespace: 'private-scope',
+      transport: dio,
+      headers: const {},
+      isCurrent: () => true,
+      cancellation: CancelToken(),
+      fileSize: null,
+      onTransfer: observed.add,
+    );
+    addTearDown(prepared.release!);
+    final client = _client();
+    final uri = Uri.parse(prepared.source.url);
+    final range = await client.getUrl(uri);
+    range.headers.set('Range', 'bytes=0-0');
+    await (await range.close()).drain<void>();
+    expect(observed, isEmpty);
+
+    final original = await client.getUrl(uri);
+    final response = await original.close();
+    expect(await response.fold(0, (size, chunk) => size + chunk.length), 3);
+    expect(observed.single.byteLength, 3);
+    expect(observed.single.responseDigest, mediaUriDigest(Uri.parse(upstream)));
+    expect(adapter.requests.map((request) => request.method), ['GET', 'GET']);
+  });
 
   test(
     'HEAD, seek ranges and redirect stripping stay in the source adapter',
@@ -374,6 +416,98 @@ void main() {
     await chunks.close();
   });
 
+  test('canceling a stalled Rule34Video range closes both streams', () async {
+    final bodyEntered = Completer<void>();
+    final bodyCancelled = Completer<void>();
+    final chunks = StreamController<Uint8List>(
+      sync: true,
+      onListen: bodyEntered.complete,
+      onCancel: bodyCancelled.complete,
+    );
+    final adapter = _Adapter((options, cancel) async {
+      expect(options.headers['range'], 'bytes=0-5');
+      if (options.uri.host == 'rule34video.com') {
+        return ResponseBody.fromString(
+          '',
+          302,
+          headers: {
+            'location': [
+              'https://eu-cdn10-prem.boomio-cdn.com/remote_control.php?fixture=redacted',
+            ],
+          },
+        );
+      }
+      unawaited(
+        cancel!.then((_) {
+          if (chunks.hasListener) {
+            chunks.addError(StateError('Fixture upstream aborted'));
+          }
+        }),
+      );
+      return ResponseBody(
+        chunks.stream,
+        206,
+        headers: {
+          'Content-Length': ['6'],
+          'Content-Type': ['video/mp4'],
+          'Content-Range': ['bytes 0-5/6'],
+        },
+      );
+    });
+    final raw = Dio()..httpClientAdapter = adapter;
+    final dio = createRule34VideoMediaTransport(raw, current: () => true);
+    addTearDown(() => raw.close(force: true));
+    addTearDown(() => dio.close(force: true));
+    final cancellation = CancelToken();
+    final stream = await GuardedVideoStream.open(
+      transport: dio,
+      upstream:
+          'https://rule34video.com/get_file/fake/video.mp4/?fixture=redacted',
+      headers: const {},
+      isCurrent: () => !cancellation.isCancelled,
+      cancellation: cancellation,
+    );
+    addTearDown(stream.close);
+
+    const hangGuard = Duration(seconds: 10);
+    final request = await _client().getUrl(stream.uri);
+    request.headers.set(HttpHeaders.rangeHeader, 'bytes=0-5');
+    final pending = request.close();
+    await bodyEntered.future.timeout(hangGuard);
+    chunks.add(Uint8List.fromList([1, 2, 3]));
+    final response = await pending.timeout(hangGuard);
+    expect(response.statusCode, HttpStatus.partialContent);
+    expect(response.headers.value('content-range'), 'bytes 0-5/6');
+    final first = Completer<void>();
+    final done = Completer<void>();
+    final bytes = <int>[];
+    final subscription = response.listen(
+      (chunk) {
+        bytes.addAll(chunk);
+        if (!first.isCompleted) first.complete();
+      },
+      onDone: () {
+        if (!done.isCompleted) done.complete();
+      },
+      onError: (Object _) {
+        if (!done.isCompleted) done.complete();
+      },
+    );
+    addTearDown(subscription.cancel);
+    await first.future.timeout(hangGuard);
+
+    cancellation.cancel('viewer closed');
+    await stream.close();
+    await bodyCancelled.future.timeout(hangGuard);
+    await done.future.timeout(hangGuard);
+    await chunks.close();
+    expect(bytes, [1, 2, 3]);
+    expect(
+      adapter.requests.map((request) => request.uri.host),
+      ['rule34video.com', 'eu-cdn10-prem.boomio-cdn.com'],
+    );
+  });
+
   test(
     'native seek concurrency is bounded and disposal cancels pending reads',
     () async {
@@ -415,7 +549,9 @@ void main() {
       expect(adapter.requests, hasLength(4));
       await stream.close();
       await Future.wait(pending);
-      for (final gate in gates) gate.complete(ResponseBody.fromString('', 200));
+      for (final gate in gates) {
+        gate.complete(ResponseBody.fromString('', 200));
+      }
     },
   );
 }

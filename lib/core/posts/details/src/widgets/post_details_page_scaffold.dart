@@ -23,6 +23,7 @@ import '../../../../cache/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/gesture/types.dart';
 import '../../../../premiums/providers.dart';
+import '../../../../content/types.dart' show ContentAccessContext;
 import '../../../../settings/providers.dart';
 import '../../../../videos/lock/widgets.dart';
 import '../../../details_pageview/widgets.dart';
@@ -563,7 +564,12 @@ class _PostDetailPageScaffoldState<T extends Post>
                   ) ??
                   ui?.buildableFullParts ??
                   <DetailsPart>{},
-              canCustomize: ui != null && canCustomize && post != null,
+              canCustomize:
+                  ui != null &&
+                  canCustomize &&
+                  (page?.canCustomize ?? true) &&
+                  (post != null || page?.galleryAccess?.key.profileId != null),
+              galleryAccess: page?.galleryAccess,
             ),
           ];
         },
@@ -611,9 +617,10 @@ class _PostDetailPageScaffoldState<T extends Post>
           final post = page == null
               ? _postAt(index)
               : InheritedPost.maybeOf<Post>(context);
-          if (post == null)
+          if (post == null) {
             return widget.pageSummaryPreviewBuilder?.call(context, index) ??
                 const SizedBox.shrink();
+          }
           final ui = page == null ? widget.uiBuilder : page.uiBuilder;
           return switch (ui) {
             null => _buildFallbackPreview(context, index, post),
@@ -786,16 +793,22 @@ class PostDetailsPageConfiguration extends InheritedWidget {
     required this.layout,
     required super.child,
     this.preferredParts,
+    this.canCustomize = true,
+    this.galleryAccess,
     super.key,
   });
   final PostDetailsUIBuilder? uiBuilder;
   final LayoutConfigs? layout;
   final Set<DetailsPart>? preferredParts;
+  final bool canCustomize;
+  final ContentAccessContext? galleryAccess;
   static PostDetailsPageConfiguration? maybeOf(BuildContext context) => context
       .dependOnInheritedWidgetOfExactType<PostDetailsPageConfiguration>();
   @override
   bool updateShouldNotify(PostDetailsPageConfiguration oldWidget) =>
       uiBuilder != oldWidget.uiBuilder ||
       layout != oldWidget.layout ||
-      preferredParts != oldWidget.preferredParts;
+      preferredParts != oldWidget.preferredParts ||
+      canCustomize != oldWidget.canCustomize ||
+      galleryAccess != oldWidget.galleryAccess;
 }

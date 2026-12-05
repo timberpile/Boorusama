@@ -65,6 +65,7 @@ Post postDtoToPost(ImageDto e, PostMetadata? metadata) {
       originalWidth: e.width?.toDouble(),
       originalHeight: e.height?.toDouble(),
       originalFormat: e.format,
+      originalAnimated: e.animated,
       score: e.score,
       favoriteCount: e.faves,
       commentCount: e.commentCount,

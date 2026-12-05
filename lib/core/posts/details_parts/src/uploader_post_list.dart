@@ -76,7 +76,7 @@ class _UploaderPostsSectionState<T extends Post>
             onTap: () {
               _goToUploaderPage(q);
             },
-            tag: q.resolveDisplayName(),
+            title: q.resolveDisplayName().replaceAll('_', ' '),
             subtitle: context.t.post.detail.uploader,
             child: ListenableBuilder(
               listenable: _visController,
@@ -94,16 +94,12 @@ class _UploaderPostsSectionState<T extends Post>
                         )
                         .maybeWhen(
                           data: (data) => data.isNotEmpty
-                              ? SliverPreviewPostGrid(
+                              ? SliverPreviewPostGrid.withThumbnailMedia(
                                   posts: data,
                                   auth: auth,
                                   limit: previewLimit,
-                                  imageUrl: (p) => thumbUrlBuilder
-                                      .resolve(
-                                        p,
-                                        settings: thumbSettings,
-                                      )
-                                      .url,
+                                  thumbnailMedia: (p) => thumbUrlBuilder
+                                      .resolve(p, settings: thumbSettings),
                                   onShowAll: () => _goToUploaderPage(q),
                                 )
                               : const SliverSizedBox(),

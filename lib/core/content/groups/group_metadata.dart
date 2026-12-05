@@ -100,20 +100,6 @@ final class GroupCoverVisibility extends Equatable {
       throw const FormatException('Invalid selected-cover Post facts');
     }
   }
-  final Set<String> tags;
-  final Map<String, Object?>? postFacts;
-  final MetadataCoverage tagCoverage;
-  final String rating;
-  final bool deleted;
-  final bool banned;
-  Map<String, Object?> toJson() => {
-    'tags': tags.toList()..sort(),
-    'rating': rating,
-    'deleted': deleted,
-    'banned': banned,
-    'tagCoverage': tagCoverage.name,
-    'postFacts': ?postFacts,
-  };
   factory GroupCoverVisibility.fromJson(Map<String, dynamic> json) =>
       GroupCoverVisibility(
         tags: (json['tags'] as List).cast<String>(),
@@ -130,6 +116,20 @@ final class GroupCoverVisibility extends Equatable {
                       .firstOrNull ??
                   MetadataCoverage.unknown,
       );
+  final Set<String> tags;
+  final Map<String, Object?>? postFacts;
+  final MetadataCoverage tagCoverage;
+  final String rating;
+  final bool deleted;
+  final bool banned;
+  Map<String, Object?> toJson() => {
+    'tags': tags.toList()..sort(),
+    'rating': rating,
+    'deleted': deleted,
+    'banned': banned,
+    'tagCoverage': tagCoverage.name,
+    'postFacts': ?postFacts,
+  };
   @override
   List<Object?> get props => [
     tags,
@@ -156,6 +156,25 @@ final class GroupTags extends Equatable {
   final MetadataCoverage coverage;
   @override
   List<Object?> get props => [values, coverage];
+}
+
+GroupTags? mergeGroupTagObservation(GroupTags? observed, GroupTags? prior) {
+  if (observed == null || observed.coverage == MetadataCoverage.unknown) {
+    return prior ?? observed;
+  }
+  if (prior == null || observed.coverage == MetadataCoverage.complete) {
+    return observed;
+  }
+  Object identity(GroupTag tag) => tag.sourceId == null
+      ? ('name', tag.category, tag.name?.toLowerCase())
+      : ('id', tag.category, tag.sourceId);
+  return GroupTags(
+    coverage: MetadataCoverage.partial,
+    values: {
+      for (final tag in prior.values) identity(tag): tag,
+      for (final tag in observed.values) identity(tag): tag,
+    }.values,
+  );
 }
 
 final class GroupTag extends Equatable {

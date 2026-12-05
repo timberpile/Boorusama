@@ -23,6 +23,7 @@ import '../../../../../core/posts/pools/group_post_scope.dart';
 import '../../../../../core/posts/post/types.dart';
 import '../../../../../core/posts/related/related_family.dart';
 import '../../../../../core/settings/providers.dart';
+import '../../../../../core/settings/src/types/utils.dart';
 import '../../../../../core/posts/related/related_posts_order.dart';
 import '../../../../../core/posts/listing/src/widgets/timeline_option_selector.dart';
 import '../../../../../core/widgets/widgets.dart';
@@ -71,7 +72,7 @@ class _RelatedGalleryState extends ConsumerState<RelatedGallery> {
   final _scroll = AutoScrollController();
   final _selection = SelectionModeController();
   PostDetailsPageViewController? _pager;
-  bool _selecting = false;
+  var _selecting = false;
   Object? _scrollOrder;
 
   @override
@@ -124,8 +125,9 @@ class _RelatedGalleryState extends ConsumerState<RelatedGallery> {
   Widget build(BuildContext context) {
     final config = ref.watchConfig;
     final reading = ref.watch(groupReadingProvider(widget.entry));
-    if (reading.initializing)
+    if (reading.initializing) {
       return const Center(child: CircularProgressIndicator());
+    }
     final order = RelatedPostsOrder.values.byName(reading.orderKey!);
     if (_scrollOrder != null && _scrollOrder != order) {
       PageStorage.maybeOf(context)?.writeState(
@@ -134,13 +136,16 @@ class _RelatedGalleryState extends ConsumerState<RelatedGallery> {
         identifier: (widget.entry.occurrenceId, 'related-viewport', order),
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _scrollOrder == order && _scroll.hasClients)
+        if (mounted && _scrollOrder == order && _scroll.hasClients) {
           _scroll.jumpTo(0);
+        }
       });
     }
     _scrollOrder = order;
     final perPage = ref.watch(
-      imageListingSettingsProvider.select((s) => s.postsPerPage),
+      imageListingSettingsProvider.select(
+        (s) => effectiveGroupPostsPerPage(s.postsPerPage),
+      ),
     );
     return SafeArea(
       top: false,
@@ -234,8 +239,9 @@ class _RelatedGalleryState extends ConsumerState<RelatedGallery> {
                           controller.selectionKeysBuilder
                               ?.call(controller.items.toList())
                               .elementAtOrNull(index),
-                        ))
+                        )) {
                           return;
+                        }
                         goToPostDetailsPageFromController(
                           ref: ref,
                           initialIndex: index,

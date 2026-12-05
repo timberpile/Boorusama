@@ -7,6 +7,7 @@ import 'package:kurumi/material.dart';
 import '../../../../bulk_downloads/routes.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/create/routes.dart';
+import '../../../../posts/filter/src/widgets/media_filter_view.dart';
 import '../../../../settings/providers.dart';
 import '../../../../tags/metatag/providers.dart';
 import '../../../queries/providers.dart';
@@ -23,10 +24,12 @@ class SelectedTagListWithData extends ConsumerWidget {
     required this.config,
     super.key,
     this.flexibleBorderPosition = true,
+    this.siteLocal = false,
   });
 
   final SelectedTagController controller;
   final bool flexibleBorderPosition;
+  final bool siteLocal;
   final BooruConfig config;
 
   @override
@@ -58,7 +61,9 @@ class SelectedTagListWithData extends ConsumerWidget {
       child: ValueListenableBuilder(
         valueListenable: controller,
         builder: (context, tags, child) {
-          return tags.isNotEmpty
+          final hasMedia =
+              MediaFilterScope.maybeOf(context)?.filter.isActive ?? false;
+          return tags.isNotEmpty || hasMedia
               ? SelectedTagList(
                   auth: config.auth,
                   profileMenu:
@@ -97,11 +102,13 @@ class SelectedTagListWithData extends ConsumerWidget {
                       ),
                     );
                   },
-                  onBulkDownload: (tags) => goToBulkDownloadPage(
-                    context,
-                    tags.map((e) => e.toString()).toList(),
-                    ref: ref,
-                  ),
+                  onBulkDownload: siteLocal
+                      ? null
+                      : (tags) => goToBulkDownloadPage(
+                          context,
+                          tags.map((e) => e.toString()).toList(),
+                          ref: ref,
+                        ),
                 )
               : const SizedBox.shrink();
         },

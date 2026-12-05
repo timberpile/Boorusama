@@ -31,7 +31,7 @@ void main() {
     localId: poolProfile,
     createdAt: DateTime.utc(2027),
     observedAt: DateTime.utc(2027),
-    groupIds: {poolGroupA, poolGroupB},
+    groupIds: const {poolGroupA, poolGroupB},
     addedAt: {poolGroupA: early, poolGroupB: DateTime.utc(2024)},
   );
   final data = BookmarkBackupData(
@@ -53,7 +53,7 @@ void main() {
     ],
   );
   Map<String, dynamic> currentWire(BookmarkBackupData data) => {
-    'version': kBookmarksBackupVersion,
+    'version': bookmarkTransferVersion(data.records),
     'data': codec.encode(data),
     ...data.extraFields,
   };
@@ -170,7 +170,7 @@ void main() {
           ],
         };
         final decoded = read(json);
-        final plan = BookmarkImportPlanner().plan(
+        final plan = const BookmarkImportPlanner().plan(
           data: decoded,
           currentBookmarks: [],
           currentGroups: [],

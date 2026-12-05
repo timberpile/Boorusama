@@ -1,18 +1,20 @@
 import 'retention.dart';
+import 'android_storage.dart';
 import 'collection_aliases.dart';
-import 'reading_state.dart';
+import 'seen_state.dart';
 import 'failure.dart';
 import 'receive_units.dart';
 import 'identity_file.dart';
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../foundation/data_mutation_coordinator.dart';
 import '../../../foundation/filesystem.dart';
+import '../../bookmarks/src/data/hive/unified_bookmark_repository.dart';
 import '../../bookmarks/src/types/bookmark_group.dart';
 import '../../bookmarks/src/types/bookmark.dart';
 import '../../bookmarks/src/types/bookmark_group_repository.dart';
@@ -24,9 +26,11 @@ import '../../content/anonymous_source_policy.dart';
 import '../../search/following_topics/src/types/following_mirror_state.dart';
 import '../sources/search_backup_profile.dart';
 import '../sources/bookmark_backup_codec.dart';
-import '../sources/bookmark_backup_data.dart';
+import '../export_import/import/import_progress.dart';
+import 'bookmark_subscription_import.dart';
 import 'bookmark_mirror_engine.dart';
-import 'bookmark_package.dart';
+import 'indexed_bookmark_publication.dart';
+import 'streamed_bookmark_publication.dart';
 import 'catalog.dart';
 import 'catalog_gate.dart';
 import 'local_events.dart';
@@ -43,9 +47,42 @@ part 'service_following.dart';
 part 'service_aliases.dart';
 part 'service_maintenance.dart';
 
-enum SyncTrigger { manual, poll, localChange, watcher, startup, resume, audit }
+enum SyncTrigger {
+  manual,
+  poll,
+  localChange,
+  watcher,
+  startup,
+  resume,
+  audit,
+  background,
+}
+
+final class SyncBackgroundCancelled implements Exception {
+  const SyncBackgroundCancelled();
+}
 
 enum SyncDomain { bookmarks, following }
+
+enum MiteMiteSyncPhase {
+  starting,
+  checkingStorage,
+  cleaningUp,
+  publishing,
+  finalizingPublication,
+  findingDevices,
+  checkingDevice,
+  receivingBookmarks,
+  receivingFollowing,
+  finishing,
+}
+
+typedef MiteMiteSyncProgress = ({
+  MiteMiteSyncPhase phase,
+  int completed,
+  int? total,
+  ImportProgressValue? bookmarkProgress,
+});
 
 /// Untrusted discovery never grants approval or applies a package.
 final class DiscoveredSyncDevice {
@@ -74,8 +111,10 @@ final class MiteMiteService extends ChangeNotifier {
     required this.storageFor,
     required this.identity,
     required this.mutations,
+    this.supportsDailyBackgroundSync = false,
     this.onApplied,
     this.onDomainsApplied,
+    this.onBookmarkSeenApplied,
     this.followingStore,
     this.profiles,
     this.anonymousPolicy = _defaultAnonymousPolicy,
@@ -98,17 +137,26 @@ final class MiteMiteService extends ChangeNotifier {
       if (data['version'] != 1) {
         throw const FormatException('Unsupported Sync settings');
       }
-      location = data['location'] as String?;
+      _enabled = data['enabled'] as bool? ?? true;
+      _cleanupPending = data['cleanupPending'] as bool? ?? false;
+      location =
+          (_enabled ? data['location'] : data['pausedLocation']) as String?;
       name = syncLabel(data['name']);
       publishedRoots = Set.unmodifiable((data['roots'] as List).map(syncUuid));
       publishedFollowingRoots = Set.unmodifiable(
         ((data['followingRoots'] as List?) ?? const []).map(syncUuid),
       );
       discoveryNotifications = data['discoveryNotifications'] as bool? ?? true;
+      dailyBackgroundSync = data['dailyBackgroundSync'] as bool? ?? false;
+      if (data['dailyBackgroundSyncMinute'] case final int minute
+          when minute >= 0 && minute < 24 * 60) {
+        _dailyBackgroundSyncMinute = minute;
+      }
     }
   }
   static const _settingsKey = 'mitemite.v1.settings';
   static const _completedPublicationsKey = 'mitemite.v1.completed_publications';
+  static const _defaultDailyBackgroundSyncMinute = 8 * 60;
   final MiscDataStore preferences;
   final UnifiedBookmarkStore store;
   final BookmarkGroupRepository groups;
@@ -117,8 +165,16 @@ final class MiteMiteService extends ChangeNotifier {
   final SyncStorageFactory storageFor;
   final SyncSigningIdentity identity;
   final DataMutationCoordinator mutations;
+  final bool supportsDailyBackgroundSync;
   final Future<void> Function()? onApplied;
   final Future<void> Function(Set<SyncDomain>)? onDomainsApplied;
+  final Future<void> Function(
+    UnifiedBookmarkStore,
+    int previousRevision,
+    int revision,
+    BookmarkMirrorState,
+  )?
+  onBookmarkSeenApplied;
   final Future<FollowingMirrorStore> Function()? followingStore;
   final List<BackupProfileReference> Function()? profiles;
   final AnonymousSourcePolicy Function() anonymousPolicy;
@@ -130,38 +186,57 @@ final class MiteMiteService extends ChangeNotifier {
   final _operations = DataMutationCoordinator();
   final _preparation = DataMutationCoordinator();
   String? location;
-  String name = 'Boorusama';
-  bool discoveryNotifications = true;
+  var _enabled = true;
+  var _cleanupPending = false;
+  bool get enabled => _enabled;
+  bool get cleanupPending => _cleanupPending;
+  var name = 'Boorusama';
+  var discoveryNotifications = true;
+  var dailyBackgroundSync = false;
+  var _dailyBackgroundSyncMinute = _defaultDailyBackgroundSyncMinute;
+  int get dailyBackgroundSyncMinute => _dailyBackgroundSyncMinute;
+  bool get backgroundSyncEnabled =>
+      enabled && configured && dailyBackgroundSync;
+  int? get scheduledBackgroundSyncMinute =>
+      backgroundSyncEnabled ? dailyBackgroundSyncMinute : null;
   Set<String> publishedRoots = const {};
   Set<String> publishedFollowingRoots = const {};
   List<DiscoveredSyncDevice> devices = const [];
   Map<String, Object> deviceFailures = const {};
   // Transport serialization is independent of interactive UI availability.
-  bool busy = false;
+  var busy = false;
   final _pendingActions = <String, int>{};
+  Map<SyncCollectionId, BookmarkSubscriptionImport> _bookmarkImports = const {};
+  Map<SyncCollectionId, BookmarkSubscriptionImport> get bookmarkImports =>
+      _bookmarkImports;
+
   Future<void>? _updateRequest;
-  bool _sourceRequested = true;
-  bool _sourcePass = false;
-  int _storageGeneration = 0;
+  var _foregroundJoinedUpdate = false;
+  var _sourceRequested = true;
+  var _sourcePass = false;
+  var _storageGeneration = 0;
   final _verifiedCatalogs =
       <String, ({Uint8List bytes, VerifiedSyncCatalog ticket})>{};
+  final _appliedBucketCatalogs = <String, (int, int, int)>{};
   ({String intent, Uint8List bytes})? _verifiedOwnCatalog;
   final _pendingProjection = <SyncDomain>{};
   late final _collectionAliases = SyncCollectionAliases(preferences);
-  bool _aliasesRecovered = false;
+  var _aliasesRecovered = false;
   final _repairSources = <String>{};
   Future<void>? _maintenance;
   Future<void> get maintenanceCompletion => _maintenance ?? Future.value();
-  bool _auditDue = true;
-  bool _foreground = true;
+  var _auditDue = true;
+  var _foreground = true;
   final _clock = Stopwatch()..start();
   late final Duration Function() _elapsed;
   Duration? _foregroundSince;
   Duration _activeBefore = Duration.zero;
-  Duration _nextAudit = const Duration(minutes: 15);
+  var _nextAudit = const Duration(minutes: 15);
 
   Future<void>? _reconciliation;
   bool get isReconciling => _updateRequest != null || _reconciliation != null;
+  final _syncProgress = ValueNotifier<MiteMiteSyncProgress?>(null);
+  ValueListenable<MiteMiteSyncProgress?> get syncProgress => _syncProgress;
   bool get hasPendingActions => _pendingActions.isNotEmpty;
   Set<String> get pendingActionKeys => Set.unmodifiable(_pendingActions.keys);
   bool get folderAccessFailed =>
@@ -223,7 +298,7 @@ final class MiteMiteService extends ChangeNotifier {
     }
   }
 
-  bool applying = false;
+  var applying = false;
   Object? failure;
   Object? outgoingFailure;
   Object? retentionFailure;
@@ -243,7 +318,7 @@ final class MiteMiteService extends ChangeNotifier {
     mutations: mutations,
     now: now,
   );
-  bool _disposed = false;
+  var _disposed = false;
   bool get configured => location != null;
   SyncCatalogGate get gate =>
       SyncCatalogGate(store: preferences, mutations: mutations);
@@ -255,26 +330,41 @@ final class MiteMiteService extends ChangeNotifier {
     Set<String> roots, {
     Set<String>? followingRoots,
     bool? notifications,
+    bool? backgroundSync,
+    int? backgroundSyncMinute,
+    bool? enabled,
+    bool? cleanupPending,
   }) => mutations.runExclusive(() async {
     _ensureCurrent();
     final nextFollowingRoots = Set<String>.of(
       followingRoots ?? publishedFollowingRoots,
     );
     final nextNotifications = notifications ?? discoveryNotifications;
+    final nextBackgroundSync = backgroundSync ?? dailyBackgroundSync;
+    final nextBackgroundSyncMinute =
+        backgroundSyncMinute ?? dailyBackgroundSyncMinute;
+    final nextEnabled = enabled ?? _enabled;
+    final nextCleanupPending = cleanupPending ?? _cleanupPending;
     await preferences.put(
       _settingsKey,
       canonicalSyncJson({
         'version': 1,
-        'location': nextLocation,
+        'location': nextEnabled ? nextLocation : null,
+        if (!nextEnabled) 'pausedLocation': nextLocation,
+        'enabled': nextEnabled,
+        'cleanupPending': nextCleanupPending,
         'name': nextName,
         'discoveryNotifications': nextNotifications,
+        if (nextBackgroundSync) 'dailyBackgroundSync': true,
+        if (nextBackgroundSyncMinute != _defaultDailyBackgroundSyncMinute)
+          'dailyBackgroundSyncMinute': nextBackgroundSyncMinute,
         'roots': roots.toList()..sort(),
         'followingRoots': nextFollowingRoots.toList()..sort(),
       }),
     );
     // Commit the in-memory settings while still owning the metadata transaction.
     // Local preference changes can then complete during deferred transport I/O.
-    if (location != nextLocation) {
+    if (location != nextLocation || _enabled != nextEnabled) {
       _storageGeneration++;
       _verifiedCatalogs.clear();
       _verifiedOwnCatalog = null;
@@ -283,30 +373,67 @@ final class MiteMiteService extends ChangeNotifier {
       _sourceRequested = true;
     }
     location = nextLocation;
+    _enabled = nextEnabled;
+    _cleanupPending = nextCleanupPending;
     name = nextName;
     publishedRoots = Set.unmodifiable(roots);
     publishedFollowingRoots = Set.unmodifiable(nextFollowingRoots);
     discoveryNotifications = nextNotifications;
+    dailyBackgroundSync = nextBackgroundSync;
+    _dailyBackgroundSyncMinute = nextBackgroundSyncMinute;
   });
 
   void _ensureCurrent() {
     if (_disposed) throw StateError('Sync service disposed');
   }
 
-  Future<MiteMiteStorage> _open(String location) async {
-    _ensureCurrent();
+  Future<MiteMiteStorage> _open(
+    String location, {
+    void Function()? check,
+    bool backgroundReads = false,
+  }) async {
+    final current = check ?? _ensureCurrent;
+    current();
     final storage = await storageFor(location);
-    _ensureCurrent();
-    return _CurrentStorage(storage, _ensureCurrent);
+    current();
+    return _CurrentStorage(
+      backgroundReads && storage is AndroidMiteMiteStorage
+          ? storage.forBackgroundReads()
+          : storage,
+      current,
+    );
   }
+
+  void Function() _storageGuard(MiteMiteStorage storage) =>
+      storage is _CurrentStorage ? storage.ensureCurrent : _ensureCurrent;
 
   void _notify() {
     if (!_disposed) notifyListeners();
   }
 
-  Future<T> _run<T>(Future<T> Function() action) =>
+  void _reportSyncProgress(
+    MiteMiteSyncPhase phase, {
+    int completed = 0,
+    int? total,
+    ImportProgressValue? bookmarkProgress,
+  }) {
+    if (_disposed) return;
+    _syncProgress.value = (
+      phase: phase,
+      completed: completed,
+      total: total,
+      bookmarkProgress: bookmarkProgress,
+    );
+  }
+
+  void _clearSyncProgress() {
+    if (!_disposed) _syncProgress.value = null;
+  }
+
+  Future<T> _run<T>(Future<T> Function() action, {void Function()? check}) =>
       _operations.runExclusive(() async {
         if (_disposed) throw StateError('Sync service disposed');
+        check?.call();
         busy = true;
         failure = null;
         _notify();
@@ -318,6 +445,8 @@ final class MiteMiteService extends ChangeNotifier {
           } finally {
             await _flushActivity();
           }
+        } on SyncBackgroundCancelled {
+          rethrow;
         } catch (error) {
           failure = error;
           if (!_disposed) {
@@ -370,7 +499,9 @@ final class MiteMiteService extends ChangeNotifier {
     ];
     await deliver(() async {
       await events.discover(discoveries, lastSync ?? now());
-      for (final device in discoveries) _pendingDiscoveries.remove(device.key);
+      for (final device in discoveries) {
+        _pendingDiscoveries.remove(device.key);
+      }
     });
     await deliver(() async {
       final state = await mirrors.readMirrorState();
@@ -421,7 +552,9 @@ final class MiteMiteService extends ChangeNotifier {
     if (_pendingActionFailures.isNotEmpty) {
       final captured = List<SyncEvent>.of(_pendingActionFailures);
       await deliver(() async {
-        for (final event in captured) await events.recordFailure(event);
+        for (final event in captured) {
+          await events.recordFailure(event);
+        }
         _pendingActionFailures.removeRange(0, captured.length);
       });
     }
@@ -444,8 +577,9 @@ final class MiteMiteService extends ChangeNotifier {
       return;
     }
     final data = jsonDecode(completed) as Map<String, dynamic>;
-    if (data['version'] != 1)
+    if (data['version'] != 1) {
       throw const FormatException('Invalid publication completion receipt');
+    }
     final roots = data['roots'] as Map<String, dynamic>;
     await events.reconcilePublications({
       for (final kind in const ['bookmarks', 'following_topics'])
@@ -453,29 +587,80 @@ final class MiteMiteService extends ChangeNotifier {
     }, data['at'] is String ? DateTime.parse(data['at'] as String) : now());
   }
 
+  Future<void> setEnabled(bool value) => _action('enabled', () async {
+    if (enabled == value) {
+      if (!value) await _finishCleanup();
+      return;
+    }
+    if (value) {
+      await _finishCleanup();
+      await _save(location, name, publishedRoots, enabled: true);
+      if (location != null) await _sync(await _open(location!));
+    } else {
+      await _save(
+        location,
+        name,
+        publishedRoots,
+        enabled: false,
+        cleanupPending: location != null,
+      );
+      devices = const [];
+      deviceFailures = const {};
+      outgoingFailure = null;
+      retentionFailure = null;
+      _notify();
+      await _finishCleanup();
+    }
+  });
+
+  Future<void> _finishCleanup() async {
+    if (!cleanupPending) return;
+    final storage = await _open(location!);
+    await storage.deleteOwnedDirectory(
+      'devices/${identity.id}',
+      owner: identity.id,
+    );
+    await _save(location, name, publishedRoots, cleanupPending: false);
+  }
+
   /// Explicit setup only. Verify the new transport before replacing settings.
   Future<void> configure(String nextLocation, {String? deviceName}) =>
       _action('location', () async {
+        await _finishCleanup();
         final nextName = syncLabel(deviceName ?? name);
         final storage = await _open(nextLocation);
         await storage.list('');
-        await writeOwnSyncIdentity(storage, identity);
+        if (enabled) await writeOwnSyncIdentity(storage, identity);
         await _save(nextLocation, nextName, publishedRoots);
-        location = nextLocation;
-        name = nextName;
-        await _sync(storage, verifyExisting: true);
+        if (enabled) await _sync(storage, verifyExisting: true);
       });
 
   Future<void> rename(String nextName) => _action('name', () async {
     final checked = syncLabel(nextName);
     await _save(location, checked, publishedRoots);
     name = checked;
-    if (location != null) await _sync(await _open(location!));
+    if (enabled && location != null) await _sync(await _open(location!));
   });
 
   Future<void> setDiscoveryNotifications(bool enabled) =>
       _action('notifications', () async {
         await _save(location, name, publishedRoots, notifications: enabled);
+      }, local: true);
+
+  Future<void> setDailyBackgroundSync(bool enabled) =>
+      _action('backgroundSync', () {
+        return _save(location, name, publishedRoots, backgroundSync: enabled);
+      }, local: true);
+
+  Future<void> setDailyBackgroundSyncMinute(int minute) =>
+      _action('backgroundSync', () {
+        RangeError.checkValueInInterval(minute, 0, 24 * 60 - 1, 'minute');
+        return _save(
+          location,
+          name,
+          publishedRoots,
+          backgroundSyncMinute: minute,
+        );
       }, local: true);
 
   Future<void> publishRoots(Set<String> roots) =>
@@ -495,6 +680,7 @@ final class MiteMiteService extends ChangeNotifier {
         final id = syncUuid(source);
         if (!publishedRoots.contains(id)) return;
         await _setPublishedRoots({...publishedRoots}..remove(id));
+        if (enabled) unawaited(_scheduleMaintenance(force: true));
       });
 
   Future<void> _setPublishedRoots(Set<String> roots) async {
@@ -510,7 +696,7 @@ final class MiteMiteService extends ChangeNotifier {
     });
     publishedRoots = Set.unmodifiable(captured);
     await markDirty();
-    if (location != null) {
+    if (enabled && location != null) {
       await _sync(await _open(location!));
       if (outgoingFailure != null) throw const SyncPublicationPending();
     }
@@ -547,36 +733,81 @@ final class MiteMiteService extends ChangeNotifier {
         );
       });
 
-  Future<void> synchronize({SyncTrigger trigger = SyncTrigger.manual}) {
+  Future<void> synchronize({
+    SyncTrigger trigger = SyncTrigger.manual,
+    bool Function()? backgroundCurrent,
+  }) {
+    var cancelled = false;
+    void check() {
+      _ensureCurrent();
+      if (cancelled ||
+          (backgroundCurrent != null &&
+              (!backgroundCurrent() ||
+                  (!_foregroundJoinedUpdate && !backgroundSyncEnabled)))) {
+        cancelled = true;
+        throw const SyncBackgroundCancelled();
+      }
+    }
+
     if (const {
       SyncTrigger.startup,
       SyncTrigger.resume,
       SyncTrigger.localChange,
       SyncTrigger.audit,
-    }.contains(trigger))
+      SyncTrigger.background,
+    }.contains(trigger)) {
       _sourceRequested = true;
+    }
     final active = _updateRequest;
-    if (active != null) return active;
+    if (active != null) {
+      if (trigger != SyncTrigger.background) _foregroundJoinedUpdate = true;
+      return active;
+    }
+    _foregroundJoinedUpdate = false;
     late final Future<void> request;
     request =
         () async {
           do {
+            check();
             _sourcePass = _sourceRequested;
             _sourceRequested = false;
             await _run(() async {
+              check();
+              if (!enabled) {
+                if (cleanupPending) {
+                  _reportSyncProgress(MiteMiteSyncPhase.cleaningUp);
+                  await _finishCleanup();
+                }
+                return;
+              }
               if (location == null) return;
-              await _sync(await _open(location!), reconcileSource: _sourcePass);
-            });
+              _reportSyncProgress(MiteMiteSyncPhase.checkingStorage);
+              await _sync(
+                await _open(
+                  location!,
+                  check: check,
+                  backgroundReads: backgroundCurrent != null,
+                ),
+                reconcileSource: _sourcePass,
+              );
+            }, check: check);
           } while (_sourceRequested && !_disposed);
         }().whenComplete(() {
-          if (identical(_updateRequest, request)) _updateRequest = null;
+          if (identical(_updateRequest, request)) {
+            _updateRequest = null;
+            if (_reconciliation == null) _clearSyncProgress();
+          }
           _notify();
-          if (!_disposed)
+          if (!_disposed) {
             unawaited(
               _scheduleMaintenance(force: trigger == SyncTrigger.audit),
             );
+          }
         });
     _updateRequest = request;
+    if (_syncProgress.value == null) {
+      _reportSyncProgress(MiteMiteSyncPhase.starting);
+    }
     _notify();
     return trigger == SyncTrigger.audit
         ? request.then((_) => _scheduleMaintenance(force: true))
@@ -594,7 +825,7 @@ final class MiteMiteService extends ChangeNotifier {
           codec: codec,
         ),
         now: now,
-        ensureCurrent: _ensureCurrent,
+        ensureCurrent: _storageGuard(storage),
       );
 
   Future<void> _applied(
@@ -613,10 +844,8 @@ final class MiteMiteService extends ChangeNotifier {
       }
     }
     applying = true;
-    var completed = false;
     try {
       await operation();
-      completed = true;
     } finally {
       try {
         final changed = <SyncDomain>{};
@@ -633,7 +862,7 @@ final class MiteMiteService extends ChangeNotifier {
           }
         }
         try {
-          if (completed && (changed.isNotEmpty || !_aliasesRecovered)) {
+          if (changed.isNotEmpty || !_aliasesRecovered) {
             try {
               await _pruneCollectionAliases(
                 changed.isEmpty ? domains : changed,
@@ -655,14 +884,16 @@ final class MiteMiteService extends ChangeNotifier {
   Future<int> _projectionEpoch(SyncDomain domain) async {
     if (domain == SyncDomain.bookmarks) {
       final snapshot = await mirrors.readMirrorState();
-      if (_receiverMirrors?.epoch != snapshot.epoch)
+      if (_receiverMirrors?.epoch != snapshot.epoch) {
         _receiverMirrors = snapshot;
+      }
       return snapshot.epoch;
     }
     final snapshot = await (await _followingRepository()).readMirrorSnapshot();
     if (receiverFollowing?.structureDigest != snapshot.structureDigest ||
-        receiverFollowing?.mirrors.epoch != snapshot.mirrors.epoch)
+        receiverFollowing?.mirrors.epoch != snapshot.mirrors.epoch) {
       receiverFollowing = snapshot;
+    }
     return snapshot.mirrors.epoch;
   }
 
@@ -688,6 +919,13 @@ final class MiteMiteService extends ChangeNotifier {
           await onApplied?.call();
         }
         _pendingProjection.remove(domain);
+        if (domain == SyncDomain.bookmarks) {
+          final finished = _bookmarkImports.values
+              .where((operation) => operation.waitingForProjection)
+              .map((operation) => operation.collection)
+              .toList();
+          finished.forEach(_removeBookmarkImport);
+        }
       } catch (error) {
         pending ??= error;
       }
@@ -698,7 +936,9 @@ final class MiteMiteService extends ChangeNotifier {
 
   Future<void> retryProjection() => _action('projection', () async {
     await _refreshProjection();
-    if (reloadFailure case final error?) throw error;
+    if (reloadFailure case final error?) {
+      Error.throwWithStackTrace(error, StackTrace.current);
+    }
   });
 
   Future<void> acknowledgeOffers(Set<String> captured) => captured.isEmpty
@@ -717,9 +957,11 @@ final class MiteMiteService extends ChangeNotifier {
   Future<void> approve(DiscoveredSyncDevice device) => _action(
     'trust:${device.id}',
     () async {
+      if (!enabled) throw const SyncPublisherUnavailable();
       final live = devices.where((d) => d.id == device.id).firstOrNull;
-      if (live == null || live.fingerprint != device.fingerprint)
+      if (live == null || live.fingerprint != device.fingerprint) {
         throw const SyncTrustRequired();
+      }
       // Persist the current authenticated offer baseline before granting trust.
       // A failed receipt write cannot pin a key then lose its initial baseline.
       if (gate.approvedKey(device.id) == null &&
@@ -738,32 +980,100 @@ final class MiteMiteService extends ChangeNotifier {
       await _sync(storage);
     },
   );
+  Future<void> importBookmarkSubscription(SyncCollectionId collection) async {
+    _ensureCurrent();
+    if (collection.kind != 'bookmarks') throw const SyncConflict();
+    if (_bookmarkImports.containsKey(collection) ||
+        isSubscriptionPending(collection)) {
+      return;
+    }
+    final device = devices.firstWhere(
+      (item) => item.id == collection.publisher,
+    );
+    final offer = device.catalog?.offeredEntries
+        .where((entry) => entry.id == collection)
+        .firstOrNull;
+    if (offer == null) throw const SyncConflict();
+    final operation = BookmarkSubscriptionImport(
+      collection: collection,
+      name: offer.name,
+      publisherName: device.name,
+    );
+    _bookmarkImports = Map.unmodifiable({
+      ..._bookmarkImports,
+      collection: operation,
+    });
+    _notify();
+    try {
+      await _subscribe(collection.publisher, {
+        collection.source,
+      }, transfer: operation);
+    } finally {
+      final subscribed =
+          _receiverMirrors?.subscriptions[collection.publisher]?.contains(
+            collection.source,
+          ) ??
+          false;
+      if (!_disposed &&
+          operation.value.saving &&
+          subscribed &&
+          reloadFailure != null) {
+        operation.deferProjection();
+      } else {
+        _removeBookmarkImport(collection);
+      }
+    }
+  }
+
+  void _removeBookmarkImport(SyncCollectionId collection) {
+    final operation = _bookmarkImports[collection];
+    if (operation == null) return;
+    _bookmarkImports = Map.unmodifiable(
+      Map<SyncCollectionId, BookmarkSubscriptionImport>.of(_bookmarkImports)
+        ..remove(collection),
+    );
+    _notify();
+    operation.dispose();
+  }
+
   Future<void> subscribe(String publisher, Set<String> roots) =>
-      _subscriptionAction(publisher, 'bookmarks', roots, (roots) async {
-        final storage = await _open(location!);
-        final device = devices.singleWhere((device) => device.id == publisher);
-        final ticket = await _ticket(storage, device);
-        final prior =
-            (await mirrors.readMirrorState()).subscriptions[publisher] ??
-            const <String>{};
-        final additions = roots.difference(prior);
-        if (additions.isNotEmpty) {
-          final offers = SyncCatalog.fromJson(ticket.content).publicationRoots;
-          if (offers == null) throw const SyncUpdateRequired();
-          if (additions.any(
-            (source) => !offers.contains(
-              SyncCollectionId(
-                publisher: publisher,
-                kind: 'bookmarks',
-                source: source,
-              ),
+      _subscribe(publisher, roots);
+
+  Future<void> _subscribe(
+    String publisher,
+    Set<String> roots, {
+    BookmarkSubscriptionImport? transfer,
+  }) => _subscriptionAction(publisher, 'bookmarks', roots, (roots) async {
+    try {
+      transfer?.checkCancelled();
+      if (!enabled) throw const SyncPublisherUnavailable();
+      final storage = await _open(location!);
+      final device = devices.singleWhere((device) => device.id == publisher);
+      final ticket = await _ticket(storage, device);
+      final prior =
+          (await mirrors.readMirrorState()).subscriptions[publisher] ??
+          const <String>{};
+      final additions = roots.difference(prior);
+      if (additions.isNotEmpty) {
+        final offers = SyncCatalog.fromJson(ticket.content).publicationRoots;
+        if (offers == null) throw const SyncUpdateRequired();
+        if (additions.any(
+          (source) => !offers.contains(
+            SyncCollectionId(
+              publisher: publisher,
+              kind: 'bookmarks',
+              source: source,
             ),
-          )) {
-            throw const SyncConflict();
-          }
+          ),
+        )) {
+          throw const SyncConflict();
         }
-        await _receive(storage, device, ticket, roots: roots);
-      });
+      }
+      await _receive(storage, device, ticket, roots: roots, transfer: transfer);
+    } on BookmarkSubscriptionCancelled {
+      if (transfer == null) rethrow;
+    }
+  });
   Future<void> unsubscribe(String publisher, String source) =>
       _subscriptionAction(publisher, 'bookmarks', {source}, (_) async {
         // Management requires no working shared directory.
@@ -778,7 +1088,7 @@ final class MiteMiteService extends ChangeNotifier {
           () => preferences.put(
             _forgetKey,
             canonicalSyncJson(
-              [..._pendingForgets(), id].toSet().toList()..sort(),
+              {..._pendingForgets(), id}.toList()..sort(),
             ),
           ),
         );
@@ -793,33 +1103,63 @@ final class MiteMiteService extends ChangeNotifier {
     return copied;
   });
   Future<void> acknowledge(String groupId, int revision) => _run(
-    () => _applied(
+    () => _applySeen(
       () => _engine(_OfflineStorage()).acknowledgeArrival(groupId, revision),
     ),
   );
-  Future<void> markRead(String groupId, Set<String> identities) => _run(
-    () => _applied(
-      () => _engine(_OfflineStorage()).markRead(groupId, identities),
-    ),
-  );
 
-  Future<void> markReadTargets(Iterable<BookmarkReadTarget> targets) {
-    final captured = List<BookmarkReadTarget>.unmodifiable([
-      for (final item in targets)
-        for (final target in item.allTargets)
-          BookmarkReadTarget(
-            groupId: target.groupId,
-            publisher: target.publisher,
-            source: target.source,
-            member: target.member,
-            scopeGroupId: target.scopeGroupId,
-            scopeSource: target.scopeSource,
-          ),
-    ]);
+  Future<void> markSeen(String groupId, Set<String> identities) {
+    final captured = Set<String>.unmodifiable(identities);
     return _run(
-      () =>
-          _applied(() => _engine(_OfflineStorage()).markReadTargets(captured)),
+      () => _applySeen(
+        () => _engine(_OfflineStorage()).markSeen(groupId, captured),
+      ),
     );
+  }
+
+  Future<void> markSeenTargets(Iterable<BookmarkSeenTarget> targets) {
+    final captured = List<BookmarkSeenTarget>.unmodifiable(targets);
+    return _run(
+      () => _applySeen(
+        () => _engine(_OfflineStorage()).markSeenTargets(captured),
+      ),
+    );
+  }
+
+  Future<void> _applySeen(Future<void> Function() operation) async {
+    final project = onBookmarkSeenApplied;
+    if (project == null || _pendingProjection.contains(SyncDomain.bookmarks)) {
+      await _applied(operation);
+      return;
+    }
+    final change = await store.runReadWriteScope(() async {
+      final before = await mirrors.readMirrorState();
+      final previousRevision = await store.readRevision();
+      await operation();
+      final after = await mirrors.readMirrorState();
+      if (after.epoch == before.epoch) return null;
+      return (
+        before.epoch,
+        previousRevision,
+        await store.readRevision(),
+        after,
+      );
+    });
+    if (change == null) return;
+    final (previousEpoch, previousRevision, revision, snapshot) = change;
+    _receiverMirrors = snapshot;
+    _appliedBucketCatalogs.updateAll(
+      (_, applied) => applied.$2 == previousEpoch
+          ? (applied.$1, snapshot.epoch, applied.$3)
+          : applied,
+    );
+    try {
+      _ensureCurrent();
+      await project(store, previousRevision, revision, snapshot);
+    } catch (error) {
+      _pendingProjection.add(SyncDomain.bookmarks);
+      reloadFailure = error;
+    }
   }
 
   Future<VerifiedSyncCatalog> _ticket(
@@ -841,10 +1181,41 @@ final class MiteMiteService extends ChangeNotifier {
     DiscoveredSyncDevice device,
     VerifiedSyncCatalog ticket, {
     Set<String>? roots,
-  }) => _applied(
-    () => _engine(storage)
-        .receive(ticket: ticket, publisherKey: device.key, directRoots: roots),
-  );
+    BookmarkSubscriptionImport? transfer,
+    ImportProgress? progress,
+  }) async {
+    final bucketed = SyncCatalog.fromJson(ticket.content).usesBookmarkManifests;
+    final epoch = _receiverMirrors?.epoch;
+    if (bucketed &&
+        roots == null &&
+        epoch != null &&
+        _appliedBucketCatalogs[device.id] ==
+            (ticket.sequence, epoch, _storageGeneration)) {
+      if (reloadFailure != null) await _refreshProjection(domains: const {});
+      return;
+    }
+    await _applied(
+      () async {
+        await _engine(storage).receive(
+          ticket: ticket,
+          publisherKey: device.key,
+          directRoots: roots,
+          transfer: transfer,
+          progress: progress,
+        );
+        if (transfer?.value.saving ?? false) {
+          transfer!.progress.show(ImportProgressPhase.loadingLibrary);
+        }
+      },
+    );
+    if (_receiverMirrors case final mirrors? when bucketed) {
+      _appliedBucketCatalogs[device.id] = (
+        ticket.sequence,
+        mirrors.epoch,
+        _storageGeneration,
+      );
+    }
+  }
 
   List<SyncEvent> _failureEvents(
     Object error, {
@@ -852,7 +1223,7 @@ final class MiteMiteService extends ChangeNotifier {
     String? publisher,
     String? source,
   }) {
-    if (error is SyncPartialReceiveFailure)
+    if (error is SyncPartialReceiveFailure) {
       return [
         for (final entry in error.failures.entries)
           ..._failureEvents(
@@ -862,6 +1233,7 @@ final class MiteMiteService extends ChangeNotifier {
             source: entry.key,
           ),
       ];
+    }
     String? identity(String? value) {
       if (value == null) return null;
       try {
@@ -896,6 +1268,7 @@ final class MiteMiteService extends ChangeNotifier {
               verifyExisting: verifyExisting,
             )
             .then((_) async {
+              _storageGuard(storage)();
               if (!_aliasesRecovered) {
                 await _pruneCollectionAliases(const {
                   SyncDomain.bookmarks,
@@ -905,7 +1278,10 @@ final class MiteMiteService extends ChangeNotifier {
               }
             })
             .whenComplete(() {
-              if (identical(_reconciliation, running)) _reconciliation = null;
+              if (identical(_reconciliation, running)) {
+                _reconciliation = null;
+                if (_updateRequest == null) _clearSyncProgress();
+              }
               _notify();
             });
     _reconciliation = running;
@@ -918,6 +1294,9 @@ final class MiteMiteService extends ChangeNotifier {
     required bool reconcileSource,
     required bool verifyExisting,
   }) async {
+    final check = _storageGuard(storage);
+    check();
+    _reportSyncProgress(MiteMiteSyncPhase.checkingStorage);
     final attempt = now().toUtc();
     lastSync = attempt;
     try {
@@ -940,26 +1319,52 @@ final class MiteMiteService extends ChangeNotifier {
     outgoingFailure = null;
     try {
       await writeOwnSyncIdentity(storage, identity);
+      final catalogPresent = await _ownCatalogPresent(storage);
       if (reconcileSource ||
           hasUnpublishedChanges ||
           retryOutgoing ||
           _repairSources.isNotEmpty ||
-          !await _ownCatalogPresent(storage)) {
-        await _publish(storage, verifyExisting: verifyExisting);
+          !catalogPresent) {
+        _reportSyncProgress(MiteMiteSyncPhase.publishing);
+        await _publish(
+          storage,
+          verifyExisting:
+              verifyExisting ||
+              retryOutgoing ||
+              !catalogPresent ||
+              _repairSources.isNotEmpty,
+        );
       }
       await mutations.runExclusive(() async {
-        _ensureCurrent();
+        check();
         await preferences.put(_publishedKey, '$dirty');
       });
+    } on SyncBackgroundCancelled {
+      rethrow;
     } catch (error) {
+      check();
       // A failed outgoing archive must not starve healthy incoming devices.
       outgoingFailure = error;
       failures.addAll(_failureEvents(error, sourceKind: 'outgoing'));
     }
     final found = <DiscoveredSyncDevice>[];
     final errors = <String, Object>{};
-    for (final publisher in await storage.list('devices')) {
-      if (publisher == identity.id) continue;
+    _reportSyncProgress(MiteMiteSyncPhase.findingDevices);
+    final publishers = (await storage.list('devices'))
+        .where((publisher) => publisher != identity.id)
+        .toList();
+    for (final (index, publisher) in publishers.indexed) {
+      check();
+      void report(
+        MiteMiteSyncPhase phase, {
+        ImportProgressValue? bookmarkProgress,
+      }) => _reportSyncProgress(
+        phase,
+        completed: index,
+        total: publishers.length,
+        bookmarkProgress: bookmarkProgress,
+      );
+      report(MiteMiteSyncPhase.checkingDevice);
       try {
         syncUuid(publisher);
         final bytes = await storage.read(
@@ -1005,7 +1410,9 @@ final class MiteMiteService extends ChangeNotifier {
                 publisher,
                 sequence,
                 catalogBytes,
+                check: check,
               )).content;
+        check();
         final previous = devices
             .where(
               (device) =>
@@ -1034,6 +1441,9 @@ final class MiteMiteService extends ChangeNotifier {
                 sequence: catalog.sequence,
                 roots: roots,
                 at: attempt,
+                activeCollections: catalog.completeSnapshot
+                    ? catalog.entries.map((entry) => entry.id).toSet()
+                    : null,
               );
             } catch (error) {
               activityFailure = error;
@@ -1042,9 +1452,24 @@ final class MiteMiteService extends ChangeNotifier {
           try {
             final subscriptions =
                 (await mirrors.readMirrorState()).subscriptions[publisher];
-            if (subscriptions?.isNotEmpty ?? false)
-              await _receive(storage, device, ticket);
+            if (subscriptions?.isNotEmpty ?? false) {
+              report(MiteMiteSyncPhase.receivingBookmarks);
+              await _receive(
+                storage,
+                device,
+                ticket,
+                progress: ImportProgress(
+                  (sample) => report(
+                    MiteMiteSyncPhase.receivingBookmarks,
+                    bookmarkProgress: sample,
+                  ),
+                ),
+              );
+            }
+          } on SyncBackgroundCancelled {
+            rethrow;
           } catch (error) {
+            check();
             errors[publisher] = error;
             failures.addAll(
               _failureEvents(
@@ -1060,9 +1485,13 @@ final class MiteMiteService extends ChangeNotifier {
                   .readMirrorSnapshot();
               if (following.mirrors.subscriptions[publisher]?.isNotEmpty ??
                   false) {
+                report(MiteMiteSyncPhase.receivingFollowing);
                 await _receiveFollowing(storage, device, ticket);
               }
+            } on SyncBackgroundCancelled {
+              rethrow;
             } catch (error) {
+              check();
               errors[publisher] ??= error;
               failures.addAll(
                 _failureEvents(
@@ -1074,17 +1503,23 @@ final class MiteMiteService extends ChangeNotifier {
             }
           }
         }
+      } on SyncBackgroundCancelled {
+        rethrow;
       } catch (error) {
+        check();
         errors[publisher] = error;
         failures.addAll(
           _failureEvents(error, sourceKind: 'transport', publisher: publisher),
         );
       }
     }
-    if (retentionFailure != null)
+    check();
+    _reportSyncProgress(MiteMiteSyncPhase.finishing);
+    if (retentionFailure != null) {
       failures.addAll(
         _failureEvents(retentionFailure!, sourceKind: 'retention'),
       );
+    }
     final foundIds = found.map((device) => device.id).toSet();
     _verifiedCatalogs.removeWhere(
       (publisher, _) =>
@@ -1098,6 +1533,7 @@ final class MiteMiteService extends ChangeNotifier {
       failures.addAll(_failureEvents(error, sourceKind: 'bookmarks'));
       reloadFailure = error;
     }
+    check();
     final knownErrors = errors.keys.toSet();
     for (final (kind, subscriptions) in [
       ('bookmarks', bookmarkSubscriptions),
@@ -1110,11 +1546,12 @@ final class MiteMiteService extends ChangeNotifier {
       for (final entry in subscriptions.entries) {
         if (entry.value.isEmpty ||
             foundIds.contains(entry.key) ||
-            knownErrors.contains(entry.key))
+            knownErrors.contains(entry.key)) {
           continue;
+        }
         const error = SyncPublisherUnavailable();
         errors[entry.key] = error;
-        for (final source in entry.value)
+        for (final source in entry.value) {
           failures.addAll(
             _failureEvents(
               error,
@@ -1123,6 +1560,7 @@ final class MiteMiteService extends ChangeNotifier {
               source: source,
             ),
           );
+        }
       }
     }
     if (!listEquals(devices, found)) devices = List.unmodifiable(found);
@@ -1165,8 +1603,9 @@ final class MiteMiteService extends ChangeNotifier {
             canonicalSyncJson(
                   (jsonDecode(previous) as Map<String, dynamic>)['roots'],
                 ) ==
-                canonicalSyncJson(completed))
+                canonicalSyncJson(completed)) {
           return;
+        }
         await preferences.put(
           _completedPublicationsKey,
           canonicalSyncJson({
@@ -1181,6 +1620,51 @@ final class MiteMiteService extends ChangeNotifier {
     MiteMiteStorage storage, {
     bool verifyExisting = false,
   }) async {
+    final check = _storageGuard(storage);
+    check();
+    final writer = SyncPublicationWriter(
+      storage: storage,
+      sequences: SyncPublicationSequences(
+        store: preferences,
+        mutations: mutations,
+        ensureCurrent: check,
+      ),
+      identity: identity,
+    );
+    final repository = store;
+    final indexed =
+        repository is BookmarkHiveRepository &&
+            publishedRoots.isNotEmpty &&
+            repository.bookmarkPublicationIndexPath != null
+        ? IndexedBookmarkPublication(
+            repository: repository,
+            groups: groups,
+            codec: codec,
+            writer: writer,
+            path: repository.bookmarkPublicationIndexPath!,
+            destination: syncDigest(syncJsonBytes([identity.id, location])),
+          )
+        : null;
+    try {
+      await _publishWithIndex(
+        storage,
+        writer,
+        indexed,
+        verifyExisting: verifyExisting,
+      );
+    } finally {
+      indexed?.close();
+    }
+  }
+
+  Future<void> _publishWithIndex(
+    MiteMiteStorage storage,
+    SyncPublicationWriter writer,
+    IndexedBookmarkPublication? indexed, {
+    required bool verifyExisting,
+  }) async {
+    final check = _storageGuard(storage);
+    check();
     final intent = preferences.get(
       'mitemite.v1.outgoing.${identity.id}.catalog_intent',
     );
@@ -1194,8 +1678,7 @@ final class MiteMiteService extends ChangeNotifier {
       profiles?.call() ?? const [],
     );
     SyncFollowingDefinitions? following;
-    if (publishedFollowingRoots.isNotEmpty ||
-        (prior?.entries.any((e) => e.id.kind == 'following_topics') ?? false)) {
+    if (publishedFollowingRoots.isNotEmpty) {
       following = SyncFollowingDefinitions(
         snapshot: await (await _followingRepository()).readMirrorSnapshot(),
         publisher: identity.id,
@@ -1204,30 +1687,25 @@ final class MiteMiteService extends ChangeNotifier {
       );
     }
     final snapshot = await store.runReadWriteScope(() async {
-      final organization = await groups.getGroups();
-      final ownership = await mirrors.readMirrorState();
+      check();
+      final organization = indexed == null
+          ? await groups.getGroups()
+          : await indexed.repository.readLocalPublicationDefinitions();
+      final ownership = indexed == null
+          ? await mirrors.readMirrorState()
+          : null;
       final local = {
         for (final group in organization)
-          if (!ownership.isReceived(group.id)) group.id: group,
+          if (!(ownership?.isReceived(group.id) ?? false)) group.id: group,
       };
       final tree = BookmarkGroupTree(local.values);
       final covered = {
         for (final root in publishedRoots)
           if (local.containsKey(root)) ...tree.subtreeIds(root),
       };
-      final ids = {for (final id in covered) ...local[id]!.bookmarkIds};
-      final records = <int, Bookmark>{};
-      var count = 0;
-      for (final id in ids) {
-        final record = await store.read(id);
-        if (record == null) throw const SyncConflict();
-        records[id] = record;
-        if (++count % 64 == 0) await Future<void>.delayed(Duration.zero);
-      }
       return (
         local: local,
         covered: covered,
-        records: records,
         revision: await store.readRevision(),
       );
     });
@@ -1236,81 +1714,107 @@ final class MiteMiteService extends ChangeNotifier {
     final generation = _storageGeneration;
     final sourceFollowing = following;
     Future<void> validateSnapshot() async {
-      _ensureCurrent();
+      check();
       if (!listEquals(
         capturedProfiles,
         profiles?.call() ?? const <BackupProfileReference>[],
-      ))
+      )) {
         throw const SyncConflict();
+      }
       if (sourceFollowing != null &&
           (await (await _followingRepository()).readMirrorSnapshot())
                   .structureDigest !=
-              sourceFollowing.snapshot.structureDigest)
+              sourceFollowing.snapshot.structureDigest) {
         throw const SyncConflict();
+      }
       if (generation != _storageGeneration ||
           await store.readRevision() != snapshot.revision) {
         throw const SyncConflict();
       }
+      check();
     }
 
-    final writer = SyncPublicationWriter(
-      storage: storage,
-      sequences: SyncPublicationSequences(
-        store: preferences,
-        mutations: mutations,
-        ensureCurrent: _ensureCurrent,
-      ),
-      identity: identity,
+    await indexed?.prepare(
+      covered,
+      snapshotRevision: snapshot.revision,
+      validateSnapshot: validateSnapshot,
+      checkCurrent: check,
     );
+    final previousBookmarks = {
+      for (final entry in prior?.entries ?? const <SyncCatalogEntry>[])
+        if (entry.id.kind == 'bookmarks' &&
+            entry.state == SyncPublicationState.active)
+          entry.id.source: entry.revision!,
+    };
+    final verifiedBookmarkManifests = <SyncRevision>{};
     final publisher = SyncBookmarkPublisher(
       writer: writer,
-      builder: SyncBookmarkPackageBuilder(fs: fs, codec: codec),
+      builder: SyncBookmarkStreamedPackageBuilder(fs: fs, codec: codec),
       workQueue: _preparation,
     );
+    Stream<Bookmark> seenMembers(BookmarkGroup group) async* {
+      var count = 0;
+      for (final id in group.bookmarkIds) {
+        if (count++ % 256 == 0) {
+          check();
+          if (generation != _storageGeneration ||
+              await store.readRevision() != snapshot.revision) {
+            throw const SyncConflict();
+          }
+        }
+        final record = await store.read(id);
+        if (record == null) throw const SyncConflict();
+        yield record;
+      }
+    }
+
     final entries = <SyncCatalogEntry>[];
+    final total = covered.length + (following?.scope.covered.length ?? 0);
+    void reportCollections() => _reportSyncProgress(
+      MiteMiteSyncPhase.publishing,
+      completed: entries.length,
+      total: total,
+    );
+    reportCollections();
     for (final id in covered) {
+      check();
       final group = local[id]!;
-      final data = BookmarkBackupData.unified(
-        records: [for (final id in group.bookmarkIds) snapshot.records[id]!],
-        groups: [
-          BookmarkGroupBackup(
-            id: id,
-            name: group.name,
-            bookmarkIds: group.bookmarkIds.toList(),
-            addedAt: group.addedAt,
-          ),
-        ],
+      final collection = SyncCollectionId(
+        publisher: identity.id,
+        kind: 'bookmarks',
+        source: id,
       );
-      final revision = await publisher.publishIfChanged(
-        collection: SyncCollectionId(
-          publisher: identity.id,
-          kind: 'bookmarks',
-          source: id,
-        ),
-        data: data,
-        appVersion: 'Boorusama',
-        createdAt: now(),
-        verifyExisting:
-            verifyExisting ||
-            _repairSources.contains(
-              SyncCollectionId(
-                publisher: identity.id,
-                kind: 'bookmarks',
-                source: id,
-              ).key,
-            ),
-        validateSnapshot: validateSnapshot,
-      );
+      final verify = verifyExisting || _repairSources.contains(collection.key);
+      final revision = indexed == null
+          ? await publisher.publishIfChanged(
+              collection: collection,
+              group: group,
+              records: seenMembers(group),
+              appVersion: 'Boorusama',
+              createdAt: now(),
+              verifyExisting: verify,
+              validateSnapshot: validateSnapshot,
+            )
+          : await indexed.publish(
+              collection: collection,
+              previous: previousBookmarks[id],
+              verifyExisting: verify,
+              validateSnapshot: validateSnapshot,
+            );
+      if (indexed != null) verifiedBookmarkManifests.add(revision);
       entries.add(
         SyncCatalogEntry(
           id: revision.collection,
           name: group.name,
           state: SyncPublicationState.active,
           revision: revision,
-          parent: group.parentGroupId,
+          parent: covered.contains(group.parentGroupId)
+              ? group.parentGroupId
+              : null,
           position: group.position,
         ),
       );
+      reportCollections();
     }
     if (following != null) {
       final publisher = SyncFollowingPublisher(
@@ -1319,6 +1823,7 @@ final class MiteMiteService extends ChangeNotifier {
         workQueue: _preparation,
       );
       for (final source in following.scope.covered) {
+        check();
         final revision = await publisher.publishIfChanged(
           collection: SyncCollectionId(
             publisher: identity.id,
@@ -1346,31 +1851,23 @@ final class MiteMiteService extends ChangeNotifier {
             name: following.labels[source]!,
             state: SyncPublicationState.active,
             revision: revision,
-            parent: node.parent,
+            // Projected roots can share a name if their source parents differ.
+            // Keep that namespace without advertising an unpublished parent ID.
+            parent:
+                node.parent == null ||
+                    following.scope.covered.contains(node.parent)
+                ? node.parent
+                : const Uuid().v5(
+                    identity.id,
+                    'mitemite-siblings/${node.parent}',
+                  ),
             position: node.position,
           ),
         );
+        reportCollections();
       }
     }
-    final active = entries.map((e) => e.id).toSet();
-    for (final old in prior?.entries ?? <SyncCatalogEntry>[]) {
-      if (active.contains(old.id)) continue;
-      entries.add(
-        SyncCatalogEntry(
-          id: old.id,
-          name: old.name,
-          state:
-              (old.id.kind == 'bookmarks'
-                  ? local.containsKey(old.id.source)
-                  : following?.nodes.containsKey(old.id.source) ?? false)
-              ? SyncPublicationState.withdrawn
-              : SyncPublicationState.deleted,
-          revision: old.revision,
-          parent: old.parent,
-          position: old.position,
-        ),
-      );
-    }
+    _reportSyncProgress(MiteMiteSyncPhase.finalizingPublication);
     final roots = <SyncCollectionId>{
       for (final source in publishedRoots)
         if (local.containsKey(source))
@@ -1405,6 +1902,7 @@ final class MiteMiteService extends ChangeNotifier {
     });
     final same =
         prior != null &&
+        prior.completeSnapshot &&
         content ==
             canonicalSyncJson({
               'publicationRoots': rootJson(prior.publicationRoots),
@@ -1430,6 +1928,7 @@ final class MiteMiteService extends ChangeNotifier {
           if (canonicalSyncJson(verified) ==
               canonicalSyncJson(prior.toJson())) {
             await _completePublication(prior);
+            indexed?.acknowledge();
             _repairSources.clear();
             return;
           }
@@ -1440,18 +1939,34 @@ final class MiteMiteService extends ChangeNotifier {
       }
     }
     // Even an empty configured publisher needs a signed discovery catalog.
+    await validateSnapshot();
     final complete = await writer.publishCatalog(
       name: name,
       entries: entries,
       publicationRoots: roots,
+      completeSnapshot: true,
+      verifiedBookmarkManifests: verifiedBookmarkManifests,
     );
+    final published = entries.map((entry) => entry.id).toSet();
     await _completePublication(complete);
+    indexed?.acknowledge();
+    if (prior?.entries.any((entry) => !published.contains(entry.id)) ?? false) {
+      unawaited(_scheduleMaintenance(force: true));
+    }
     _repairSources.clear();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _syncProgress.dispose();
+    for (final operation in _bookmarkImports.values.toList()) {
+      if (operation.waitingForProjection) {
+        _removeBookmarkImport(operation.collection);
+      } else {
+        operation.cancel();
+      }
+    }
     super.dispose();
   }
 }
@@ -1473,20 +1988,25 @@ final class _OfflineStorage implements MiteMiteStorage {
     String path, {
     required String owner,
   }) async => _offline();
+  @override
+  Future<void> deleteOwnedDirectory(String path, {required String owner}) =>
+      throw UnsupportedError('Directory cleanup');
 }
 
 /// Cancellation is checked again after each transport await, before authority
 /// can advance or prepared data can reach a replaced repository generation.
-final class _CurrentStorage implements MiteMiteStorage {
+final class _CurrentStorage implements MiteMitePayloadStorage {
   _CurrentStorage(this.delegate, this.ensureCurrent);
   final MiteMiteStorage delegate;
   final void Function() ensureCurrent;
   @override
   Future<List<String>> list(String path) async {
     ensureCurrent();
-    final result = await delegate.list(path);
-    ensureCurrent();
-    return result;
+    try {
+      return await delegate.list(path);
+    } finally {
+      ensureCurrent();
+    }
   }
 
   @override
@@ -1495,9 +2015,11 @@ final class _CurrentStorage implements MiteMiteStorage {
     int maxBytes = miteMiteMaxBytes,
   }) async {
     ensureCurrent();
-    final result = await delegate.read(path, maxBytes: maxBytes);
-    ensureCurrent();
-    return result;
+    try {
+      return await delegate.read(path, maxBytes: maxBytes);
+    } finally {
+      ensureCurrent();
+    }
   }
 
   @override
@@ -1508,9 +2030,58 @@ final class _CurrentStorage implements MiteMiteStorage {
   }
 
   @override
+  Future<bool> copyPayload(
+    String path, {
+    String? destination,
+    required int length,
+    required String sha256,
+  }) async {
+    ensureCurrent();
+    try {
+      return await copyMiteMitePayloadFromStorage(
+        delegate,
+        path,
+        destination: destination,
+        length: length,
+        sha256: sha256,
+      );
+    } finally {
+      ensureCurrent();
+    }
+  }
+
+  @override
+  Future<void> writePayload(
+    String path, {
+    required String sourcePath,
+    required int length,
+    required String sha256,
+  }) async {
+    ensureCurrent();
+    await writeMiteMitePayloadToStorage(
+      delegate,
+      path,
+      sourcePath: sourcePath,
+      length: length,
+      sha256: sha256,
+    );
+    ensureCurrent();
+  }
+
+  @override
   Future<void> deleteOwnedRevision(String path, {required String owner}) async {
     ensureCurrent();
     await delegate.deleteOwnedRevision(path, owner: owner);
+    ensureCurrent();
+  }
+
+  @override
+  Future<void> deleteOwnedDirectory(
+    String path, {
+    required String owner,
+  }) async {
+    ensureCurrent();
+    await delegate.deleteOwnedDirectory(path, owner: owner);
     ensureCurrent();
   }
 }

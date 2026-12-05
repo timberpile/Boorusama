@@ -1,3 +1,5 @@
+import '../../../posts/post/types.dart';
+
 import 'package:foundation/performance.dart';
 
 import '../providers/bookmark_group_selectors.dart';
@@ -17,8 +19,11 @@ sealed class BookmarkGridEntry {
 }
 
 final class BookmarkPostEntry extends BookmarkGridEntry {
-  BookmarkPostEntry(this.bookmark) : key = ('post', bookmark.localId);
+  BookmarkPostEntry(this.bookmark, {Post? mediaPost})
+    : listingPost = mediaPost ?? bookmark.post,
+      key = ('post', bookmark.localId);
   final PostBookmark bookmark;
+  final Post listingPost;
   @override
   final Object key;
   @override
@@ -110,13 +115,16 @@ List<CollectionBookmark> selectPoolBookmarks({
       : state.groupIdsForView(view);
   return state.pools.where((pool) {
     if (availableCollectionIds != null &&
-        !availableCollectionIds.contains(pool.localId))
+        !availableCollectionIds.contains(pool.localId)) {
       return false;
-    if (groupsInView != null && !pool.groupIds.any(groupsInView.contains))
+    }
+    if (groupsInView != null && !pool.groupIds.any(groupsInView.contains)) {
       return false;
+    }
     if (selectedBooruUrl != null &&
-        !bookmarkSourceMatchesHost(pool.origin.sourceHost, selectedBooruUrl))
+        !bookmarkSourceMatchesHost(pool.origin.sourceHost, selectedBooruUrl)) {
       return false;
+    }
     final tags = pool.tags.map(canonicalBookmarkTag).toSet();
     return filters.every(
       (f) => f.isNegative ? !tags.contains(f.tag) : tags.contains(f.tag),
@@ -260,9 +268,13 @@ List<BookmarkGridEntry> selectBookmarkGridEntries({
     return entries;
   }
   if (sortType == BookmarkSortType.random) {
-    return (shuffleState ?? const BookmarkShuffleState()).applyShuffleToList(
-      entries,
-    );
+    return (shuffleState?.seed == null
+            ? BookmarkShuffleState.sessionDefault
+            : shuffleState!)
+        .applyShuffleToList(
+          entries,
+          key: (entry) => entry.key.toString(),
+        );
   }
   final oldest =
       sortType == BookmarkSortType.oldest ||

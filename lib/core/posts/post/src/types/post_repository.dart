@@ -12,10 +12,14 @@ class PostFetchOptions {
   const PostFetchOptions({
     this.cascadeRequest = true,
     this.prepareGroupRows = false,
+    this.useCursor = false,
+    this.cursor,
   });
 
   final bool cascadeRequest;
   final bool prepareGroupRows;
+  final bool useCursor;
+  final int? cursor;
 
   static const defaults = PostFetchOptions();
   static const groupRows = PostFetchOptions(
@@ -56,40 +60,49 @@ class PostResult<T extends Post> extends Equatable {
     required this.posts,
     required this.total,
     this.maxPage,
+    this.nextCursor,
     this.hasMore,
     this.rawPostCount,
     this.rawUniquePostCount,
+    this.pageSize,
   });
 
   PostResult.empty()
     : posts = <T>[],
       total = 0,
       maxPage = null,
+      nextCursor = null,
       hasMore = null,
       rawPostCount = null,
-      rawUniquePostCount = null;
+      rawUniquePostCount = null,
+      pageSize = null;
 
   PostResult<T> copyWith({
     List<T>? posts,
     int? Function()? total,
     int? Function()? maxPage,
+    int? Function()? nextCursor,
     bool? Function()? hasMore,
     int? Function()? rawPostCount,
     int? Function()? rawUniquePostCount,
+    int? Function()? pageSize,
   }) => PostResult(
     posts: posts ?? this.posts,
     total: total != null ? total() : this.total,
     maxPage: maxPage != null ? maxPage() : this.maxPage,
+    nextCursor: nextCursor != null ? nextCursor() : this.nextCursor,
     hasMore: hasMore != null ? hasMore() : this.hasMore,
     rawPostCount: rawPostCount != null ? rawPostCount() : this.rawPostCount,
     rawUniquePostCount: rawUniquePostCount != null
         ? rawUniquePostCount()
         : this.rawUniquePostCount,
+    pageSize: pageSize != null ? pageSize() : this.pageSize,
   );
 
   final List<T> posts;
   final int? total;
   final int? maxPage;
+  final int? nextCursor;
   final bool? hasMore;
 
   /// Number returned by the source before repository visibility transforms.
@@ -97,14 +110,19 @@ class PostResult<T extends Post> extends Equatable {
   final int? rawPostCount;
   final int? rawUniquePostCount;
 
+  /// Source page stride, which may differ from the saved listing preference.
+  final int? pageSize;
+
   @override
   List<Object?> get props => [
     posts,
     total,
     maxPage,
+    nextCursor,
     hasMore,
     rawPostCount,
     rawUniquePostCount,
+    pageSize,
   ];
 }
 
@@ -112,16 +130,20 @@ extension PostResultX<T extends Post> on List<T> {
   PostResult<T> toResult({
     int? total,
     int? maxPage,
+    int? nextCursor,
     bool? hasMore,
     int? rawPostCount,
     int? rawUniquePostCount,
+    int? pageSize,
   }) => PostResult(
     posts: this,
     total: total,
     maxPage: maxPage,
+    nextCursor: nextCursor,
     hasMore: hasMore,
     rawPostCount: rawPostCount,
     rawUniquePostCount: rawUniquePostCount,
+    pageSize: pageSize,
   );
 }
 

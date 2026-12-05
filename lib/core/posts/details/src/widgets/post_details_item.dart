@@ -57,12 +57,18 @@ class PostDetailsItem<T extends Post> extends ConsumerStatefulWidget {
     this.onDisplayed,
     this.onImageUnavailable,
     this.placeholderMediaBuilder,
+    this.detailsImageBuilder,
+    this.presentationConfig,
     this.allowOriginalImage = true,
+    this.mediaWrapper,
     super.key,
   });
 
   final PostDetailsPlaceholderMediaBuilder<T>? placeholderMediaBuilder;
+  final PostDetailsImageBuilder? detailsImageBuilder;
+  final BooruConfig? presentationConfig;
   final bool allowOriginalImage;
+  final Widget Function(BuildContext, int, Widget)? mediaWrapper;
   final Size? contentSize;
   final ValueChanged<Size>? onImageSize;
 
@@ -269,8 +275,9 @@ class _PostDetailsItemState<T extends Post>
   }
 
   void _notifyDisplayed() {
-    if ((widget.post ?? widget.posts[widget.index]).requiresDetailLookup)
+    if ((widget.post ?? widget.posts[widget.index]).requiresDetailLookup) {
       return;
+    }
     if (widget.onDisplayed == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _maybeDisplayed();
@@ -351,7 +358,8 @@ class _PostDetailsItemState<T extends Post>
       _immersiveTransform = immersiveTransform;
       immersiveTransform.addListener(_syncDisplay);
     }
-    _presentationProgress = ViewerPresentationTransition.of(context);
+    final presentation = ViewerPresentationTransition.maybeOf(context);
+    _presentationProgress = presentation?.progress ?? 0;
     _syncDisplay();
     final automaticMediaLoadingEnabled = ref.watch(
       automaticMediaLoadingEnabledProvider,
@@ -431,6 +439,16 @@ class _PostDetailsItemState<T extends Post>
         post.height.isFinite &&
         post.width > 0 &&
         post.height > 0;
+    final reportImageSize = switch (post.booruData) {
+      VideoPreviewPostData(isVideoPreview: true) => null,
+      _
+          when widget.contentSize == null &&
+              !hasPostGeometry &&
+              !post.requiresDetailLookup &&
+              !post.isVideo =>
+        presentation?.onImageSize,
+      _ => null,
+    };
     final mediaSize =
         widget.contentSize ??
         (hasPostGeometry
@@ -492,20 +510,23 @@ class _PostDetailsItemState<T extends Post>
                   return ValueListenableBuilder<Set<String>>(
                     valueListenable:
                         widget.detailsController.originalImagePostKeys,
-                    builder: (_, originalImagePostKeys, _) {
+                    builder: (context, originalImagePostKeys, _) {
                       final useOriginal =
                           widget.allowOriginalImage &&
                           originalImagePostKeys.contains(
                             postViewerIdentity(post),
                           );
+                      String originalImageUrl(T imagePost) =>
+                          imagePost.originalImageUrl;
+                      final imageUrlBuilder = useOriginal
+                          ? originalImageUrl
+                          : widget.imageUrlBuilder;
 
-                      return PostMedia<T>(
+                      final media = PostMedia<T>(
                         post: post,
                         config: widget.authConfig,
                         viewer: widget.viewerConfig,
-                        imageUrlBuilder: useOriginal
-                            ? (post) => post.originalImageUrl
-                            : widget.imageUrlBuilder,
+                        imageUrlBuilder: imageUrlBuilder,
                         mediaAspectRatioBuilder: useOriginal
                             ? (post) => post.effectiveOriginalAspectRatio
                             : widget.mediaAspectRatioBuilder,
@@ -523,6 +544,13 @@ class _PostDetailsItemState<T extends Post>
                           // Progressive previews share the image controller.
                           // Only accepted full renditions report their size.
                           _fullImageDecoded = true;
+                          if (reportImageSize != null) {
+                            final url = imageUrlBuilder(post);
+                            if (url.isNotEmpty &&
+                                url != post.thumbnailImageUrl) {
+                              reportImageSize(size);
+                            }
+                          }
                           widget.onImageSize?.call(size);
                           _notifyDisplayed();
                         },
@@ -537,7 +565,16 @@ class _PostDetailsItemState<T extends Post>
                                 : null),
                         controller: pageViewController,
                         isPageSettled: _isPageSettled,
+                        pageIndex: widget.index,
+                        detailsImageBuilder: widget.detailsImageBuilder,
+                        presentationConfig: widget.presentationConfig,
                       );
+                      return widget.mediaWrapper?.call(
+                            context,
+                            widget.index,
+                            media,
+                          ) ??
+                          media;
                     },
                   );
                 },

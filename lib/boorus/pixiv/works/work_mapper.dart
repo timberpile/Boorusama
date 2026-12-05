@@ -1,6 +1,9 @@
+import '../../../core/posts/filter/src/types/post_media_filter.dart';
+
 import 'package:booru_clients/pixiv.dart';
 
 import '../../../core/boorus/booru/types.dart';
+import '../../../core/content/groups/group_visibility.dart';
 import '../../../core/content/types.dart';
 import '../../../core/posts/post/types.dart';
 import '../../../core/posts/rating/types.dart';
@@ -12,6 +15,13 @@ ContentReference pixivWorkReference(
   ContentAccessContext access,
   int illustId,
 ) => _reference(access, ContentKind.group, 'work:$illustId');
+
+int? pixivWorkIllustId(ContentReference reference) {
+  final key = reference.sourceKey;
+  return reference.engine == BooruType.pixiv && key.startsWith('work:')
+      ? int.tryParse(key.substring('work:'.length))
+      : null;
+}
 
 ContentReference pixivPageReference(
   ContentAccessContext access,
@@ -57,16 +67,53 @@ List<ContentEntry> pixivWorkListingEntries(
               post.pageIndex,
             ),
             post: post,
+            title: dto.title,
           )
       else
-        GroupContentEntry(summary: pixivWorkSummary(dto, access)),
+        GroupContentEntry(
+          summary: pixivWorkSummary(dto, access),
+          loadedOriginalFormats: _knownOriginalFormats(dto),
+          mediaType: MediaType.image,
+        ),
 ];
+
+Set<OriginalMediaFormat> _knownOriginalFormats(PixivIllustDto dto) {
+  final count = dto.pageCount;
+  final originals = count != null && count > 1
+      ? dto.metaPages
+            .take(count)
+            .map((page) => page.imageUrls?.original)
+            .nonNulls
+      : dto.originalImageUrls;
+  return Set.unmodifiable(
+    originals
+        .map(pixivOriginalFormat)
+        .map(OriginalMediaFormat.fromExtension)
+        .nonNulls,
+  );
+}
 
 bool pixivWorkIsVisible(PixivIllustDto dto) =>
     (dto.id ?? 0) > 0 &&
     (dto.user?.id ?? 0) > 0 &&
     (dto.visible ?? true) &&
     !(dto.isMuted ?? false);
+
+bool pixivWorkPassesFilters(
+  PixivIllustDto dto,
+  ContentAccessContext access,
+  Set<String> blacklist,
+) {
+  final rating = pixivWorkRating(dto);
+  return groupAllowsRating(access.config!, rating) &&
+      groupTagsPassBlacklist(
+        pixivWorkTags(dto),
+        blacklist,
+        rating: rating,
+        sourceId: dto.id,
+        sourceUrl: access.baseUrl.toString(),
+      );
+}
 
 ContentGroupSummary pixivWorkSummary(
   PixivIllustDto dto,

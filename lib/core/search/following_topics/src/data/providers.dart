@@ -1,3 +1,7 @@
+import '../../../../boorus/booru/types.dart';
+import '../../../../configs/manage/providers.dart';
+import '../../../../configs/config/types.dart';
+
 // Dart imports:
 import 'dart:async';
 
@@ -41,7 +45,15 @@ class FollowingTopicRepositoryNotifier
       _closeFuture = resource.dispose();
     });
     await previousClose;
-    return resource.open();
+    return resource.open(
+      (id) => ref
+          .read(booruConfigProvider)
+          .any(
+            (profile) =>
+                profile.id == id &&
+                profile.auth.booruType == BooruType.rule34video,
+          ),
+    );
   }
 
   static Future<Box<FollowingTopicHiveObject>> _openDefaultBox() {
@@ -63,7 +75,9 @@ class _FollowingTopicRepositoryBuild {
   var _disposed = false;
   var _openingComplete = false;
 
-  Future<FollowingTopicRepository> open() async {
+  Future<FollowingTopicRepository> open(
+    bool Function(String) usesLiteralSearch,
+  ) async {
     try {
       final box = await _openBox();
       _box = box;
@@ -79,6 +93,7 @@ class _FollowingTopicRepositoryBuild {
       return HiveFollowingTopicRepository(
         box: box,
         organizationBox: _organizationBox,
+        usesLiteralSearch: usesLiteralSearch,
       );
     } catch (_) {
       _openingComplete = true;

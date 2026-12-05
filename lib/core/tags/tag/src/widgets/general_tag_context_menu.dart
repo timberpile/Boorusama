@@ -7,7 +7,9 @@ import 'package:kurumi/material.dart';
 // Project imports:
 import '../../../../../foundation/clipboard.dart';
 import '../../../../blacklists/providers.dart';
+import '../../../../boorus/booru/types.dart';
 import '../../../../configs/config/providers.dart';
+import '../../../../configs/config/types.dart';
 import '../../../../search/search/routes.dart';
 import '../../../../search/following_topics/providers.dart';
 import '../../../../search/following_topics/src/widgets/topic_follow_control.dart';
@@ -20,9 +22,11 @@ class GeneralTagContextMenu extends ConsumerWidget
     required this.child,
     super.key,
     this.itemBindings = const {},
+    this.blacklistValue,
   });
 
   final String tag;
+  final String? blacklistValue;
   final Widget child;
   final Map<String, void Function()> itemBindings;
 
@@ -31,7 +35,11 @@ class GeneralTagContextMenu extends ConsumerWidget
     final globalNotifier = ref.watch(globalBlacklistedTagsProvider.notifier);
     final config = ref.watchConfig;
     final followCount = ref.watch(
-      followedTopicCountProvider((profileId: config.id, query: tag)),
+      followedTopicCountProvider((
+        profileId: config.id,
+        query: tag,
+        literal: config.auth.booruType == BooruType.rule34video,
+      )),
     );
 
     return KurumiContextMenu(
@@ -62,7 +70,7 @@ class GeneralTagContextMenu extends ConsumerWidget
           title: context.t.tags.actions.add_to_blacklist_global,
           leading: const Icon(Icons.block),
           onTap: () {
-            globalNotifier.addTagWithToast(context, tag);
+            globalNotifier.addTagWithToast(context, blacklistValue ?? tag);
           },
         ),
         for (final entry in itemBindings.entries)

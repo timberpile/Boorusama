@@ -105,8 +105,8 @@ class GelbooruV1SearchPage extends ConsumerWidget {
         controller: controller,
       ),
       params: params,
-      fetcher: (page, controller) => postRepo.getPostsFromController(
-        controller.tagSet,
+      fetcher: (page, tags) => postRepo.getPostsFromController(
+        tags,
         page,
       ),
     );

@@ -1,5 +1,10 @@
 import 'dart:io';
 
+import 'package:boorusama/core/backups/auto/repo_io.dart';
+import 'package:boorusama/core/backups/auto/service.dart';
+import 'package:boorusama/core/backups/auto/types.dart';
+import 'package:boorusama/core/backups/export_import/export/export_flow_notifier.dart';
+import 'package:boorusama/core/backups/export_import/package/export_package_reader.dart';
 import 'package:boorusama/core/backups/export_import/import/import_flow_notifier.dart';
 import 'package:boorusama/core/backups/export_import/import/import_journal.dart';
 import 'package:boorusama/core/backups/export_import/import/import_preflight.dart';
@@ -61,6 +66,193 @@ const _data = FollowingTopicBackupData(
 );
 
 void main() {
+  test('manual, automatic and older full packages replace complete empty collections by default', () async {
+    final root = await Directory.systemTemp.createTemp('full_backup_defaults_');
+    final fs = _FileSystem(root.path);
+    final repository = memorySubscriptionRepository();
+    final container = ProviderContainer(
+      overrides: [
+        loggerProvider.overrideWithValue(AppLogger()),
+        appFileSystemProvider.overrideWithValue(fs),
+        appVersionProvider.overrideWith((ref) => null),
+        booruConfigProvider.overrideWith(
+          () => BooruConfigNotifier(initialConfigs: []),
+        ),
+        booruConfigRepoProvider.overrideWithValue(_NoProfiles()),
+        followingTopicRepositoryProvider.overrideWith(
+          () => _SearchRepository(repository),
+        ),
+        backupRegistryProvider.overrideWith(
+          (ref) => BackupRegistry()
+            ..register(ref.read(booruConfigsBackupSourceProvider))
+            ..register(ref.read(followingTopicsBackupSourceProvider)),
+        ),
+        exportImportSourcesProvider.overrideWith(
+          (ref) => [
+            LegacyJsonSourceAdapter(
+              source: ref.read(followingTopicsBackupSourceProvider),
+              descriptor: const ExportSelectionDescriptor.collection(
+                id: followingTopicsBackupSourceId,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await root.delete(recursive: true);
+    });
+    final exportListener = container.listen(exportFlowProvider, (_, _) {});
+    final importListener = container.listen(importFlowProvider, (_, _) {});
+    addTearDown(exportListener.close);
+    addTearDown(importListener.close);
+    final exportFlow = container.read(exportFlowProvider.notifier);
+    exportFlow.useFullExport();
+    final manual = await exportFlow.createExport();
+    addTearDown(
+      () => fs.deleteDirectory(File(manual).parent.path, recursive: true),
+    );
+    final automatic = await AutoBackupService(
+      exportService: container.read(exportServiceProvider),
+      logger: AppLogger(),
+      registry: container.read(exportSourceCatalogProvider),
+      repository: AutoBackupRepositoryIo(fs),
+    ).performBackup(AutoBackupSettings(userSelectedPath: root.path));
+
+    final source = container.read(followingTopicsBackupSourceProvider);
+    final encoded = await source.encodeForExport();
+    Future<String> fixture(
+      String file, {
+      ExportSelectionMode preset = ExportSelectionMode.full,
+      ExportNodeSelection? selection,
+      ImportAction? recommendation,
+      bool unsupported = false,
+      Map<String, ImportAction> itemRecommendations = const {},
+    }) => ExportPackageWriter(fs: fs).write(
+      ExportPackageBuild(
+        appVersion: '4.6.1-timberpile.4',
+        createdAt: DateTime.utc(2026, 11, 24),
+        preset: preset,
+        sources: [
+          ExportPackageSourceBuild(
+            id: source.id,
+            schemaVersion: source.version,
+            selection: selection,
+            recommendedAction: recommendation,
+            itemRecommendedActions: itemRecommendations,
+            parts: [
+              ExportPackagePartBuild(
+                path: 'sources/topics.json',
+                write: (path) => File(path).writeAsString(encoded),
+              ),
+            ],
+          ),
+          if (unsupported)
+            ExportPackageSourceBuild(
+              id: 'unknown',
+              schemaVersion: 1,
+              recommendedAction: ImportAction.replace,
+              parts: [
+                ExportPackagePartBuild(
+                  path: 'sources/unknown.json',
+                  write: (path) => File(path).writeAsString('{}'),
+                ),
+              ],
+            ),
+        ],
+      ),
+      '${root.path}/$file',
+    );
+
+    final legacy = await fixture('legacy', unsupported: true);
+    final custom = await fixture('custom', preset: ExportSelectionMode.custom);
+    final partial = await fixture(
+      'partial',
+      selection: ExportNodeSelection.explicit(source.id, const {'home'}),
+      recommendation: ImportAction.replace,
+    );
+    final invalid = await fixture(
+      'invalid',
+      itemRecommendations: const {'missing': ImportAction.update},
+    );
+    final explicit = await fixture(
+      'explicit',
+      recommendation: ImportAction.skip,
+    );
+    final importer = container.read(importFlowProvider.notifier);
+    ProposedImportSource proposed(ImportFlowState review) =>
+        review.proposed!.sources.singleWhere((item) => item.id == source.id);
+    ResolvedImportSource resolved(ImportFlowState review) =>
+        review.resolved!.sources.singleWhere((item) => item.id == source.id);
+    Future<ImportFlowState> review(String path) async {
+      await importer.load(path);
+      final state = container.read(importFlowProvider);
+      expect(state.status, ImportFlowStatus.review, reason: '${state.error}');
+      return state;
+    }
+
+    for (final (path, recommendation) in [
+      (manual, ImportAction.replace),
+      (automatic.filePath, ImportAction.replace),
+      (legacy, null),
+    ]) {
+      final staged = await ExportPackageReader(fs: fs).stage(path);
+      try {
+        expect(staged.manifest.preset, ExportSelectionMode.full);
+        expect(
+          staged.manifest.sources
+              .singleWhere((item) => item.id == source.id)
+              .recommendedAction,
+          recommendation,
+        );
+      } finally {
+        await staged.dispose();
+      }
+      final state = await review(path);
+      expect(proposed(state).defaultAction, ImportAction.replace);
+      expect(resolved(state).action, ImportAction.replace);
+      expect(resolved(state).items, isEmpty);
+      expect(state.preflight?.errors, isEmpty);
+    }
+    final legacyState = container.read(importFlowProvider);
+    expect(
+      legacyState.proposed!.sources
+          .singleWhere((item) => item.id == 'unknown')
+          .defaultAction,
+      ImportAction.skip,
+    );
+    importer.replaceSource(
+      resolved(legacyState).copyWith(action: ImportAction.skip),
+    );
+    await importer.previewComplete;
+    expect(
+      resolved(container.read(importFlowProvider)).action,
+      ImportAction.skip,
+    );
+    expect(
+      proposed(container.read(importFlowProvider)).defaultAction,
+      ImportAction.replace,
+    );
+    expect(resolved(await review(custom)).action, ImportAction.configureItems);
+    final partialState = await review(partial);
+    expect(resolved(partialState).action, ImportAction.configureItems);
+    expect(
+      proposed(partialState).availableActions,
+      isNot(contains(ImportAction.replace)),
+    );
+    final invalidState = await review(invalid);
+    expect(
+      proposed(invalidState).availableActions,
+      isNot(contains(ImportAction.replace)),
+    );
+    expect(
+      invalidState.preflight?.errors.map((issue) => issue.code),
+      contains('unknown_recommended_item'),
+    );
+    expect(resolved(await review(explicit)).action, ImportAction.skip);
+  });
+
   test(
     'profileless Replace has a concrete preview and repeats without changes',
     () async {
@@ -68,14 +260,14 @@ void main() {
       final resolution = ResolvedImportSource(
         id: 'pinned_searches',
         action: ImportAction.replace,
-        items: [],
+        items: const [],
       );
       final repository = memorySubscriptionRepository();
       final before = projector.followingTopics(
         local: FollowingTopicImportLocalSnapshot(
           searches: [],
           feeds: [],
-          organization: TopicOrganization(folders: []),
+          organization: TopicOrganization(folders: const []),
         ),
         incoming: _data,
         resolution: resolution,
@@ -249,7 +441,7 @@ void main() {
         recentPostIdentities: const [],
         unreadCount: 3,
         highestSeenPostId: 42,
-        lastSuccessfulCheckAt: DateTime.utc(2026, 10, 1),
+        lastSuccessfulCheckAt: DateTime.utc(2026, 10),
       );
       await repository.restoreForProfile(seeded.profileId, [seeded]);
       const mirrorId = '44444444-4444-4444-8444-444444444444';

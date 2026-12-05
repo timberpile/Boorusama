@@ -17,6 +17,10 @@ void main() {
     '{"location":null}': false,
     '{"location":7}': false,
     '{"location":"/synthetic-sync"}': true,
+    '{"location":null,"pausedLocation":"/synthetic-sync","cleanupPending":true}':
+        true,
+    '{"location":null,"pausedLocation":"/synthetic-sync","cleanupPending":false}':
+        false,
   };
   for (final entry in cases.entries) {
     test('activation handles stored shape ${entry.key}', () {
@@ -58,7 +62,7 @@ void main() {
 class _Preferences implements MiscDataStore {
   _Preferences(this.value);
   String? value;
-  int writes = 0;
+  var writes = 0;
   @override
   String? get(String key) => key == 'mitemite.v1.settings' ? value : null;
   @override

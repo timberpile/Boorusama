@@ -1,4 +1,6 @@
 // Project imports:
+import '../../../../boorus/rule34video/search/query.dart';
+import '../../../boorus/booru/types.dart';
 import '../../post/types.dart';
 import '../../sources/types.dart';
 import 'check_tag.dart';
@@ -20,6 +22,9 @@ List<T> filterTags<T extends Post>(List<T> posts, Set<String> tags) =>
       .toList();
 
   for (final post in posts) {
+    final patterns = post.origin.booruType == BooruType.rule34video
+        ? blacklistedTags.map((tag) => _rule34VideoPattern(tag, post))
+        : preprocessedBlacklist;
     // Check precomputed filter if there is a post Id, it means it has been checked before, so we can use the result instead of rechecking
     if (precomputedFilter.containsKey(post.id)) {
       if (precomputedFilter[post.id]!) {
@@ -31,7 +36,7 @@ List<T> filterTags<T extends Post>(List<T> posts, Set<String> tags) =>
     }
 
     var found = false;
-    for (final tag in preprocessedBlacklist) {
+    for (final tag in patterns) {
       if (post.containsTagPattern(tag)) {
         found = true;
         break;
@@ -51,7 +56,13 @@ List<T> filterTags<T extends Post>(List<T> posts, Set<String> tags) =>
 
 extension PostFilterX on Post {
   TagFilterData extractTagFilterData() => TagFilterData(
-    tags: tags.map((tag) => tag.toLowerCase()).toSet(),
+    tags: tags
+        .map(
+          origin.booruType == BooruType.rule34video
+              ? normalizeRule34VideoTag
+              : (tag) => tag.toLowerCase(),
+        )
+        .toSet(),
     rating: rating,
     score: score,
     downvotes: downvotes,
@@ -71,4 +82,20 @@ extension PostFilterX on Post {
         extractTagFilterData(),
         pattern,
       );
+}
+
+List<TagExpression> _rule34VideoPattern(String value, Post post) {
+  final operation = value.startsWith('-') || value.startsWith('~')
+      ? value[0]
+      : '';
+  final raw = value.substring(operation.length);
+  final legacy = Rule34VideoSearchTerm.parse(raw);
+  if (legacy?.displayName case final name?) {
+    return [TagExpression.parse(operation + normalizeRule34VideoTag(name))];
+  }
+  final name = normalizeRule34VideoTag(raw);
+  if (post.tags.any((tag) => normalizeRule34VideoTag(tag) == name)) {
+    return [TagExpression.parse(operation + name)];
+  }
+  return value.split(' ').map(TagExpression.parse).toList();
 }

@@ -6,7 +6,10 @@ import 'gif_export_contract.dart';
 
 /// Parse the entire container strictly; the image decoder alone accepts some
 /// truncated files. Decode frames one at a time to keep memory bounded.
-GifOutputValidation inspectGifOutput(Uint8List bytes) {
+GifOutputValidation inspectGifOutput(
+  Uint8List bytes, {
+  bool requireFixedTiming = false,
+}) {
   const invalid = GifOutputValidation(
     fullDecodeSucceeded: false,
     canvasWidth: null,
@@ -48,7 +51,10 @@ GifOutputValidation inspectGifOutput(Uint8List bytes) {
         final label = reader.byte();
         if (label == 0xf9) {
           if (reader.byte() != 4) return invalid;
-          reader.byte();
+          final control = reader.byte();
+          if (requireFixedTiming && (control & 2 != 0 || delay != 0)) {
+            return invalid;
+          }
           delay = reader.word();
           reader.byte();
           if (reader.byte() != 0) return invalid;
@@ -62,6 +68,7 @@ GifOutputValidation inspectGifOutput(Uint8List bytes) {
             infiniteLoop = data[1] == 0 && data[2] == 0;
           }
         } else {
+          if (requireFixedTiming && label == 0x01) return invalid;
           reader.blocks();
         }
       } else if (marker == 0x2c) {
@@ -81,6 +88,11 @@ GifOutputValidation inspectGifOutput(Uint8List bytes) {
         if (codeSize < 2 || codeSize > 8) return invalid;
         reader.blocks();
         delays.add(delay);
+        if (requireFixedTiming &&
+            (delays.length > 500 ||
+                width * height * delays.length > 256000000)) {
+          return invalid;
+        }
         delay = 0;
       } else {
         return invalid;

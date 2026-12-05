@@ -6,6 +6,7 @@ class PostDto {
     this.previewUrl,
     this.sampleUrl,
     this.fileUrl,
+    this.fileUrlReported = true,
     this.directory,
     this.hash,
     this.width,
@@ -83,6 +84,7 @@ class PostDto {
       previewUrl: previewUrl,
       sampleUrl: sampleUrl,
       fileUrl: fileUrl,
+      fileUrlReported: json['file_url'] is String,
       directory: json['directory']?.toString(),
       hash: json['hash'],
       width: json['width'],
@@ -114,6 +116,9 @@ class PostDto {
   final String? previewUrl;
   final String? sampleUrl;
   final String? fileUrl;
+
+  /// The response supplied a file URL directly.
+  final bool fileUrlReported;
   final String? directory;
   final String? hash;
   final int? width;

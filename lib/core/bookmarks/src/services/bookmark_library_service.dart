@@ -6,7 +6,11 @@ import 'package:collection/collection.dart' show SetEquality, MapEquality;
 import 'package:uuid/uuid.dart';
 
 // Project imports:
+import '../../../../foundation/cooperative_work.dart';
+import '../../../content/types.dart';
+import '../../../boorus/booru/types.dart';
 import '../../../posts/post/types.dart';
+import '../data/hive/unified_bookmark_repository.dart';
 import '../../../posts/related/related_posts_order_value.dart';
 import '../types/content_group_bookmark.dart';
 import '../types/legacy_group_bookmark.dart';
@@ -81,6 +85,27 @@ typedef BookmarkDraftSaveResult = ({
   List<Bookmark> createdRecords,
 });
 
+class BookmarkWriteDestinationChanged implements Exception {
+  const BookmarkWriteDestinationChanged();
+}
+
+typedef ProcessedLookupBookmarks = ({
+  String groupId,
+  Set<int> ids,
+  Set<int> temporaryIds,
+  bool pruneWhenEmpty,
+});
+
+typedef BookmarkGroupWriteMember = ({Bookmark record, bool isDraft});
+
+enum BookmarkLibraryLoadPhase { reading, preparing, indexing, publishing }
+
+typedef BookmarkLibraryProgress = void Function(
+  BookmarkLibraryLoadPhase phase,
+  int completed,
+  int? total,
+);
+
 class BookmarkLibraryService {
   const BookmarkLibraryService({
     required this.bookmarkRepository,
@@ -107,15 +132,33 @@ class BookmarkLibraryService {
 
   /// Draft/file IDs never select a local slot. Saving performs no metadata or
   /// member requests and keeps a previously saved observation unchanged.
+  /// Importers can supply per-draft local addition times for new memberships.
   Future<BookmarkDraftSaveResult> saveDraftsToGroup(
     Iterable<Bookmark> drafts,
     String groupId, {
     Iterable<Bookmark> savedRecords = const [],
+    bool useDraftMembershipDates = false,
   }) {
-    if (unifiedStore == null)
+    if (unifiedStore == null) {
       throw StateError('Unified Bookmark storage unavailable');
-    return _saveUnifiedDrafts(drafts, groupId, savedRecords);
+    }
+    return _saveUnifiedDrafts(
+      drafts,
+      groupId,
+      savedRecords,
+      useDraftMembershipDates: useDraftMembershipDates,
+    );
   }
+
+  /// Writes result memberships and consumes source memberships atomically.
+  /// A saved record must still own its ID, including ID zero.
+  /// Returns the IDs allocated by this write.
+  Future<List<int>> writeGroupBatch({
+    required List<BookmarkGroup> newGroups,
+    required Map<String, String?> existingParents,
+    required Map<String, List<BookmarkGroupWriteMember>> members,
+    ProcessedLookupBookmarks? processed,
+  }) => _writeGroupBatch(newGroups, existingParents, members, processed);
 
   Future<({BookmarkGroup group, int addedCount})> createGroupWithSavedRecords(
     String name,
@@ -142,8 +185,9 @@ class BookmarkLibraryService {
     final members = <int>{};
     for (final frozen in records) {
       final current = await store.read(frozen.id);
-      if (current == null || !_sameTarget(current, frozen))
+      if (current == null || !_sameTarget(current, frozen)) {
         throw StateError('Saved Bookmark changed before the action completed');
+      }
       members.add(current.id);
     }
     final writes = <Bookmark>[];
@@ -193,13 +237,15 @@ class BookmarkLibraryService {
             unifiedStore ??
             (throw StateError('Unified Bookmark storage unavailable'));
         final record = await store.read(bookmarkId);
-        final Bookmark updated = switch (record) {
-          RelatedBookmark() => record.copyWith(preferredOrder: () => order),
-          LegacyRelatedGroupBookmark() => record.copyWith(
-            preferredOrder: () => order,
-          ),
-          _ => throw StateError('The saved Related family no longer exists'),
-        };
+        final Bookmark updated;
+        switch (record) {
+          case RelatedBookmark():
+            updated = record.copyWith(preferredOrder: () => order);
+          case LegacyRelatedGroupBookmark():
+            updated = record.copyWith(preferredOrder: () => order);
+          default:
+            throw StateError('The saved Related family no longer exists');
+        }
         if (updated == record) return;
         await store.upsert(updated);
       });
@@ -214,17 +260,50 @@ class BookmarkLibraryService {
         unifiedStore ??
         (throw StateError('Unified Bookmark storage unavailable'));
     final record = await store.read(bookmarkId);
-    if (record is! ContentGroupBookmark)
+    if (record is! ContentGroupBookmark) {
       throw StateError('Saved Group is unavailable');
-    final merged = authoritative
-        ? snapshot
-        : StoredGroupSnapshot(
-            summary: snapshot.summary,
-            details:
-                snapshot.details?.mergeWithPrevious(record.snapshot.details) ??
-                record.snapshot.details,
-            index: snapshot.index ?? record.snapshot.index,
-          );
+    }
+    final previous = record.snapshot;
+    var merged = snapshot;
+    if (!authoritative) {
+      final summary = snapshot.summary.withPreviewTags(
+        mergeGroupTagObservation(
+          snapshot.summary.previewTags,
+          previous.summary.previewTags,
+        ),
+      );
+      final details =
+          snapshot.details?.mergeWithPrevious(previous.details) ??
+          previous.details;
+      final observedTags =
+          snapshot.details?.tags ?? snapshot.summary.previewTags;
+      final tags = snapshot.details?.tags == null
+          ? summary.previewTags
+          : details?.tags;
+      var index = snapshot.index ?? previous.index;
+      if (snapshot.index?.basis == GroupTagIndexBasis.sourceGroup &&
+          observedTags != null &&
+          tags != null) {
+        index = GroupBookmarkIndex(
+          tags: {
+            for (final tag in tags.values) ...[
+              ?tag.name,
+              if (tag.displayName?.isNotEmpty ?? false) tag.displayName!,
+            ],
+          },
+          basis: GroupTagIndexBasis.sourceGroup,
+          coverage: tags.coverage,
+          oldestMemberUpload: index?.oldestMemberUpload,
+          newestMemberUpload: index?.newestMemberUpload,
+          coverPolicy: index?.coverPolicy,
+        );
+      }
+      merged = StoredGroupSnapshot(
+        summary: summary,
+        details: details,
+        index: index,
+      );
+    }
     final updated = record.copyWith(
       snapshot: merged,
       observedAt: observedAt ?? DateTime.now(),
@@ -268,10 +347,14 @@ class BookmarkLibraryService {
     required List<BookmarkGroup> expectedGroups,
   }) => _scope(() => _duplicateGroups(names, expectedGroups: expectedGroups));
 
-  Future<BookmarkLibraryState> load() =>
-      unifiedStore?.runReadWriteScope(_load) ?? _load();
+  Future<BookmarkLibraryState> load({BookmarkLibraryProgress? onProgress}) {
+    Future<BookmarkLibraryState> read() => _load(onProgress);
+    return unifiedStore?.runReadWriteScope(read) ?? read();
+  }
 
-  Future<BookmarkLibraryState> _load() async {
+  Future<BookmarkLibraryState> _load(
+    BookmarkLibraryProgress? onProgress,
+  ) async {
     final performanceSpan = performanceRecorder.begin(
       PerfOperation.bookmarkLibraryLoad,
       PerfSpanKind.asyncWall,
@@ -279,15 +362,25 @@ class BookmarkLibraryService {
     var performanceFailed = false;
     try {
       final store = unifiedStore;
-      final records = store == null
-          ? await bookmarkRepository.getAllBookmarksOrThrow(
-              imageUrlResolver: imageUrlResolver,
-            )
-          : await store.readAll();
-      final bookmarks = records.whereType<PostBookmark>().toList();
-      await groupRepository.repair(
-        validBookmarkIds: records.map((bookmark) => bookmark.id).toSet(),
-      );
+      onProgress?.call(BookmarkLibraryLoadPhase.reading, 0, null);
+      final records = switch (store) {
+        BookmarkHiveRepository() => await store.readLibraryRecords(
+          onProgress: (done, total) =>
+              onProgress?.call(BookmarkLibraryLoadPhase.reading, done, total),
+        ),
+        null => await bookmarkRepository.getAllBookmarksOrThrow(
+          imageUrlResolver: imageUrlResolver,
+        ),
+        _ => await store.readAll(),
+      };
+      onProgress?.call(BookmarkLibraryLoadPhase.preparing, 0, null);
+      final work = CooperativeWork();
+      final ids = <int>{};
+      for (final record in records) {
+        ids.add(record.id);
+        if (work.checkpoint() case final pause?) await pause;
+      }
+      await groupRepository.repair(validBookmarkIds: ids);
       await ensureDefaultMemberships(records);
       await _initializeMembershipDates(records);
       if (store == null) await repairPoolMemberships();
@@ -301,19 +394,28 @@ class BookmarkLibraryService {
             position: g.position,
           ),
       ]);
-      return BookmarkLibraryState(
-        bookmarks: bookmarks,
-        records: store == null ? null : records,
-        mirrors: store is BookmarkMirrorReader
-            ? await (store as BookmarkMirrorReader).readMirrorState()
-            : const BookmarkMirrorState.empty(),
-        revision: store == null ? 0 : await store.readRevision(),
-        pools: store == null
-            ? await groupRepository.getPoolBookmarks()
-            : const [],
+      final aliases = await groupRepository.getLegacyFolderGroupIds();
+      if (store == null) {
+        return BookmarkLibraryState(
+          bookmarks: records.whereType<PostBookmark>().toList(),
+          pools: await groupRepository.getPoolBookmarks(),
+          groups: groups,
+          folders: folders,
+          legacyFolderGroupIds: aliases,
+        );
+      }
+      final mirrors = store is BookmarkMirrorReader
+          ? await (store as BookmarkMirrorReader).readMirrorState()
+          : const BookmarkMirrorState.empty();
+      return await BookmarkLibraryState.buildCooperatively(
+        records: records,
+        mirrors: mirrors,
+        revision: await store.readRevision(),
         groups: groups,
         folders: folders,
-        legacyFolderGroupIds: await groupRepository.getLegacyFolderGroupIds(),
+        legacyFolderGroupIds: aliases,
+        onProgress: (done, total) =>
+            onProgress?.call(BookmarkLibraryLoadPhase.indexing, done, total),
       );
     } catch (_) {
       performanceFailed = true;
@@ -339,8 +441,19 @@ class BookmarkLibraryService {
       }
       groups = await groupRepository.getGroups();
     }
-    final members = {for (final g in groups) ...g.bookmarkIds};
-    final missing = bookmarks.map((b) => b.id).toSet().difference(members);
+    final work = CooperativeWork();
+    final members = <int>{};
+    for (final group in groups) {
+      for (final id in group.bookmarkIds) {
+        members.add(id);
+        if (work.checkpoint() case final pause?) await pause;
+      }
+    }
+    final missing = <int>{};
+    for (final bookmark in bookmarks) {
+      if (!members.contains(bookmark.id)) missing.add(bookmark.id);
+      if (work.checkpoint() case final pause?) await pause;
+    }
     if (missing.isNotEmpty) {
       try {
         await groupRepository.replaceMemberships(
@@ -396,8 +509,9 @@ class BookmarkLibraryService {
           final memberships = pool.groupIds.intersection(validGroups);
           if (memberships.isEmpty) memberships.add(defaultBookmarkGroupId);
           if (memberships.length == pool.groupIds.length &&
-              memberships.containsAll(pool.groupIds))
+              memberships.containsAll(pool.groupIds)) {
             return pool;
+          }
           changed = true;
           return pool.withGroups(
             memberships,
@@ -661,13 +775,16 @@ class BookmarkLibraryService {
     Future<PostBookmark> Function()? prepareBookmark,
   }) async {
     if (unifiedStore != null) {
-      if (existingBookmark != null)
+      if (existingBookmark != null) {
         return await _addUnifiedMembers([existingBookmark], groupId) > 0;
-      if (prepareBookmark == null)
+      }
+      if (prepareBookmark == null) {
         throw ArgumentError('A prepared Post draft is required');
+      }
       final draft = await prepareBookmark();
-      if (draft.uniqueId != createBookmarkIdentity)
+      if (draft.uniqueId != createBookmarkIdentity) {
         throw const FormatException('Prepared Post identity changed');
+      }
       return (await saveDraftsToGroup([draft], groupId)).addedCount > 0;
     }
     final group = await groupRepository.getGroup(groupId);
@@ -705,8 +822,9 @@ class BookmarkLibraryService {
   }
 
   Future<BookmarkGroup> duplicateGroup(String groupId, String name) async {
-    if (unifiedStore != null)
+    if (unifiedStore != null) {
       return groupRepository.duplicateGroup(groupId, name: name);
+    }
     final source = await groupRepository.getGroup(groupId);
     if (source == null) {
       throw StateError('Bookmark group $groupId does not exist.');
@@ -831,14 +949,16 @@ class BookmarkLibraryService {
       }
       return group;
     }
-    if (parentGroupId != null)
+    if (parentGroupId != null) {
       throw StateError('Nested Groups require unified storage');
+    }
     try {
       return await groupRepository.createGroup(name, id: id);
     } catch (error, stack) {
       try {
-        if (await groupRepository.getGroup(id) case final committed?)
+        if (await groupRepository.getGroup(id) case final committed?) {
           return committed;
+        }
       } catch (_) {}
       Error.throwWithStackTrace(error, stack);
     }
@@ -858,8 +978,9 @@ class BookmarkLibraryService {
             !tree.groupsById.containsKey(parentGroupId))) {
       throw StateError('Bookmark Group no longer exists');
     }
-    if (groupIds.contains(defaultBookmarkGroupId))
+    if (groupIds.contains(defaultBookmarkGroupId)) {
       throw StateError('Default cannot be moved');
+    }
     // One ancestor walk validates the destination against every selected group.
     final destinationPath = parentGroupId == null
         ? const <String>{}
@@ -867,8 +988,9 @@ class BookmarkLibraryService {
             parentGroupId,
             ...tree.ancestors(parentGroupId).map((group) => group.id),
           };
-    if (groupIds.intersection(destinationPath).isNotEmpty)
+    if (groupIds.intersection(destinationPath).isNotEmpty) {
       throw ArgumentError('Cannot move a Group into its descendant');
+    }
     final roots = tree.selectionRoots(groupIds);
     var position = tree
         .childrenOf(parentGroupId)
@@ -893,8 +1015,9 @@ class BookmarkLibraryService {
     String groupId, {
     Set<String> poolLocalIds = const {},
   }) async {
-    if (unifiedStore != null)
+    if (unifiedStore != null) {
       return _removeUnifiedMembers(bookmarks, groupId, poolLocalIds);
+    }
     final pools = poolLocalIds.isEmpty
         ? const <CollectionBookmark>[]
         : await groupRepository.getPoolBookmarks();
@@ -933,8 +1056,9 @@ class BookmarkLibraryService {
     final toDelete = finalMembershipIds.map((id) => selectedById[id]!).toList();
 
     try {
-      if (affectedIds.isNotEmpty)
+      if (affectedIds.isNotEmpty) {
         await groupRepository.removeBookmarks(groupId, affectedIds);
+      }
     } catch (error, stackTrace) {
       _throwWithRollback(
         error,
@@ -989,8 +1113,9 @@ class BookmarkLibraryService {
   }
 
   Future<void> undoRemoval(BookmarkGroupRemovalResult removal) async {
-    if (unifiedStore != null && removal.removedRecords.isNotEmpty)
+    if (unifiedStore != null && removal.removedRecords.isNotEmpty) {
       return _undoUnifiedRemoval(removal);
+    }
     final groupId = removal.groupId;
     if (groupId == null || removal.removedCount == 0) return;
     final target = await groupRepository.getGroup(groupId);
@@ -1023,7 +1148,7 @@ class BookmarkLibraryService {
         }
       }
       final added = members.difference(target.bookmarkIds);
-      if (added.isNotEmpty)
+      if (added.isNotEmpty) {
         await groupRepository.replaceMemberships(
           groupId,
           {
@@ -1038,6 +1163,7 @@ class BookmarkLibraryService {
                 restored.id: removal.addedAt[old.uniqueId] ?? old.createdAt,
           },
         );
+      }
       if (removal.removedPools.isNotEmpty) {
         final next = {for (final pool in oldPools) pool.identity: pool};
         for (final old in removal.removedPools) {

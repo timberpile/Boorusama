@@ -1,3 +1,5 @@
+import '../../../../../boorus/rule34video/search/query.dart';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:collection/collection.dart';
@@ -9,6 +11,7 @@ import '../../../../configs/manage/providers.dart';
 import '../types/following_topic.dart';
 import '../types/following_topic_sort.dart';
 import 'following_topic_config_provider.dart';
+import 'following_topic_refresh_source_provider.dart';
 import 'following_topic_sort_provider.dart';
 import 'following_topics_notifier.dart';
 
@@ -39,7 +42,10 @@ final profileFollowingTopicsProvider =
     });
 
 final followedTopicCountProvider =
-    Provider.family<int, ({String profileId, String query})>((ref, key) {
+    Provider.family<int, ({String profileId, String query, bool literal})>((
+      ref,
+      key,
+    ) {
       return ref
               .watch(matchingFollowingTopicsProvider(key))
               .valueOrNull
@@ -50,7 +56,7 @@ final followedTopicCountProvider =
 final matchingFollowingTopicsProvider =
     Provider.family<
       AsyncValue<List<FollowingTopicMatch>>,
-      ({String profileId, String query})
+      ({String profileId, String query, bool literal})
     >((ref, key) {
       return ref
           .watch(followingTopicsProvider)
@@ -59,6 +65,7 @@ final matchingFollowingTopicsProvider =
               state,
               profileId: key.profileId,
               query: key.query,
+              literal: key.literal,
             ),
           );
     });
@@ -80,6 +87,7 @@ List<FollowingTopicMatch> selectMatchingFollowingTopics(
   required String profileId,
   required String query,
   bool includeReceived = false,
+  bool literal = false,
 }) {
   final identity = normalizeSearchIdentity(query);
   if (identity.isEmpty) return const [];
@@ -91,7 +99,9 @@ List<FollowingTopicMatch> selectMatchingFollowingTopics(
     if (topic == null ||
         (!includeReceived && state.mirrors.isReceived(topic.id)) ||
         topic.profileId != profileId ||
-        normalizeSearchIdentity(topic.query) != identity) {
+        !(literal
+            ? sameRule34VideoFollowQuery(topic.query, query)
+            : normalizeSearchIdentity(topic.query) == identity)) {
       continue;
     }
     matches.add(
@@ -128,11 +138,13 @@ final profileFollowingTopicHasNewPostsProvider = Provider.family<bool, String>((
 final followingTopicTrackingSupportedProvider =
     Provider.family<bool, BooruConfigAuth>(
       (ref, config) =>
-          ref
-              .watch(booruRepoProvider(config))
-              ?.searchRefreshQueryAdapter(config)
-              .isSupported ??
-          false,
+          ref.watch(followingTopicGalleryRefreshSourceProvider(config)) !=
+              null ||
+          (ref
+                  .watch(booruRepoProvider(config))
+                  ?.searchRefreshQueryAdapter(config)
+                  .isSupported ??
+              false),
     );
 
 final organizedFollowingTopicsProvider =

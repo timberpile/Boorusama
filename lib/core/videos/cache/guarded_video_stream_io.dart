@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cache_manager/cache_manager.dart';
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 
@@ -17,6 +18,7 @@ final class GuardedVideoStream {
     this._headers,
     this._current,
     this._cancellation,
+    this._onTransfer,
   ) : _path = '/${const Uuid().v4()}/video';
 
   final HttpServer _server;
@@ -25,6 +27,7 @@ final class GuardedVideoStream {
   final Map<String, String> _headers;
   final bool Function() _current;
   final CancelToken _cancellation;
+  final void Function(CompletedMediaTransfer)? _onTransfer;
   final String _path;
   final _requests = <CancelToken, HttpResponse>{};
   final _failures = StreamController<void>();
@@ -49,6 +52,7 @@ final class GuardedVideoStream {
     required Map<String, String> headers,
     required bool Function() isCurrent,
     required CancelToken cancellation,
+    void Function(CompletedMediaTransfer)? onTransfer,
   }) async {
     if (cancellation.isCancelled || !isCurrent()) {
       throw StateError('Video access revoked');
@@ -57,7 +61,6 @@ final class GuardedVideoStream {
       InternetAddress.loopbackIPv4,
       0,
       backlog: 8,
-      shared: false,
     );
     final stream = GuardedVideoStream._(
       server,
@@ -66,6 +69,7 @@ final class GuardedVideoStream {
       Map.unmodifiable(headers),
       isCurrent,
       cancellation,
+      onTransfer,
     );
     if (!stream._allowed) {
       await stream.close();
@@ -75,7 +79,7 @@ final class GuardedVideoStream {
     server.idleTimeout = const Duration(seconds: 30);
     server.listen(
       (request) => unawaited(stream._serve(request)),
-      onError: (Object _, StackTrace __) {
+      onError: (Object _, StackTrace _) {
         stream._reportFailure();
         unawaited(stream.close());
       },
@@ -124,7 +128,7 @@ final class GuardedVideoStream {
       unawaited(
         response.done.then<void>(
           (_) => requestToken.cancel('Native video request closed'),
-          onError: (Object _, StackTrace __) =>
+          onError: (Object _, StackTrace _) =>
               requestToken.cancel('Native video request disconnected'),
         ),
       );
@@ -139,10 +143,10 @@ final class GuardedVideoStream {
           headers: {
             ..._headers,
             HttpHeaders.acceptEncodingHeader: 'identity',
-            if (range != null) HttpHeaders.rangeHeader: range,
-            if (request.headers.value(HttpHeaders.ifRangeHeader)
-                case final value?)
-              HttpHeaders.ifRangeHeader: value,
+            HttpHeaders.rangeHeader: ?range,
+            HttpHeaders.ifRangeHeader: ?request.headers.value(
+              HttpHeaders.ifRangeHeader,
+            ),
           },
           extra: const {apiMediaRequestKey: true},
           validateStatus: (status) => const [200, 206, 416].contains(status),
@@ -169,12 +173,30 @@ final class GuardedVideoStream {
       if (request.method == 'HEAD') {
         await body.stream.listen(null).cancel();
       } else {
+        final observe = range == null && result.statusCode == HttpStatus.ok
+            ? _onTransfer
+            : null;
+        var byteLength = 0;
         await response.addStream(
           body.stream.map((chunk) {
             if (!_allowed) throw StateError('Video access revoked');
+            if (observe != null) byteLength += chunk.length;
             return chunk;
           }),
         );
+        if (observe != null && _allowed && !token.isCancelled) {
+          final transfer = CompletedMediaTransfer.fromResponse(
+            result,
+            byteLength,
+          );
+          if (transfer != null) {
+            try {
+              observe(transfer);
+            } on Object {
+              // This count is optional and cannot interrupt the video.
+            }
+          }
+        }
       }
     } catch (_) {
       if (token != null && !token.isCancelled) _reportFailure();

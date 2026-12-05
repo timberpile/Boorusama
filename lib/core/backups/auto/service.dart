@@ -48,7 +48,7 @@ class AutoBackupService {
     AutoBackupSettings settings, {
     void Function(double progress)? onProgress,
   }) async {
-    logger.verbose('AutoBackup', 'Starting auto backup');
+    logger.verbose('Automatic Backup', 'Starting auto backup');
 
     final backupDirPath = await _getBackupDirectoryPath(settings);
     final selection = ExportSelection.full(registry);
@@ -80,7 +80,7 @@ class AutoBackupService {
     await _cleanupOldBackups(backupDirPath, settings.maxBackups);
 
     logger.verbose(
-      'AutoBackup',
+      'Automatic Backup',
       'Auto backup completed: ${sourceIds.length} sources exported',
     );
 
@@ -144,7 +144,7 @@ class AutoBackupService {
     if (validBackups.length != manifest.backups.length) {
       final removedCount = manifest.backups.length - validBackups.length;
       logger.verbose(
-        'AutoBackup',
+        'Automatic Backup',
         'Reconciled manifest: removed $removedCount missing entries',
       );
       await _saveManifest(
@@ -155,41 +155,32 @@ class AutoBackupService {
   }
 
   Future<void> _cleanupOldBackups(String backupDirPath, int maxBackups) async {
-    try {
-      await _reconcileManifest(backupDirPath);
-      final manifest = await _loadManifest(backupDirPath);
+    await _reconcileManifest(backupDirPath);
+    final manifest = await _loadManifest(backupDirPath);
 
-      if (manifest.backups.length <= maxBackups) return;
+    if (manifest.backups.length <= maxBackups) return;
 
-      // Sort by creation time (oldest first)
-      final sortedBackups = [...manifest.backups]
-        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    // Sort by creation time (oldest first)
+    final sortedBackups = [...manifest.backups]
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
-      final backupsToDelete = sortedBackups.take(
-        sortedBackups.length - maxBackups,
-      );
-      final remainingBackups = sortedBackups
-          .skip(sortedBackups.length - maxBackups)
-          .toList();
+    final backupsToDelete = sortedBackups.take(
+      sortedBackups.length - maxBackups,
+    );
+    final remainingBackups = sortedBackups
+        .skip(sortedBackups.length - maxBackups)
+        .toList();
 
-      // Delete old backup files
-      for (final backup in backupsToDelete) {
-        final filePath = p.join(backupDirPath, backup.fileName);
-        if (await repository.fileExists(filePath)) {
-          await repository.deleteFile(filePath);
-          logger.verbose(
-            'AutoBackup',
-            'Deleted old backup: ${backup.fileName}',
-          );
-        }
+    // Delete old backup files
+    for (final backup in backupsToDelete) {
+      final filePath = p.join(backupDirPath, backup.fileName);
+      if (await repository.fileExists(filePath)) {
+        await repository.deleteFile(filePath);
       }
-
-      // Update manifest with remaining backups
-      final updatedManifest = manifest.copyWith(backups: remainingBackups);
-      await _saveManifest(backupDirPath, updatedManifest);
-    } catch (e) {
-      logger.warn('AutoBackup', 'Failed to cleanup old backups: $e');
-      rethrow;
     }
+
+    // Update manifest with remaining backups
+    final updatedManifest = manifest.copyWith(backups: remainingBackups);
+    await _saveManifest(backupDirPath, updatedManifest);
   }
 }

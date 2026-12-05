@@ -154,6 +154,7 @@ class _VideoControlsContent<T extends Post> extends ConsumerWidget {
     builder: (context, _) {
       final post =
           InheritedPost.maybeOf<T>(context) ?? controller.currentPost.value;
+      final speedKey = playbackSpeedKeyForPost(post);
       final active = controller.currentSettledPage.value == pageIndex;
       final duration = post.duration.isFinite && post.duration > 0
           ? Duration(milliseconds: (post.duration * 1000).round())
@@ -166,9 +167,9 @@ class _VideoControlsContent<T extends Post> extends ConsumerWidget {
         MoreOptionsControlButton(
           post: post,
           popoverController: popoverController,
-          speed: ref.watch(playbackSpeedProvider(post.videoUrl)),
+          speed: ref.watch(playbackSpeedProvider(speedKey)),
           onSpeedChanged: (speed) => ref
-              .read(playbackSpeedProvider(post.videoUrl).notifier)
+              .read(playbackSpeedProvider(speedKey).notifier)
               .setSpeed(speed),
         ),
         const SizedBox(width: 8),

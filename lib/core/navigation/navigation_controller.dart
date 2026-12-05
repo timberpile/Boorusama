@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import '../cache/providers.dart';
 import '../configs/manage/providers.dart';
+import '../local_media/local_media_providers.dart';
 import 'destination_id.dart';
 import 'destination_router.dart';
 import 'favorites_entry.dart';
@@ -19,16 +20,25 @@ final navigationControllerProvider =
 /// Explicit root ingress also resets a destination's in-page navigation, such
 /// as the Bookmark browser's Group state. Ordinary branch switches retain it.
 final destinationRootRequestsProvider =
-    NotifierProvider<DestinationRootRequests, Map<DestinationId, int>>(
-      DestinationRootRequests.new,
-    );
+    NotifierProvider<
+      DestinationRootRequests,
+      Map<DestinationId, DestinationRootRequest>
+    >(DestinationRootRequests.new);
 
-class DestinationRootRequests extends Notifier<Map<DestinationId, int>> {
+typedef DestinationRootRequest = ({int revision, String? bookmarkGroupId});
+
+class DestinationRootRequests
+    extends Notifier<Map<DestinationId, DestinationRootRequest>> {
   @override
-  Map<DestinationId, int> build() => const {};
+  Map<DestinationId, DestinationRootRequest> build() => const {};
 
-  void request(DestinationId id) =>
-      state = {...state, id: (state[id] ?? 0) + 1};
+  void request(DestinationId id, {String? bookmarkGroupId}) => state = {
+    ...state,
+    id: (
+      revision: (state[id]?.revision ?? 0) + 1,
+      bookmarkGroupId: bookmarkGroupId,
+    ),
+  };
 }
 
 class NavigationController extends Notifier<NavigationPreferences> {
@@ -42,10 +52,24 @@ class NavigationController extends Notifier<NavigationPreferences> {
   }
 
   var _selecting = false;
+  bool get selecting => _selecting;
+  final readinessChanges = ValueNotifier(0);
+  final userNavigation = ValueNotifier(0);
+
+  void supersedeNotificationNavigation() => userNavigation.value++;
+
+  void notifyNavigationReadinessChanged() => readinessChanges.value++;
+
+  void _finishSelection() {
+    _selecting = false;
+    notifyNavigationReadinessChanged();
+  }
 
   @override
   NavigationPreferences build() {
     ref.onDispose(bindingChanges.dispose);
+    ref.onDispose(readinessChanges.dispose);
+    ref.onDispose(userNavigation.dispose);
     final store = ref.read(miscDataStoreProvider);
     var collapsed = <String>{};
     try {
@@ -63,64 +87,139 @@ class NavigationController extends Notifier<NavigationPreferences> {
     );
   }
 
-  Future<bool> selectDestination(DestinationId id) async {
+  Future<bool> selectDestination(
+    DestinationId id, {
+    Uri? location,
+    Object? extra,
+  }) async {
+    supersedeNotificationNavigation();
     final registry = binding;
     if (registry == null ||
         _selecting ||
         ref.read(navigationChromeProvider).selectionActive) {
       return false;
     }
-    if (registry.currentDestination == id) return true;
+    if (registry.currentDestination == id && location == null) {
+      _rememberLocalBrowse(id);
+      return true;
+    }
     _selecting = true;
     try {
       if (!await registry.dismissTransientRoutes()) return false;
-      final accepted = registry.select(id);
-      if (accepted) ref.read(navigationChromeProvider.notifier).show();
+      final accepted = registry.select(id, location: location, extra: extra);
+      if (accepted) {
+        _rememberLocalBrowse(id);
+        ref.read(navigationChromeProvider.notifier).show();
+      }
       return accepted;
     } finally {
-      _selecting = false;
+      _finishSelection();
     }
   }
 
   Future<bool> openBookmarksHome() => openAppRoot(AppDestination.bookmarks);
 
-  Future<bool> openAppRoot(AppDestination destination) async {
-    final id = DestinationId.app(destination);
-    final registry = binding;
-    if (registry == null || _selecting) return false;
-    _selecting = true;
-    try {
-      final hadSelection = ref.read(navigationChromeProvider).selectionActive;
-      var accepted = await registry.openRoot(
-        id,
-      );
-      if (!accepted &&
-          hadSelection &&
-          !ref.read(navigationChromeProvider).selectionActive) {
-        accepted = await registry.openRoot(
-          id,
-        );
-      }
-      if (accepted) {
-        ref.read(destinationRootRequestsProvider.notifier).request(id);
-        // Keep external-ingress content suppression active until the real root
-        // browser has replaced its retained Group/search/selection state.
-        await WidgetsBinding.instance.endOfFrame;
-        ref.read(navigationChromeProvider.notifier).show();
-      }
-      return accepted;
-    } finally {
-      _selecting = false;
+  /// Open the Group in the real Bookmark browser, with its usual Up and Back.
+  Future<void> openBookmarkGroup(String groupId) async {
+    const id = DestinationId.app(AppDestination.bookmarks);
+    if (await selectDestination(id, location: Uri.parse(id.location))) {
+      ref
+          .read(destinationRootRequestsProvider.notifier)
+          .request(
+            id,
+            bookmarkGroupId: groupId,
+          );
     }
   }
 
-  Future<bool> selectBrowseProfile(String id) async {
+  Future<bool> openAppRoot(AppDestination destination) async {
+    supersedeNotificationNavigation();
+    final generation = userNavigation.value;
+    final result = await openNotificationRoot(
+      destination,
+      current: () => userNavigation.value == generation,
+      ready: () => true,
+    );
+    return result.status == RootOpenStatus.applied;
+  }
+
+  Future<RootOpenResult> openNotificationRoot(
+    AppDestination destination, {
+    required bool Function() current,
+    required bool Function() ready,
+  }) async {
+    final registry = binding;
+    if (registry == null || selecting) {
+      return (status: RootOpenStatus.waiting, blocker: null);
+    }
+    final id = DestinationId.app(destination);
+    bool ownsRequest() => identical(binding, registry) && current();
+    final result = await registry.openNotificationRoot(
+      id,
+      current: ownsRequest,
+      ready: () => !selecting && ready(),
+    );
+    if (result.status == RootOpenStatus.applied && ownsRequest()) {
+      ref.read(destinationRootRequestsProvider.notifier).request(id);
+      ref.read(navigationChromeProvider.notifier).show();
+    }
+    return result;
+  }
+
+  Future<bool> finishBrowseSearch({
+    required DestinationId origin,
+    required Route<dynamic> route,
+    required String profileId,
+  }) async {
+    supersedeNotificationNavigation();
+    final registry = binding;
+    final target = DestinationId.browse(profileId);
+    if (registry == null ||
+        _selecting ||
+        origin.kind != DestinationKind.browse ||
+        registry.branchFor(target) == null ||
+        ref.read(navigationChromeProvider).selectionActive) {
+      return false;
+    }
+    _selecting = true;
+    try {
+      if (!await registry.dismissBrowseSearch(origin, route)) return false;
+      if (!identical(binding, registry) ||
+          registry.currentDestination != origin) {
+        return false;
+      }
+      final config = ref
+          .read(booruConfigProvider)
+          .where((p) => p.id == profileId)
+          .firstOrNull;
+      if (config == null ||
+          !registry.select(target, location: Uri.parse(target.location))) {
+        return false;
+      }
+      state = state.selectBrowse(profileId);
+      ref.read(navigationChromeProvider.notifier).show();
+      await ref.read(currentBooruConfigProvider.notifier).update(config);
+      return true;
+    } finally {
+      _finishSelection();
+    }
+  }
+
+  Future<bool> selectBrowseProfile(
+    String id, {
+    Uri? location,
+    Object? extra,
+  }) async {
     final config = ref
         .read(booruConfigProvider)
         .where((e) => e.id == id)
         .firstOrNull;
     if (config == null ||
-        !(await selectDestination(DestinationId.browse(id)))) {
+        !(await selectDestination(
+          DestinationId.browse(id),
+          location: location,
+          extra: extra,
+        ))) {
       return false;
     }
     state = state.selectBrowse(id);
@@ -140,17 +239,32 @@ class NavigationController extends Notifier<NavigationPreferences> {
     return true;
   }
 
-  DestinationId get browseDestination => switch (state.lastBrowseProfileId) {
-    final id?
-        when ref.read(booruConfigProvider).any((config) => config.id == id) =>
-      DestinationId.browse(id),
-    _ => const DestinationId.app(AppDestination.browseRecovery),
-  };
+  void _rememberLocalBrowse(DestinationId id) {
+    if (id.appDestination == AppDestination.localMedia &&
+        !state.localMediaSelected) {
+      state = state.selectLocalMedia();
+    }
+  }
+
+  DestinationId get browseDestination =>
+      state.localMediaSelected && ref.read(localMediaAvailableProvider)
+      ? const DestinationId.app(AppDestination.localMedia)
+      : remoteBrowseDestination;
+
+  DestinationId get remoteBrowseDestination =>
+      switch (state.lastBrowseProfileId) {
+        final id?
+            when ref
+                .read(booruConfigProvider)
+                .any((config) => config.id == id) =>
+          DestinationId.browse(id),
+        _ => const DestinationId.app(AppDestination.browseRecovery),
+      };
 
   Future<bool> openFavorites(
     List<String> eligible, {
     String? explicitProfileId,
-  }) async {
+  }) => Future.sync(() {
     final entry = resolveFavoritesEntry(
       explicitProfileId: explicitProfileId,
       rememberedProfileId: state.lastFavoritesProfileId,
@@ -161,7 +275,7 @@ class NavigationController extends Notifier<NavigationPreferences> {
         : selectDestination(
             const DestinationId.app(AppDestination.favoritesRecovery),
           );
-  }
+  });
 
   Future<void> toggleProfile(String id) async {
     state = state.toggleProfile(id);

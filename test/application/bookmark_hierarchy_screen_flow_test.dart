@@ -1,9 +1,10 @@
-import 'package:boorusama/core/backups/mitemite/reading_state.dart';
+import 'package:boorusama/core/backups/mitemite/seen_state.dart';
 import 'package:boorusama/core/backups/mitemite/protocol.dart';
 import 'package:boorusama/core/bookmarks/src/providers/local_providers.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
 import 'package:boorusama/core/settings/providers.dart';
 import 'package:boorusama/core/settings/types.dart';
+import 'package:boorusama/core/posts/listing/src/widgets/measured_floating_header.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/timeline_header_sliver.dart';
 import 'package:boorusama/core/bookmarks/src/pages/bookmark_group_browser_page.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_group_view_preferences.dart';
@@ -38,6 +39,133 @@ const _grandchildId = '10000000-0000-4000-8000-000000000003';
 const _emptyChildId = '10000000-0000-4000-8000-000000000004';
 
 void main() {
+  testWidgets(
+    'a duration filter keeps the viewer aligned with visible bookmarks',
+    (
+      tester,
+    ) async {
+      final scenario = await _mount(
+        tester,
+        stateBuilder: (config) {
+          final still = _record(config, 101, const {'video'});
+          final post = still.post.withDetailFacts(
+            const PostDetailFacts(originalFormat: 'jpg'),
+          );
+          final video = _record(config, 102, const {'video'});
+          final timedPost = TestPost(
+            id: 102,
+            origin: video.post.origin,
+            booruData: video.post.booruData,
+            duration: 75,
+          ).withDetailFacts(const PostDetailFacts(originalFormat: 'mp4'));
+          return BookmarkLibraryState(
+            bookmarks: [
+              still.copyWith(
+                post: post,
+                snapshot: const StoredPostCodec().encode(post),
+              ),
+              video.copyWith(
+                post: timedPost,
+                snapshot: const StoredPostCodec().encode(timedPost),
+              ),
+              _record(config, 103, const {'unknown_duration'}),
+            ],
+            groups: [
+              BookmarkGroup(
+                id: _rootId,
+                name: 'Root',
+                bookmarkIds: const {101, 102, 103},
+              ),
+            ],
+          );
+        },
+      );
+      final harness = scenario.harness;
+      await _openGroup(tester, harness, _rootId);
+      expect(postTile(101), findsOneWidget);
+      expect(postTile(102), findsOneWidget);
+      expect(postTile(103), findsOneWidget);
+
+      final media = find.byKey(const ValueKey('timeline-media-duration'));
+      await tester.ensureVisible(media);
+      await harness.settle(tester);
+      await tester.tap(media);
+      await harness.settle(tester);
+      await tester.tap(find.text('≥ 60 s'));
+      await harness.settle(tester);
+      expect(postTile(101), findsNothing);
+      expect(postTile(102), findsOneWidget);
+      expect(postTile(103), findsNothing);
+      await tester.tap(postTile(102));
+      await harness.pumpUntilFound(tester, postDetailsScaffold());
+      expect(currentDetailPost(tester).id, 102);
+    },
+  );
+
+  testWidgets(
+    'parent mosaic fills only spare cells with distinct subgroup covers',
+    (
+      tester,
+    ) async {
+      const extraChildId = '10000000-0000-4000-8000-000000000005';
+      final scenario = await _mount(
+        tester,
+        stateBuilder: (config) {
+          final base = _libraryState(config);
+          final records = [
+            for (final record in [
+              ...base.items,
+              _record(config, 104, const {'extra'}),
+            ])
+              record.copyWith(
+                thumbnailUrl: '${config.url}/thumbnail/${record.id}.jpg',
+                sampleUrl: '${config.url}/sample/${record.id}.jpg',
+              ),
+            _record(config, 105, const {'missing_cover'}),
+          ];
+          return BookmarkLibraryState(
+            bookmarks: records,
+            records: records,
+            groups: [
+              for (final group in base.groups)
+                switch (group.id) {
+                  _childId => group.copyWith(
+                    bookmarkIds: const {101, 102, 105},
+                    addedAt: {105: DateTime.utc(2026, 11, 28)},
+                  ),
+                  _emptyChildId => group.copyWith(
+                    bookmarkIds: const {102, 103},
+                  ),
+                  _ => group,
+                },
+              BookmarkGroup(
+                id: extraChildId,
+                name: 'Third child',
+                parentGroupId: _rootId,
+                position: 2,
+                bookmarkIds: const {104},
+              ),
+            ],
+          );
+        },
+      );
+      await _openGroup(tester, scenario.harness, null);
+      final mosaic = find.descendant(
+        of: find.byKey(const ValueKey(('bookmark-card', _rootId))),
+        matching: find.byType(BookmarkGroupPreviewGrid),
+      );
+      expect(
+        tester
+            .widget<BookmarkGroupPreviewGrid>(mosaic)
+            .cells
+            .map((cell) => cell.key),
+        [
+          for (final id in [101, 102, 103, 104]) ValueKey<Object>(('post', id)),
+        ],
+      );
+    },
+  );
+
   testWidgets('changing the Bookmark grid sort keeps the folder mosaic order', (
     tester,
   ) async {
@@ -155,12 +283,12 @@ void main() {
               BookmarkGroup(
                 id: _grandchildId,
                 name: 'Unrelated publisher',
-                bookmarkIds: {103},
+                bookmarkIds: const {103},
               ),
               BookmarkGroup(
                 id: defaultBookmarkGroupId,
                 name: 'Local',
-                bookmarkIds: {104},
+                bookmarkIds: const {104},
               ),
             ],
             mirrors: BookmarkMirrorState(
@@ -178,7 +306,7 @@ void main() {
                     revision: 1,
                     payloadDigest: 'a' * 64,
                     groupDigest: 'b' * 64,
-                    reading: SyncGroupReadingState.empty(
+                    reading: SyncGroupSeenState.empty(
                       SyncCollectionId(
                         publisher: _grandchildId,
                         kind: 'bookmarks',
@@ -234,13 +362,18 @@ void main() {
       await choose('b.test');
       expect(container.read(selectedBooruUrlProvider), 'b.test');
       view.searchController.clear();
+      await _animateTo(tester, scenario.harness, view.scrollController, 0);
       await tester.tap(find.byKey(const Key('bookmark-group-view-mode')));
       await scenario.harness.settle(tester);
       await menu('Source: b.test');
       expect(find.text('c.test'), findsOneWidget);
       expect(find.text('d.test'), findsNothing);
       await choose('c.test');
-      // Return to direct scope: C is only a descendant, so actual controls reset.
+      // Reveal the title before switching back to direct scope.
+      final subtree = tester.widget<BookmarkScrollView>(
+        find.byType(BookmarkScrollView),
+      );
+      await _animateTo(tester, scenario.harness, subtree.scrollController, 0);
       await tester.tap(find.byKey(const Key('bookmark-group-view-mode')));
       await scenario.harness.settle(tester);
       expect(container.read(selectedBooruUrlProvider), isNull);
@@ -350,9 +483,13 @@ void main() {
     );
   }
 
-  for (final keepControlsVisible in [false, true]) {
+  for (final (keepControlsVisible, brightness) in [
+    (false, Brightness.light),
+    (false, Brightness.dark),
+    (true, Brightness.light),
+  ]) {
     testWidgets(
-      'production group screen completes measured scroll cycle with keepControlsVisible=$keepControlsVisible',
+      'production group screen completes measured scroll cycle with keepControlsVisible=$keepControlsVisible in $brightness',
       (tester) async {
         tester.platformDispatcher.textScaleFactorTestValue = 2;
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
@@ -360,6 +497,9 @@ void main() {
           tester,
           dense: true,
           keepControlsVisible: keepControlsVisible,
+          themeMode: brightness == Brightness.light
+              ? KurumiThemeMode.light
+              : KurumiThemeMode.dark,
           phone: const TestPhone(
             name: '320x640 dense bookmark screen',
             size: Size(320, 640),
@@ -368,6 +508,11 @@ void main() {
         );
         await _openGroup(tester, scenario.harness, _rootId);
 
+        final back = find.descendant(
+          of: find.byType(BookmarkGroupBrowserPage),
+          matching: find.byType(BackButton),
+        );
+        expect(back.hitTestable(), findsOneWidget);
         final body = find.byType(BookmarkScrollView);
         var scrollView = tester.widget<BookmarkScrollView>(body);
         final controller = scrollView.scrollController;
@@ -414,13 +559,43 @@ void main() {
           keepControlsVisible ? findsOneWidget : findsNothing,
         );
 
+        expect(
+          back.hitTestable(),
+          keepControlsVisible ? findsOneWidget : findsNothing,
+        );
+
         if (!keepControlsVisible) {
           await tester.dragFrom(
             Offset(viewportRect.center.dx, viewportRect.top + 100),
             const Offset(0, 36),
           );
           await scenario.harness.settle(tester);
+          expect(back.hitTestable(), findsOneWidget);
+          final theme = Theme.of(tester.element(back));
+          expect(theme.brightness, brightness);
+          final titleHeader = find.ancestor(
+            of: back,
+            matching: find.byType(MeasuredFloatingHeader),
+          );
+          final surface = find.descendant(
+            of: titleHeader,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is ColoredBox &&
+                  widget.color == theme.colorScheme.surface &&
+                  widget.color.a == 1,
+            ),
+          );
+          expect(surface, findsOneWidget);
+          expect(
+            tester.getRect(surface).contains(tester.getCenter(back)),
+            isTrue,
+          );
           expect(search.hitTestable(), findsOneWidget);
+          expect(
+            tester.getTopLeft(search).dy,
+            greaterThanOrEqualTo(tester.getBottomLeft(back).dy),
+          );
           expect(controls.hitTestable(), findsOneWidget);
         }
 
@@ -736,7 +911,7 @@ void main() {
     final scenario = await _mount(tester);
     await _openGroup(tester, scenario.harness, _rootId);
 
-    await tester.tap(find.text('Child'));
+    await tester.tap(find.byKey(const ValueKey(('bookmark-card', _childId))));
     await scenario.harness.settle(tester);
     expect(find.byType(BookmarkGroupBrowserPage), findsOneWidget);
     expect(find.text('Child'), findsOneWidget);
@@ -856,6 +1031,7 @@ Future<_Scenario> _mount(
   bool keepControlsVisible = false,
   bool reduceMotion = false,
   bool dense = false,
+  KurumiThemeMode? themeMode,
   BookmarkLibraryState Function(BooruConfig)? stateBuilder,
 }) async {
   final backend = FakeBooruBackend();
@@ -881,9 +1057,12 @@ Future<_Scenario> _mount(
             keepTimelineToolbarVisible: true,
           ),
         ),
-      if (reduceMotion)
+      if (reduceMotion || themeMode != null)
         settingsProvider.overrideWithValue(
-          Settings.defaultSettings.copyWith(reduceAnimations: true),
+          Settings.defaultSettings.copyWith(
+            reduceAnimations: reduceMotion,
+            themeMode: themeMode,
+          ),
         ),
     ],
   );
@@ -897,7 +1076,7 @@ Future<_Scenario> _mount(
 Future<void> _openGroup(
   WidgetTester tester,
   HeadlessAppHarness harness,
-  String groupId,
+  String? groupId,
 ) async {
   await harness.pumpUntilFound(tester, postTile(101));
   final context = tester.element(postTile(101));
@@ -933,7 +1112,7 @@ BookmarkLibraryState _libraryState(
   bool addLiveChild = false,
   bool dense = false,
 }) {
-  final denseTags = const {
+  const denseTags = {
     'hierarchy_scroll_alpha',
     'hierarchy_scroll_beta',
     'hierarchy_scroll_gamma',
@@ -956,21 +1135,18 @@ BookmarkLibraryState _libraryState(
       id: _rootId,
       name: 'Root',
       bookmarkIds: rootBookmarkIds,
-      position: 0,
     ),
     BookmarkGroup(
       id: _childId,
       name: 'Child',
       bookmarkIds: const {102},
       parentGroupId: _rootId,
-      position: 0,
     ),
     BookmarkGroup(
       id: _grandchildId,
       name: 'Grandchild',
       bookmarkIds: const {103},
       parentGroupId: _childId,
-      position: 0,
     ),
     BookmarkGroup(
       id: _emptyChildId,

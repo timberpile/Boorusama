@@ -9,6 +9,7 @@ import '../../../posts/cross_profile_lookup/src/data/post_lookup_visibility.dart
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:foundation/foundation.dart' show Either;
 
 import '../../../http/client/coordination.dart';
 
@@ -152,6 +153,18 @@ enum RelatedOrderCommitResult { applied, alreadyApplied, stale }
 
 class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
   Future<void> _mutationTail = Future.value();
+  final _libraryProgressListeners = <BookmarkLibraryProgress>{};
+
+  void _reportLibraryProgress(
+    BookmarkLibraryLoadPhase phase,
+    int completed,
+    int? total,
+  ) {
+    for (final listener in _libraryProgressListeners) {
+      listener(phase, completed, total);
+    }
+  }
+
   var _requiresRefresh = false;
   final _removals = <BookmarkUniqueId, BookmarkGroupRemovalResult>{};
   final _poolRemovals = <Object, BookmarkGroupRemovalResult>{};
@@ -173,7 +186,7 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
   _BookmarkStorageSession? get _storageSession {
     final session =
         Zone.current[_storageSessionKey] as _BookmarkStorageSession?;
-    return session?.active == true ? session : null;
+    return session?.active ?? false ? session : null;
   }
 
   Future<BookmarkLibraryState> get _librarySnapshot =>
@@ -356,7 +369,8 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
     final next = await _serviceFor(
       storage[0] as BookmarkRepository,
       storage[1] as BookmarkGroupRepository,
-    ).load();
+    ).load(onProgress: _reportLibraryProgress);
+    _reportLibraryProgress(BookmarkLibraryLoadPhase.publishing, 0, null);
     await _pruneGroupModes(next);
     return next;
   }
@@ -393,8 +407,7 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
       modes = ref.read(bookmarkGroupViewPreferencesProvider);
     } catch (_) {}
     _hierarchyDeletedModes = Map.unmodifiable({
-      for (final group in deletion.deletedGroups)
-        if (modes[group.id] case final mode?) group.id: mode,
+      for (final group in deletion.deletedGroups) group.id: ?modes[group.id],
     });
     _hierarchyDeletion = deletion;
     _removals.clear();
@@ -405,8 +418,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
   Future<void> undoHierarchyDeletion(
     BookmarkHierarchyDeletion deletion,
   ) => _serialize(() async {
-    if (!identical(_hierarchyDeletion, deletion))
+    if (!identical(_hierarchyDeletion, deletion)) {
       throw StateError('A later action superseded this Undo');
+    }
     await (await _service).undoHierarchyDeletion(deletion);
     try {
       await ref
@@ -444,8 +458,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
         try {
           await undoHierarchyDeletion(deletion);
         } catch (_) {
-          if (feedback.mounted)
+          if (feedback.mounted) {
             Kurumi.showErrorToast(feedback, strings.undo_failed);
+          }
         }
       },
     );
@@ -514,8 +529,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
             draft.bookmarkId ??
             (identity == null ? null : current.idByContent[identity]);
         final previous = id == null ? null : current.byId[id];
-        if (draft.bookmarkId != null && previous == null)
+        if (draft.bookmarkId != null && previous == null) {
           throw StateError('Saved Group changed before the action completed');
+        }
         final candidate = collectionRecordForSave(
           draft,
           id: 0,
@@ -539,8 +555,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
       )).addedCount;
     }
     final repository = await bookmarkGroupRepository;
-    if (await repository.getGroup(groupId) == null)
+    if (await repository.getGroup(groupId) == null) {
       throw StateError('Bookmark group unavailable');
+    }
     final next = {
       for (final pool in await repository.getPoolBookmarks())
         pool.identity: pool,
@@ -570,8 +587,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
   }) => _serialize(() async {
     try {
       final current = await _librarySnapshot;
-      if (!current.hasUnifiedRecords || !current.byId.containsKey(record.id))
+      if (!current.hasUnifiedRecords || !current.byId.containsKey(record.id)) {
         return BookmarkToggleOutcome.failed;
+      }
       final service = await _service;
       if (current.membershipsForId(record.id).contains(groupId)) {
         final result = await service.removeBookmarksFromGroup([
@@ -687,13 +705,30 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
     Iterable<ContentGroupBookmark> drafts,
     String groupId, {
     void Function()? beforeCommit,
+  }) => addBookmarkDraftsToGroup(
+    drafts,
+    groupId,
+    manual: true,
+    beforeCommit: beforeCommit,
+  );
+
+  Future<int> addBookmarkDraftsToGroup(
+    Iterable<Bookmark> drafts,
+    String groupId, {
+    bool manual = false,
+    bool useDraftMembershipDates = false,
+    void Function()? beforeCommit,
   }) => withBookmarkCommitGuard(
     () => _runTrackedMutation(() async {
       beforeCommit?.call();
       final service = await _service;
       beforeCommit?.call();
-      final result = await service.saveDraftsToGroup(drafts, groupId);
-      if (result.addedCount > 0) await _rememberManualGroup(groupId);
+      final result = await service.saveDraftsToGroup(
+        drafts,
+        groupId,
+        useDraftMembershipDates: useDraftMembershipDates,
+      );
+      if (manual && result.addedCount > 0) await _rememberManualGroup(groupId);
       return result.addedCount;
     }),
     beforeCommit,
@@ -758,15 +793,17 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
   }) => _serialize(() async {
     try {
       final repository = await bookmarkGroupRepository;
-      if (await repository.getGroup(groupId) == null)
+      if (await repository.getGroup(groupId) == null) {
         return BookmarkToggleOutcome.failed;
+      }
       final current = (await repository.getPoolBookmarks())
           .where((p) => p.identity == draft.identity)
           .firstOrNull;
       if ((await _librarySnapshot).hasUnifiedRecords &&
           draft.bookmarkId != null &&
-          current?.bookmarkId != draft.bookmarkId)
+          current?.bookmarkId != draft.bookmarkId) {
         return BookmarkToggleOutcome.failed;
+      }
       if (current?.groupIds.contains(groupId) ?? false) {
         final result = await (await _service).removeBookmarksFromGroup(
           [],
@@ -808,8 +845,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
   void _schedulePoolCovers(Iterable<CollectionBookmark> pools) {
     for (final pool in pools) {
       final library = state.valueOrNull;
-      if (library == null || poolCoverHasReceivedMembership(library, pool))
+      if (library == null || poolCoverHasReceivedMembership(library, pool)) {
         continue;
+      }
       unawaited(
         Future<void>.microtask(() => scheduleMissingPoolCover(ref, pool))
             .catchError((Object _) {}),
@@ -854,13 +892,15 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
     final pool = library.pools
         .where((p) => p.bookmarkId == bookmarkId && p.isRelated)
         .firstOrNull;
-    if (pool == null)
+    if (pool == null) {
       throw StateError('The saved Related family no longer exists');
+    }
     if (_savedRelatedOrder(record) == order) {
       return RelatedOrderCommitResult.alreadyApplied;
     }
-    if (poolCoverHasReceivedMembership(library, pool))
+    if (poolCoverHasReceivedMembership(library, pool)) {
       throw const BookmarkMirrorReadOnly();
+    }
     final target = BookmarkReaderRequest(
       pool.origin,
       site: pool.sourceSite,
@@ -872,10 +912,11 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
           target,
           ref.read(bookmarkReadProfilesProvider),
         );
-    if (selected == null)
+    if (selected == null) {
       await ref.read(globalBlacklistedTagsProvider.future);
-    else
+    } else {
       await ref.read(blacklistTagsProvider(selected.filter).future);
+    }
     final config =
         selected ?? ref.read(bookmarkReadAccessProvider(target))?.config;
     if (config == null) throw StateError('Bookmark reader unavailable');
@@ -886,22 +927,24 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
           );
     if (access == null ||
         access.config != config ||
-        selectBookmarkReadProfile(target, [config]) == null)
+        selectBookmarkReadProfile(target, [config]) == null) {
       throw StateError('Bookmark reader unavailable');
+    }
     bool current() =>
         callerCanCommit() &&
         _relatedOrderRequests[bookmarkId] == request &&
-        ref
+        (ref
                 .read(contentAccessContextProvider(access.key))
-                ?.hasSameAuthorization(access) ==
-            true;
+                ?.hasSameAuthorization(access) ??
+            false);
     final cancellation = CancelToken();
     _relatedOrderCancellations[bookmarkId] = cancellation;
     if (callerCancellation != null) {
       unawaited(
         callerCancellation.whenCancel.then((_) {
-          if (!cancellation.isCancelled)
+          if (!cancellation.isCancelled) {
             cancellation.cancel('Related order cancelled');
+          }
         }),
       );
     }
@@ -909,8 +952,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
       _,
       next,
     ) {
-      if (next?.hasSameAuthorization(access) != true)
+      if (next?.hasSameAuthorization(access) != true) {
         cancellation.cancel('Bookmark reader revoked');
+      }
     });
     PoolBookmarkCover? cover;
     try {
@@ -931,8 +975,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
           );
     } finally {
       subscription.close();
-      if (identical(_relatedOrderCancellations[bookmarkId], cancellation))
+      if (identical(_relatedOrderCancellations[bookmarkId], cancellation)) {
         _relatedOrderCancellations.remove(bookmarkId);
+      }
     }
     if (!current()) return RelatedOrderCommitResult.stale;
     final chosen = cover ?? pool.cover;
@@ -1011,8 +1056,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
               group.bookmarkIds.contains(expected.id) &&
               mirrors.isReceived(group.id),
         ) ||
-        !canCommit())
+        !canCommit()) {
       return;
+    }
     final prior = expected.summary;
     final summary = ContentGroupSummary(
       reference: prior.reference,
@@ -1070,8 +1116,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
                     '${summary.isRelated ? 'related' : 'pool'}:${summary.referenceId}',
               ) ||
           bookmarkEngine(current) != summary.origin.booruType ||
-          !canCommit())
+          !canCommit()) {
         return false;
+      }
       Future<bool> commitPatch(Bookmark patched) =>
           unified.runReadWriteScope(() async {
             if (!canCommit() || await unified.read(current.id) != current) {
@@ -1106,16 +1153,18 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
               )
             : current.metadata.withMissingCoverFrom(summary);
         Bookmark patched = current.copyWith(metadata: updated);
-        if (patched is LegacyRelatedGroupBookmark && relatedOrder != null)
+        if (patched is LegacyRelatedGroupBookmark && relatedOrder != null) {
           patched = patched.copyWith(preferredOrder: () => relatedOrder);
+        }
         if (patched == current || !canCommit()) return false;
         return commitPatch(patched);
       }
       if (current is! ContentGroupBookmark ||
           (!replaceExisting &&
               current.summary.cover?.visibility?.tagCoverage ==
-                  MetadataCoverage.complete))
+                  MetadataCoverage.complete)) {
         return false;
+      }
       final media = summary.cover;
       final thumbnail = media?.thumbnail ?? summary.coverUrl;
       if (thumbnail == null || !canCommit()) return false;
@@ -1200,19 +1249,22 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
           (p) => p.identity == summary.identity && p.localId == summary.localId,
         )
         .firstOrNull;
-    if (existing == null || canCommit?.call() == false)
+    if (existing == null || canCommit?.call() == false) {
       throw StateError('Bookmark changed during refresh');
+    }
     if (unified != null) {
       final id = existing.bookmarkId ?? int.tryParse(existing.localId);
       final current = id == null ? null : await unified.read(id);
       if (current == null ||
-          (expectedRecord != null && current != expectedRecord))
+          (expectedRecord != null && current != expectedRecord)) {
         throw StateError('Bookmark changed during refresh');
+      }
       final mirrors = storage is BookmarkMirrorReader
           ? await (storage as BookmarkMirrorReader).readMirrorState()
           : const BookmarkMirrorState.empty();
-      if (existing.groupIds.any(mirrors.isReceived))
+      if (existing.groupIds.any(mirrors.isReceived)) {
         throw const BookmarkMirrorReadOnly();
+      }
       var patched = collectionRecordForSave(
         summary.withGroups(existing.groupIds, addedAt: existing.addedAt),
         id: current.id,
@@ -1234,8 +1286,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
       await withBookmarkCommitGuard(
         () => unified.commitOrganization(records: [patched]),
         () {
-          if (canCommit?.call() == false)
+          if (canCommit?.call() == false) {
             throw StateError('Bookmark reader changed');
+          }
         },
       );
       return;
@@ -1259,13 +1312,59 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
 
   Future<void> refresh() => _serialize(_reload);
 
+  /// Use the initial load when it is already rebuilding the library.
+  Future<void> refreshWithProgress([BookmarkLibraryProgress? listener]) async {
+    if (listener != null) _libraryProgressListeners.add(listener);
+    try {
+      listener?.call(BookmarkLibraryLoadPhase.reading, 0, null);
+      if (state.isLoading) {
+        final loaded = await future;
+        final store = unifiedBookmarkStorage(await bookmarkRepository);
+        if (store == null || loaded.revision == await store.readRevision()) {
+          return;
+        }
+      }
+      // The transfer already committed. Reload directly under the coordinator
+      // so mutation admission does not also rebuild the stale snapshot.
+      await _withStorageSession(_reload);
+    } finally {
+      if (listener != null) _libraryProgressListeners.remove(listener);
+    }
+  }
+
+  Future<void> applyMirrorSeenState(
+    UnifiedBookmarkStore source,
+    int previousRevision,
+    int revision,
+    BookmarkMirrorState mirrors,
+  ) => _withStorageSession(() async {
+    final current = await _librarySnapshot;
+    final store = unifiedBookmarkStorage(await bookmarkRepository);
+    if (!identical(source, store)) return;
+    final persisted = await source.readRevision();
+    if (current.revision == revision &&
+        current.mirrors.epoch == mirrors.epoch) {
+      return;
+    }
+    if (current.revision != previousRevision || persisted != revision) {
+      await _reload();
+      return;
+    }
+    _publishLibrary(current.withMirrors(mirrors, revision: revision));
+  });
+
   Future<T> _serialize<T>(
     Future<T> Function() operation, {
     bool publishHydration = true,
-  }) async {
-    if (_storageSession != null) {
-      return operation();
-    }
+  }) {
+    if (_storageSession != null) return Future.sync(operation);
+    return _withStorageSession(
+      () => _serializeLocally(operation, publishHydration: publishHydration),
+    );
+  }
+
+  Future<T> _withStorageSession<T>(Future<T> Function() operation) async {
+    if (_storageSession != null) return operation();
     final coordinator = ref.read(dataMutationCoordinatorProvider);
     // Provider initialization reads the durable repository in its own zone.
     // Finish it before taking the same coordinator for a mutation, otherwise
@@ -1299,10 +1398,7 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
             return runZoned(
               () async {
                 try {
-                  return await _serializeLocally(
-                    operation,
-                    publishHydration: publishHydration,
-                  );
+                  return await operation();
                 } finally {
                   session.active = false;
                 }
@@ -1374,7 +1470,10 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
   Future<void> _reload() async {
     _mutation?.invalidate();
     try {
-      final next = await (await _service).load();
+      final next = await (await _service).load(
+        onProgress: _reportLibraryProgress,
+      );
+      _reportLibraryProgress(BookmarkLibraryLoadPhase.publishing, 0, null);
       await _pruneGroupModes(next);
       _discardRestoredRemovalUndo(next);
       _publishLibrary(next);
@@ -1520,10 +1619,10 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
     bool readerCurrent(int id) {
       final access = readers[id];
       return access != null &&
-          ref
+          (ref
                   .read(contentAccessContextProvider(access.key))
-                  ?.hasSameAuthorization(access) ==
-              true;
+                  ?.hasSameAuthorization(access) ??
+              false);
     }
 
     // Network requests and backoff must not hold the global write lock. Each
@@ -1533,8 +1632,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
         library: await _service,
         recovery: recovery,
         commitRecovered: (bookmark, post, codec) => _serialize(() async {
-          if (cancellation.cancelled || !readerCurrent(bookmark.id))
+          if (cancellation.cancelled || !readerCurrent(bookmark.id)) {
             return false;
+          }
           final currentState = await _librarySnapshot;
           final current = currentState.bookmarksById[bookmark.id];
           // A deletion, replacement, recovery reload or newer snapshot supersedes
@@ -1555,8 +1655,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
               dataCodec: codec,
             ),
             () {
-              if (cancellation.cancelled || !readerCurrent(bookmark.id))
+              if (cancellation.cancelled || !readerCurrent(bookmark.id)) {
                 throw StateError('Bookmark reader revoked');
+              }
             },
           );
           _pendingHydration[upgraded.id] = upgraded;
@@ -1583,10 +1684,11 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
         resolveReader: (bookmark) async {
           final target = BookmarkReaderRequest(bookmark.post.origin);
           final profile = selectBookmarkReadProfile(target, configs);
-          if (profile != null)
+          if (profile != null) {
             await ref.read(blacklistTagsProvider(profile.filter).future);
-          else
+          } else {
             await ref.read(globalBlacklistedTagsProvider.future);
+          }
           final access = ref.read(bookmarkReadAccessProvider(target));
           if (access != null) readers[bookmark.id] = access;
           return access?.config;
@@ -1651,8 +1753,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
         dataCodec: codec,
       ),
       () {
-        if (canUpgrade?.call() == false)
+        if (canUpgrade?.call() == false) {
           throw StateError('Bookmark recovery revoked');
+        }
       },
     );
     await _publishCommittedMutation();
@@ -1818,6 +1921,42 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
     return group;
   });
 
+  Future<({BookmarkLibraryState library, List<int> createdIds})>
+  writeLookupGroups({
+    required List<BookmarkGroup> newGroups,
+    required Map<String, String?> existingParents,
+    required Map<String, List<Either<BookmarkGroupWriteMember, Post>>> members,
+    ProcessedLookupBookmarks? processed,
+    void Function()? beforeCommit,
+  }) => withBookmarkCommitGuard(
+    () => _serialize(() async {
+      final service = await _service;
+      final drafts = <String, List<BookmarkGroupWriteMember>>{};
+      for (final entry in members.entries) {
+        drafts[entry.key] = [
+          for (final member in entry.value)
+            await member.match<FutureOr<BookmarkGroupWriteMember>>(
+              (record) => record,
+              (post) async => (
+                record: await _prepareBookmark(BooruConfig.empty.auth, post),
+                isDraft: true,
+              ),
+            ),
+        ];
+      }
+      beforeCommit?.call();
+      final createdIds = await service.writeGroupBatch(
+        newGroups: newGroups,
+        existingParents: existingParents,
+        members: drafts,
+        processed: processed,
+      );
+      await _publishCommittedMutation();
+      return (library: await _librarySnapshot, createdIds: createdIds);
+    }),
+    beforeCommit,
+  );
+
   Future<BookmarkGroup> duplicateGroup(String groupId, String name) =>
       _serialize(() async {
         final service = await _service;
@@ -1825,11 +1964,12 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
         final source = (await repository.getGroup(groupId))!;
         var group = await service.duplicateGroup(groupId, name);
         try {
-          if (source.folderId != null)
+          if (source.folderId != null) {
             await service.moveFolderItems(
               groupIds: {group.id},
               destination: source.folderId,
             );
+          }
         } catch (_) {
           await repository.deleteGroup(group.id);
           rethrow;
@@ -2096,8 +2236,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
         [bookmark],
         groupId ?? defaultBookmarkGroupId,
       );
-      if (removal.removedCount > 0)
+      if (removal.removedCount > 0) {
         await _rememberManualGroup(groupId ?? defaultBookmarkGroupId);
+      }
       await _publishCommittedMutation();
       _recordRemoval(removal);
       onRemoved?.call(removal);
@@ -2174,8 +2315,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
     final repository = await bookmarkGroupRepository;
     final targetId = groupId ?? defaultBookmarkGroupId;
     final previous = await repository.getGroup(targetId);
-    if (previous == null)
+    if (previous == null) {
       throw StateError('The bookmark group no longer exists');
+    }
     final oldPools = await repository.getPoolBookmarks();
     final result = await _addPostsToGroup(config, posts, groupId);
     var poolCount = 0;
@@ -2198,11 +2340,12 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
       } catch (e) {
         errors.add(e);
       }
-      if (errors.isNotEmpty)
+      if (errors.isNotEmpty) {
         throw BookmarkLibraryRollbackException(
           operationError: error,
           rollbackErrors: errors,
         );
+      }
       Error.throwWithStackTrace(error, stack);
     }
     if (manual && result.changedCount + poolCount > 0) {
@@ -2270,11 +2413,12 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
       parentGroupId: service.unifiedStore == null ? parentGroupId : parent,
     );
     try {
-      if (service.unifiedStore == null && folderId != null)
+      if (service.unifiedStore == null && folderId != null) {
         await (await _service).moveFolderItems(
           groupIds: {group.id},
           destination: folderId,
         );
+      }
     } catch (_) {
       await (await bookmarkGroupRepository).deleteGroup(group.id);
       rethrow;
@@ -2319,8 +2463,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
       }
       Error.throwWithStackTrace(error, stackTrace);
     }
-    if (result.changedCount + addedPools > 0)
+    if (result.changedCount + addedPools > 0) {
       await _rememberManualGroup(group.id);
+    }
     await _publishCommittedMutation();
     return (group: group, addedCount: result.changedCount + addedPools);
   });
@@ -2348,7 +2493,7 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
       final bookmark = current.hasUnifiedRecords
           ? current.storedBookmarkForPost(post)
           : current.bookmarkForPost(post, fallbackBooruId: config.booruIdHint);
-      final Object selectionKey = current.hasUnifiedRecords
+      final selectionKey = current.hasUnifiedRecords
           ? bookmark == null
                 ? (identity, post.origin.booruType)
                 : ('saved', bookmark.id)
@@ -2582,8 +2727,8 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
                             )),
                           )
                           .asData
-                          ?.value ==
-                      true,
+                          ?.value ??
+                      false,
                 );
           } catch (_) {
             // Container/provider disposal revokes pending work too.
@@ -2646,7 +2791,9 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
         }
       }
     } finally {
-      for (final subscription in subscriptions) subscription.close();
+      for (final subscription in subscriptions) {
+        subscription.close();
+      }
     }
   }
 
@@ -2726,7 +2873,7 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
         dataCodec: capability?.codec,
       ),
       post: post,
-      postId: post.id,
+      postId: post.origin.booruType == BooruType.localMedia ? null : post.id,
       sourceUrl: sourceConfig == null
           ? ''
           : ref.read(postLinkGeneratorProvider(sourceConfig)).getLink(post),
@@ -2860,5 +3007,5 @@ final class _BookmarkStorageSession {
   final BookmarkRepository repository;
   final BookmarkGroupRepository groups;
   BookmarkLibraryState snapshot;
-  bool active = true;
+  var active = true;
 }

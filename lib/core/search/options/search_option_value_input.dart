@@ -3,9 +3,13 @@ import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../../boorus/rule34video/search/options.dart';
 import '../../configs/config/types.dart';
+import '../../posts/filter/src/types/post_media_filter.dart';
+import 'media_format_catalog.dart';
 import 'entity_suggestions.dart';
 import 'labels.dart';
+import 'media_search_option.dart';
 import 'search_modal_back_handler.dart';
 import 'search_option.dart';
 import 'search_option_choices.dart';
@@ -17,12 +21,14 @@ class SearchOptionValueInput extends StatefulWidget {
     required this.value,
     required this.onChanged,
     this.config,
+    this.availableFormats,
     super.key,
   });
   final SearchOption option;
   final String value;
   final ValueChanged<String> onChanged;
   final BooruConfigAuth? config;
+  final Set<OriginalMediaFormat>? availableFormats;
   @override
   State<SearchOptionValueInput> createState() => _SearchOptionValueInputState();
 }
@@ -99,7 +105,7 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
     _unit = firstUnit;
     _lastUnit = lastUnit;
     if (widget.option.choices.any((choice) => choice.value == value) &&
-        RegExp(r'^[a-z_]+$').hasMatch(value)) {
+        RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*$').hasMatch(value)) {
       _special = value;
     }
   }
@@ -148,7 +154,13 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
 
   Widget _field(TextEditingController controller, {bool last = false}) {
     final option = widget.option;
+    final label = option is MediaSearchOption
+        ? context.t.search_options.seconds
+        : context.t.search_options.value;
     return KurumiTextField(
+      key: option is MediaSearchOption
+          ? ValueKey(last ? 'media-maximum' : 'media-minimum')
+          : null,
       controller: controller,
       autocorrect: false,
       keyboardType: switch (option.input) {
@@ -165,9 +177,7 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
         _ => TextInputType.text,
       },
       decoration: InputDecoration(
-        labelText: _between
-            ? '${last ? '≤' : '≥'} ${context.t.search_options.value}'
-            : context.t.search_options.value,
+        labelText: _between ? '${last ? '≤' : '≥'} $label' : label,
         suffixIcon: option.input == SearchOptionInput.date
             ? IconButton(
                 tooltip: context.t.search_options.choose_date,
@@ -182,6 +192,9 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
 
   String _unitLabel(String unit) => switch (unit) {
     'h' => context.t.search_options.hours,
+    'min' => context.t.search_options.minutes,
+    's' when widget.option is Rule34VideoDurationOption =>
+      context.t.search_options.seconds,
     'd' => context.t.search_options.days,
     'w' => context.t.search_options.weeks,
     'mo' => context.t.search_options.months,
@@ -211,6 +224,42 @@ class _SearchOptionValueInputState extends State<SearchOptionValueInput> {
   Widget build(BuildContext context) {
     final option = widget.option;
     final t = context.t.search_options;
+    if (option is Rule34VideoTypesOption ||
+        (option is MediaSearchOption && option.isMultiSelect)) {
+      final selected = _value.isEmpty || _value == 'all'
+          ? <String>{}
+          : _value.split(',').toSet();
+      final choices = option is MediaSearchOption
+          ? option.choicesFor({
+              ...widget.availableFormats ??
+                  (widget.config == null
+                      ? commonMediaFormats
+                      : mediaFormatsFor(widget.config!.booruType)),
+              ...selected.map(OriginalMediaFormat.fromExtension).nonNulls,
+            })
+          : option.choices;
+      return SearchOptionChoices(
+        children: [
+          for (final choice in choices)
+            FilterChip(
+              label: Text(searchOptionChoiceLabel(context, choice)),
+              selected: choice.value == 'all'
+                  ? selected.isEmpty
+                  : selected.contains(choice.value),
+              onSelected: (checked) => _change(() {
+                if (choice.value == 'all') {
+                  selected.clear();
+                } else if (checked) {
+                  selected.add(choice.value);
+                } else {
+                  selected.remove(choice.value);
+                }
+                _load(selected.isEmpty ? 'all' : selected.join(','));
+              }),
+            ),
+        ],
+      );
+    }
     if (option.input == SearchOptionInput.choice) {
       return SearchOptionChoices(
         children: [

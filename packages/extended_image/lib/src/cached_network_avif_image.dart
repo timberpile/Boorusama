@@ -8,6 +8,7 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_libavif/flutter_libavif.dart';
 import 'package:retriable/retriable.dart';
 
+import 'image_fetcher.dart';
 import 'pending_image_cache_write.dart';
 
 @immutable
@@ -23,6 +24,7 @@ class CustomCachedNetworkAvifImageProvider
     this.cacheKey,
     this.cacheMaxAge,
     this.cacheManager,
+    this.onBytes,
     this.cache = true,
     super.cacheWidth,
     super.cacheHeight,
@@ -32,6 +34,7 @@ class CustomCachedNetworkAvifImageProvider
   final String url;
   final Map<String, String> headers;
   final ImageCacheManager? cacheManager;
+  final ImageBytesObserver? onBytes;
   final bool cache;
   final Dio dio;
   final CancelToken? cancelToken;
@@ -75,7 +78,6 @@ class CustomCachedNetworkAvifImageProvider
       customKey: this.cacheKey,
     );
 
-    PendingImageCacheWrite? write;
     try {
       Uint8List? cachedBytes;
       try {
@@ -86,26 +88,26 @@ class CustomCachedNetworkAvifImageProvider
         // Cache read/admission failures cannot prevent network pixels.
       }
       if (cachedBytes != null) {
+        onBytes?.call(cachedBytes, null);
         return cachedBytes;
       }
 
-      Future<Uint8List> readNetwork(CancelToken transportToken) async {
+      Future<SharedImageResult> readNetwork(CancelToken transportToken) async {
+        PendingImageCacheWrite? write;
         try {
           if (manager != null) {
             write = await PendingImageCacheWrite.begin(manager, cacheKey!);
           }
 
-          final resolved = Uri.base.resolve(url);
-          final response = await tryGetResponse<List<int>>(
-            resolved,
+          CompletedMediaTransfer? transfer;
+          final bytes = await ImageFetcher.fetchImageBytes(
+            url: url,
             dio: dio,
             cancelToken: transportToken,
             fetchStrategy: fetchStrategy,
-            options: Options(
-              responseType: ResponseType.bytes,
-              extra: const {'boorusama.request.media': true},
-              headers: headers,
-            ),
+            headers: headers,
+            printError: false,
+            onBytes: (_, value) => transfer = value,
             onReceiveProgress: (count, total) {
               if (!chunkEvents.isClosed && total >= 0) {
                 chunkEvents.add(
@@ -118,40 +120,30 @@ class CustomCachedNetworkAvifImageProvider
             },
           );
 
-          if (response == null || response.data == null) {
-            throw StateError('Failed to load $url: Empty response');
+          if (!transportToken.isCancelled) {
+            await write?.save(bytes, transfer: transfer);
           }
-
-          final bytes = Uint8List.fromList(response.data!);
-          if (bytes.isEmpty) {
-            throw StateError('$url is empty and cannot be decoded.');
-          }
-
-          if (!transportToken.isCancelled) await write?.save(bytes);
-          return bytes;
+          return (bytes: bytes, transfer: transfer);
         } finally {
           await write?.abort();
         }
       }
 
-      if (manager == null) return await readNetwork(requestCancelToken);
-      final bytes = await SharedImageRead.run(
-        dio: dio,
-        manager: manager,
-        key: cacheKey!,
-        headers: headers,
-        owner: requestCancelToken,
-        load: readNetwork,
-      );
-      if (bytes == null) throw StateError('Empty shared AVIF response');
-      return bytes;
-    } on DioException catch (error) {
-      if (error.type == DioExceptionType.cancel) {
-        throw StateError('User canceled request $url.');
+      final result = manager == null
+          ? await readNetwork(requestCancelToken)
+          : await SharedImageRead.run(
+              dio: dio,
+              manager: manager,
+              key: cacheKey!,
+              headers: headers,
+              owner: requestCancelToken,
+              load: readNetwork,
+            );
+      if (!requestCancelToken.isCancelled) {
+        onBytes?.call(result.bytes, result.transfer);
       }
-      throw StateError('Failed to load $url: $error');
+      return result.bytes;
     } finally {
-      await write?.abort();
       if (!chunkEvents.isClosed) {
         unawaited(chunkEvents.close());
       }

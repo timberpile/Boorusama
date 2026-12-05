@@ -35,6 +35,7 @@ class DioExtendedNetworkImageProvider
     this.cacheMaxAge,
     this.fetchStrategy,
     this.cacheManager,
+    this.onBytes,
   });
 
   /// The [Dio] client that'll be used to make image fetch requests.
@@ -88,6 +89,7 @@ class DioExtendedNetworkImageProvider
 
   /// Custom cache manager for caching images
   final ImageCacheManager? cacheManager;
+  final ImageBytesObserver? onBytes;
 
   @override
   int get retries => fetchStrategy?.maxAttempts ?? 3;
@@ -152,7 +154,7 @@ class DioExtendedNetworkImageProvider
       if (!chunkEvents.isClosed) await chunkEvents.close();
     }
     if (bytes == null) {
-      return Future<ui.Codec>.error(StateError('Failed to load $url.'));
+      throw StateError('Empty shared image response: $url');
     }
 
     return instantiateImageCodec(bytes, decode);
@@ -185,65 +187,71 @@ class DioExtendedNetworkImageProvider
     }
 
     if (cachedBytes != null && cachedBytes.isNotEmpty) {
+      onBytes?.call(cachedBytes, null);
       return cachedBytes;
     }
 
-    try {
-      return await SharedImageRead.run(
-        dio: dio,
-        manager: manager,
-        key: effectiveCacheKey,
-        headers: headers,
-        owner: cancelToken,
-        load: (sharedToken) async {
-          final write = await PendingImageCacheWrite.begin(
-            manager,
-            effectiveCacheKey,
+    final result = await SharedImageRead.run(
+      dio: dio,
+      manager: manager,
+      key: effectiveCacheKey,
+      headers: headers,
+      owner: cancelToken,
+      load: (sharedToken) async {
+        final write = await PendingImageCacheWrite.begin(
+          manager,
+          effectiveCacheKey,
+        );
+        try {
+          CompletedMediaTransfer? transfer;
+          final bytes = await ImageFetcher.fetchImageBytes(
+            url: url,
+            dio: dio,
+            headers: headers,
+            fetchStrategy: fetchStrategy,
+            cancelToken: sharedToken,
+            printError: printError,
+            onBytes: (_, value) => transfer = value,
+            onReceiveProgress: chunkEvents == null
+                ? null
+                : (received, total) {
+                    if (!chunkEvents.isClosed && total >= 0) {
+                      chunkEvents.add(
+                        ImageChunkEvent(
+                          cumulativeBytesLoaded: received,
+                          expectedTotalBytes: total,
+                        ),
+                      );
+                    }
+                  },
           );
-          try {
-            final bytes = await ImageFetcher.fetchImageBytes(
-              url: url,
-              dio: dio,
-              headers: headers,
-              fetchStrategy: fetchStrategy,
-              cancelToken: sharedToken,
-              printError: printError,
-              onReceiveProgress: chunkEvents == null
-                  ? null
-                  : (received, total) {
-                      if (!chunkEvents.isClosed && total >= 0)
-                        chunkEvents.add(
-                          ImageChunkEvent(
-                            cumulativeBytesLoaded: received,
-                            expectedTotalBytes: total,
-                          ),
-                        );
-                    },
-            );
-            if (bytes.isNotEmpty && !sharedToken.isCancelled)
-              await write.save(bytes);
-            return bytes;
-          } finally {
-            await write.abort();
+          if (bytes.isNotEmpty && !sharedToken.isCancelled) {
+            await write.save(bytes, transfer: transfer);
           }
-        },
-      );
-    } catch (_) {
-      return null;
+          return (bytes: bytes, transfer: transfer);
+        } finally {
+          await write.abort();
+        }
+      },
+    );
+    if (cancelToken?.isCancelled != true) {
+      onBytes?.call(result.bytes, result.transfer);
     }
+    return result.bytes;
   }
 
-  Future<Uint8List?> _loadNetwork(
+  Future<Uint8List> _loadNetwork(
     StreamController<ImageChunkEvent>? chunkEvents,
   ) async {
     try {
-      final bytes = await ImageFetcher.fetchImageBytes(
+      return await ImageFetcher.fetchImageBytes(
         url: url,
         dio: dio,
         headers: headers,
         fetchStrategy: fetchStrategy,
         cancelToken: cancelToken,
         printError: printError,
+        onBytes: onBytes,
         onReceiveProgress: chunkEvents != null
             ? (count, total) {
                 if (!chunkEvents.isClosed && total >= 0) {
@@ -257,10 +265,6 @@ class DioExtendedNetworkImageProvider
               }
             : null,
       );
-
-      return bytes;
-    } catch (e) {
-      return null;
     } finally {
       await chunkEvents?.close();
     }
@@ -269,7 +273,13 @@ class DioExtendedNetworkImageProvider
   @override
   Future<Uint8List?> getNetworkImageData({
     StreamController<ImageChunkEvent>? chunkEvents,
-  }) => _fetchImageBytes(chunkEvents);
+  }) async {
+    try {
+      return await _fetchImageBytes(chunkEvents);
+    } catch (_) {
+      return null;
+    }
+  }
 
   Object? get _cacheDomain => switch (cacheManager) {
     ManagedImageCacheManager(:final cacheDomain) => cacheDomain,

@@ -18,6 +18,9 @@ final class ExportRequest {
   final bool includeCredentials;
   final Map<String, ImportAction> recommendedActions;
   final Map<String, Map<String, ImportAction>> itemRecommendedActions;
+
+  bool get containsCredentials =>
+      selection.mode == ExportSelectionMode.full || includeCredentials;
 }
 
 class ExportService {
@@ -31,7 +34,10 @@ class ExportService {
   final ExportPackageWriter writer;
   final String appVersion;
 
-  Future<String> createPackage(ExportRequest request) async {
+  Future<String> createPackage(ExportRequest request) async =>
+      writer.write(await buildPackage(request), request.outputPath);
+
+  Future<ExportPackageBuild> buildPackage(ExportRequest request) async {
     final currentSources = {
       for (final source in sources()) source.id: source,
     };
@@ -43,9 +49,8 @@ class ExportService {
     final selected = [
       for (final id in selectedIds) currentSources[id]!,
     ]..sort((a, b) => a.priority.compareTo(b.priority));
-    final includeCredentials =
-        request.selection.mode == ExportSelectionMode.full ||
-        request.includeCredentials;
+    final full = request.selection.mode == ExportSelectionMode.full;
+    final includeCredentials = request.containsCredentials;
     final snapshots = <ExportSourceSnapshot>[];
     final sourceSelections = <String, ExportNodeSelection>{};
     for (final source in selected) {
@@ -62,26 +67,26 @@ class ExportService {
         ),
       );
     }
-    return writer.write(
-      ExportPackageBuild(
-        createdAt: DateTime.now().toUtc(),
-        appVersion: appVersion,
-        preset: request.selection.mode,
-        containsCredentials: includeCredentials,
-        sources: snapshots.map((snapshot) {
-          final payload = snapshot.toPackageBuild();
-          return ExportPackageSourceBuild(
-            id: payload.id,
-            schemaVersion: payload.schemaVersion,
-            selection: sourceSelections[payload.id],
-            recommendedAction: request.recommendedActions[payload.id],
-            itemRecommendedActions:
-                request.itemRecommendedActions[payload.id] ?? const {},
-            parts: payload.parts,
-          );
-        }).toList(),
-      ),
-      request.outputPath,
+    return ExportPackageBuild(
+      createdAt: DateTime.now().toUtc(),
+      appVersion: appVersion,
+      preset: request.selection.mode,
+      containsCredentials: includeCredentials,
+      sources: snapshots.map((snapshot) {
+        final payload = snapshot.toPackageBuild();
+        return ExportPackageSourceBuild(
+          id: payload.id,
+          schemaVersion: payload.schemaVersion,
+          selection: sourceSelections[payload.id],
+          recommendedAction: full
+              ? ImportAction.replace
+              : request.recommendedActions[payload.id],
+          itemRecommendedActions:
+              request.itemRecommendedActions[payload.id] ?? const {},
+          parts: payload.parts,
+          prepareParts: payload.prepareParts,
+        );
+      }).toList(),
     );
   }
 }

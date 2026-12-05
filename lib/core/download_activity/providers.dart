@@ -46,6 +46,7 @@ class ImmediateDownloadActivitiesNotifier
         thumbnailUrl: thumbnailUrl,
         completedAt: now,
         completionSource: source,
+        ownsCompletionNotification: true,
       ),
       DownloadSkipped(:final info) => DownloadActivity(
         id: info.id,

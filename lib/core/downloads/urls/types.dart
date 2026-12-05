@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 
 // Package imports:
 import 'package:equatable/equatable.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
 import '../../posts/post/types.dart';
@@ -47,6 +48,13 @@ abstract interface class ExactVideoUrlExtractor {
 
 abstract interface class DownloadSourceProvider {
   List<DownloadSource> getDownloadSources(BuildContext context, Post post);
+}
+
+abstract interface class ReactiveDownloadSourceProvider
+    implements DownloadSourceProvider {
+  /// Null means availability is unknown. An empty list means the source has
+  /// confirmed the post has no downloadable renditions.
+  List<DownloadSource>? watchDownloadSources(WidgetRef ref, Post post);
 }
 
 class DownloadSource extends Equatable {

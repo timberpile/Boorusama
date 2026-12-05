@@ -1,4 +1,8 @@
+import '../../../../../boorus/rule34video/search/query.dart';
+import '../../../../../boorus/rule34video/client_provider.dart';
+import '../../../../../boorus/rule34video/rule34video_repository.dart';
 import 'following_topic_config_provider.dart';
+import 'following_topic_refresh_source_provider.dart';
 import '../../../../groups/folder_tree.dart';
 import '../../../../settings/providers.dart';
 
@@ -18,6 +22,7 @@ import '../../../../http/client/providers.dart';
 
 // Project imports:
 import '../../../../../foundation/data_mutation_coordinator.dart';
+import '../../../../boorus/booru/types.dart';
 import '../../../../boorus/engine/providers.dart';
 import '../../../../bookmarks/src/providers/pool_bookmark_provider.dart';
 import '../../../../configs/manage/providers.dart';
@@ -118,7 +123,7 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
   var _disposed = false;
   List<TopicFeed> _feeds = const [];
   var _organization = TopicOrganization(folders: const []);
-  FollowingMirrorState _mirrors = const FollowingMirrorState.empty();
+  var _mirrors = const FollowingMirrorState.empty();
 
   @override
   Future<FollowingTopicsState> build() async {
@@ -136,7 +141,8 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
         ? await (repository as FollowingMirrorStore).readMirrorSnapshot()
         : null;
     _mirrors = mirror?.mirrors ?? const FollowingMirrorState.empty();
-    _organization = mirror?.organization ?? await repository.getOrganization();
+    _organization =
+        mirror?.visibleOrganization ?? await repository.getOrganization();
     return _snapshot(mirror?.topics ?? await repository.getAll());
   }
 
@@ -146,11 +152,24 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
   SearchRefreshService _service(FollowingTopicRepository repository) =>
       _refreshService ??
       SearchRefreshService(
+        resolveRule34VideoNames: (config, query) =>
+            Rule34VideoQuery.resolveNames(
+              query,
+              (kind, name) => ref
+                  .read(rule34VideoClientProvider(config.auth))
+                  .suggest(
+                    kind: kind,
+                    query: name,
+                    cancelToken: ApiRequestContext.current().cancelToken,
+                  ),
+            ),
         repository: repository,
         resolvePostRepository: (config) =>
             ref.read(originAwarePostRepoProvider(config)),
         resolveSeriesCapability: (config) =>
             ref.read(poolBookmarkCapabilityProvider(config)),
+        resolveGallerySource: (config) =>
+            ref.read(followingTopicGalleryRefreshSourceProvider(config)),
         resolvePostDataCodec: (config) => ref
             .read(booruEngineRegistryProvider)
             .getPostCapability(config.auth.booruType)
@@ -245,11 +264,11 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
       for (final id in feed.sourceIds)
         if (searches[id] case final search?) search.query,
     ];
-    final known = existing.map(normalizeSearchIdentity).toSet();
-    final additions = [
-      for (final query in parseBulkSearchQueries(rawQueries))
-        if (known.add(normalizeSearchIdentity(query))) query,
-    ];
+    final additions = parseBulkSearchQueries(
+      rawQueries,
+      literal: _rule34VideoTopicProfile(feed.profileId),
+      existing: existing,
+    );
     if (additions.isEmpty) return 0;
     _validateFeedQueries(feed.profileId, additions);
     await repository.saveFeed(
@@ -275,15 +294,16 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
       throw StateError('Folder not found');
     }
     final destinationIds = organization.directIds(folderId).toSet();
-    final known = {
-      for (final search in await repository.getAll())
-        if (search.profileId == profileId && destinationIds.contains(search.id))
-          normalizeSearchIdentity(search.query),
-    };
-    final additions = [
-      for (final query in parseBulkSearchQueries(rawQueries))
-        if (known.add(normalizeSearchIdentity(query))) query,
-    ];
+    final additions = parseBulkSearchQueries(
+      rawQueries,
+      literal: _rule34VideoTopicProfile(profileId),
+      existing: [
+        for (final search in await repository.getAll())
+          if (search.profileId == profileId &&
+              destinationIds.contains(search.id))
+            search.query,
+      ],
+    );
     if (additions.isEmpty) return 0;
 
     final created = <String>[];
@@ -366,21 +386,17 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
     };
     final identity = normalizeSearchIdentity(query);
     if (identity.isEmpty) throw const FormatException('Empty feed query');
+    final literal = _rule34VideoTopicProfile(profileId);
+    bool matches(String item) => literal
+        ? sameRule34VideoFollowQuery(item, query)
+        : normalizeSearchIdentity(item) == identity;
     final queries = [
       for (final id in feed.sourceIds)
         if (byId[id] case final search?) search.query,
     ];
     final updated = following
-        ? {
-            ...queries,
-            if (!queries.any(
-              (item) => normalizeSearchIdentity(item) == identity,
-            ))
-              query,
-          }.toList()
-        : queries
-              .where((item) => normalizeSearchIdentity(item) != identity)
-              .toList();
+        ? [...queries, if (!queries.any(matches)) query]
+        : queries.where((item) => !matches(item)).toList();
     if (updated.length == queries.length) return feed;
     if (updated.isEmpty) {
       await repository.deleteFeed(feed.id);
@@ -467,6 +483,7 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
             .where(
               (s) =>
                   sourceIds.contains(s.id) &&
+                  !_hasGalleryRefresh(s.id) &&
                   (folderFeed || s.profileId == feed.profileId),
             )
             .toList()
@@ -562,15 +579,16 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
   Future<void> deleteFeed(String id) =>
       runSerializedMutation((repository) => repository.deleteFeed(id));
 
-  Future<void> markFeedRead(String id) =>
-      runSerializedMutation((repository) async {
-        final feed = (await repository.getFeeds())
-            .where((feed) => feed.id == id)
-            .firstOrNull;
-        for (final sourceId in feed?.sourceIds ?? const <String>[]) {
-          await repository.markRead(sourceId);
-        }
-      });
+  Future<void> markFeedRead(String id) => runSerializedMutation((
+    repository,
+  ) async {
+    final feed = (await repository.getFeeds())
+        .where((feed) => feed.id == id)
+        .firstOrNull;
+    for (final sourceId in feed?.sourceIds ?? const <String>[]) {
+      if (!_hasGalleryRefresh(sourceId)) await repository.markRead(sourceId);
+    }
+  });
 
   Future<void> initializeUnifiedFollowing() async {
     final settings = ref.read(settingsProvider).searchRefresh;
@@ -602,8 +620,29 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
     (repository) => repository.ensureFolderFeed(
       folderId,
       fallbackProfileId: ref.read(booruConfigProvider).firstOrNull?.id,
+      excludedSourceIds: {
+        for (final id in state.requireValue.organization.recursiveIds(folderId))
+          if (_hasGalleryRefresh(id)) id,
+      },
     ),
   );
+
+  bool _hasGalleryRefresh(String topicId) {
+    final topic = state.valueOrNull?.topics
+        .where((item) => item.id == topicId)
+        .firstOrNull;
+    if (topic == null) return false;
+    final sourceType =
+        _mirrors.owners[topicId]?.profile?['booruType'] ??
+        topic.localSource?.booruType;
+    if (sourceType != null) return sourceType == BooruType.nhentai.name;
+    final config = ref
+        .read(booruConfigProvider)
+        .firstWhereOrNull((item) => item.id == topic.profileId);
+    return config != null &&
+        ref.read(followingTopicGalleryRefreshSourceProvider(config.auth)) !=
+            null;
+  }
 
   Future<void> clearFolderFeedCache(String folderId) => runSerializedMutation(
     (repository) => repository.clearFolderFeedCache(folderId),
@@ -647,6 +686,15 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
   }) => _mutate((repository) async {
     if (maxPosts != null && maxPosts < 1) {
       throw ArgumentError.value(maxPosts, 'maxPosts', 'Must be positive');
+    }
+    if (repository is FollowingReceivedFolderFeedStore &&
+        state.requireValue.mirrors.isReceived(folderId)) {
+      return (repository as FollowingReceivedFolderFeedStore)
+          .setReceivedFolderFeedOptions(
+            folderId,
+            enabled: enabled,
+            maxPosts: maxPosts,
+          );
     }
     final organization = await repository.getOrganization();
     if (!organization.folders.any((folder) => folder.id == folderId)) {
@@ -769,8 +817,9 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
     int newIndex,
   ) => _mutate((repository) async {
     final organization = await repository.getOrganization();
-    if (folderId != null && _mirrors.isReceived(folderId))
+    if (folderId != null && _mirrors.isReceived(folderId)) {
       throw const FollowingMirrorReadOnly();
+    }
     final ids =
         (folderId == null
                 ? organization.homeSearchIds.toList()
@@ -852,8 +901,9 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
     String? parentId,
   }) => _mutate((repository) async {
     final organization = await repository.getOrganization();
-    if (parentId != null && _mirrors.isReceived(parentId))
+    if (parentId != null && _mirrors.isReceived(parentId)) {
       throw const FollowingMirrorReadOnly();
+    }
     final siblings = organization.tree
         .children(parentId)
         .where((f) => !_mirrors.isReceived(f.id));
@@ -980,7 +1030,9 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
           (search) =>
               destinationIds.contains(search.id) &&
               search.profileId == profileId &&
-              normalizeSearchIdentity(search.query) == identity,
+              (_rule34VideoTopicProfile(profileId)
+                  ? sameRule34VideoFollowQuery(search.query, query)
+                  : normalizeSearchIdentity(search.query) == identity),
         )
         .firstOrNull;
     final topic = switch (existing) {
@@ -1055,7 +1107,9 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
       final topic = topics[placement.itemId];
       if (topic != null &&
           topic.profileId == profileId &&
-          normalizeSearchIdentity(topic.query) == identity) {
+          (_rule34VideoTopicProfile(profileId)
+              ? sameRule34VideoFollowQuery(topic.query, query)
+              : normalizeSearchIdentity(topic.query) == identity)) {
         existingByFolder[placement.folderId] = topic;
       }
     }
@@ -1150,6 +1204,13 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
       refresh: await refresh(id),
     );
   }
+
+  bool _rule34VideoTopicProfile(String id) => ref
+      .read(booruConfigProvider)
+      .any(
+        (profile) =>
+            profile.id == id && profile.auth.booruType == BooruType.rule34video,
+      );
 
   Future<({FollowingTopic topic, bool material})> editLocally(
     String id, {
@@ -1503,6 +1564,15 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
           canStart: () =>
               (inherited.canStart?.call() ?? true) &&
               !_pausedProfileRefreshes.containsKey(config.id) &&
+              (config.auth.booruType != BooruType.rule34video ||
+                  (rule34VideoAllowsExplicit(config.search.filter) &&
+                      ref
+                          .read(booruConfigProvider)
+                          .any(
+                            (profile) =>
+                                profile.id == config.id &&
+                                profile.search == config.search,
+                          ))) &&
               (_mirrors.isReceived(id) || topic.localSource != null
                   ? ref
                             .read(
@@ -1629,7 +1699,7 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
       state = AsyncData(
         _snapshot([
           for (final topic in current.topics)
-            if (topic.id != id) topic else if (stored != null) stored,
+            if (topic.id != id) topic else ?stored,
         ]),
       );
     });
@@ -1823,7 +1893,8 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
         : null;
     final topics = mirror?.topics ?? await repository.getAll();
     _feeds = await repository.getFeeds();
-    _organization = mirror?.organization ?? await repository.getOrganization();
+    _organization =
+        mirror?.visibleOrganization ?? await repository.getOrganization();
     _mirrors = mirror?.mirrors ?? const FollowingMirrorState.empty();
     if (!_disposed) state = AsyncData(_snapshot(topics));
   }
@@ -1835,13 +1906,17 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
     FollowingTopicRepository repository,
     TopicOrganization next,
   ) async {
-    if (repository is! FollowingMirrorStore)
+    if (repository is! FollowingMirrorStore) {
       return repository.replaceOrganization(next);
+    }
     final snapshot = await (repository as FollowingMirrorStore)
         .readMirrorSnapshot();
-    if (snapshot.mirrors.owners.isEmpty)
+    if (snapshot.mirrors.owners.isEmpty) {
       return repository.replaceOrganization(next);
-    final folders = {for (final f in snapshot.organization.folders) f.id: f};
+    }
+    final folders = {
+      for (final f in snapshot.visibleOrganization.folders) f.id: f,
+    };
     final placements = {
       for (final p in snapshot.organization.placements) p.itemId: p,
     };
@@ -1855,15 +1930,17 @@ class FollowingTopicsNotifier extends AsyncNotifier<FollowingTopicsState> {
             old.name != proposed.name ||
             old.parentId != proposed.parentId ||
             old.feedEnabled != proposed.feedEnabled ||
-            old.feedMaxPosts != proposed.feedMaxPosts)
+            old.feedMaxPosts != proposed.feedMaxPosts) {
           throw const FollowingMirrorReadOnly();
+        }
       } else {
         final proposed = next.placements
             .where((p) => p.itemId == entry.key)
             .firstOrNull;
         if (proposed == null ||
-            placements[entry.key]!.folderId != proposed.folderId)
+            placements[entry.key]!.folderId != proposed.folderId) {
           throw const FollowingMirrorReadOnly();
+        }
       }
     }
     // Local builders compact their own sibling lists. Received definitions keep
@@ -2005,13 +2082,31 @@ final class _SourceRefreshOperation {
         ]);
 }
 
-List<String> parseBulkSearchQueries(String raw) {
-  final seen = <String>{};
+List<String> parseBulkSearchQueries(
+  String raw, {
+  bool literal = false,
+  Iterable<String> existing = const [],
+}) {
+  final lines = raw.split(RegExp(r'\r?\n')).map((line) => line.trim());
+  if (literal) {
+    final seen = existing.toList();
+    final additions = <String>[];
+    for (final line in lines) {
+      if (line.isEmpty ||
+          seen.any((query) => sameRule34VideoFollowQuery(query, line))) {
+        continue;
+      }
+      seen.add(line);
+      additions.add(line);
+    }
+    return additions;
+  }
+  final seen = existing.map(normalizeSearchIdentity).toSet();
   return [
-    for (final line in raw.split(RegExp(r'\r?\n')))
+    for (final line in lines)
       if (normalizeSearchIdentity(line) case final identity
           when identity.isNotEmpty && seen.add(identity))
-        line.trim(),
+        line,
   ];
 }
 

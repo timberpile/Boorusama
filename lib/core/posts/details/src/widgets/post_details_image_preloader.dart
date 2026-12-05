@@ -1,10 +1,14 @@
 import '../../../../boorus/booru/types.dart';
 import '../../../../../boorus/pixiv/works/work_creator_avatar.dart';
+import '../../../../../boorus/pixiv/ugoira/ugoira_media.dart';
+import '../../../../../boorus/pixiv/ugoira/ugoira_preparation.dart';
+import '../../../../../boorus/rule34video/viewer/providers.dart';
 import '../../../../content/groups/group_metadata.dart';
 
 import 'dart:async';
 
 import '../../../../navigation/destination_activity.dart';
+import '../../../../local_media/local_media_reference.dart';
 
 // Package imports:
 import 'package:foundation/performance.dart';
@@ -21,7 +25,6 @@ import '../providers/viewer_source_access_provider.dart';
 import '../../../../developer_options/providers.dart';
 import '../../../../http/client/providers.dart';
 import '../../../../settings/providers.dart';
-import '../../../../settings/types.dart';
 import '../../../details_pageview/widgets.dart';
 import '../../../listing/providers.dart';
 import '../../../media_preload/providers.dart';
@@ -31,6 +34,8 @@ import '../../../media_preload/src/viewer_preload_metadata.dart';
 import '../../../post/types.dart';
 import '../providers/providers.dart';
 import '../providers/media_group_provider.dart';
+import '../providers/group_reading_provider.dart';
+import '../types/post_details.dart';
 import '../types/viewer_entry.dart';
 import 'post_details_page_view_scope.dart';
 
@@ -39,11 +44,15 @@ class MixedPostDetailsImagePreloader extends ConsumerStatefulWidget {
     required this.child,
     required this.posts,
     this.sequence,
+    this.isMediaGroupAt,
+    this.fallbackConfig,
     super.key,
   });
 
   final List<Post> posts;
   final ViewerEntrySequence? sequence;
+  final bool Function(int index)? isMediaGroupAt;
+  final BooruConfig? fallbackConfig;
   int get pageCount => sequence?.entries.length ?? posts.length;
   Post? postAt(int page) =>
       sequence == null ? posts.elementAtOrNull(page) : sequence!.postAt(page);
@@ -55,7 +64,8 @@ class MixedPostDetailsImagePreloader extends ConsumerStatefulWidget {
 }
 
 class _MixedPostDetailsImagePreloaderState
-    extends ConsumerState<MixedPostDetailsImagePreloader> {
+    extends ConsumerState<MixedPostDetailsImagePreloader>
+    with WidgetsBindingObserver {
   final _subscriptions =
       <ContentPreloadRequest, ProviderSubscription<PreloadManager>>{};
   late final _preloadManager =
@@ -90,31 +100,199 @@ class _MixedPostDetailsImagePreloaderState
           }
         },
       );
-  final _workStates = <int, MediaGroupState>{};
+  final _groupStates =
+      <GroupViewerEntry, ({MediaGroupState state, Post? landingPost})>{};
   final _directionHistory = DirectionHistory();
   PostDetailsPageViewController? _pageViewController;
   int? _lastPage;
-  bool _wasActive = false;
-  bool _refreshScheduled = false;
+  var _wasActive = false;
+  var _refreshScheduled = false;
+  PixivUgoiraRequest? _preparingNeighbor;
+  ValueNotifier<int?>? _settled;
+  int? _lastSettled;
+  int? _preparationIndex;
+  var _swipeDirection = 1;
+  var _preparationScheduled = false;
+  final _preparationOwner = Object();
+  Rule34VideoViewerRequest? _preparationRequest;
+  ({
+    ProviderSubscription<Rule34VideoViewerController> subscription,
+    Rule34VideoViewerController controller,
+  })?
+  _preparation;
   late int _lastItemCount = widget.pageCount;
 
   PostDetailsPageViewController get _controller => _pageViewController!;
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _scheduleRule34Preparation();
+    } else {
+      _releaseRule34Preparation();
+    }
+  }
+
+  void _scheduleRule34Preparation() {
+    if (_preparationScheduled) return;
+    if (_preparation == null) {
+      final index = _rule34Neighbor();
+      if (index == null ||
+          index < 0 ||
+          index >= widget.pageCount ||
+          widget.postAt(index)?.origin.booruType != BooruType.rule34video) {
+        return;
+      }
+    }
+    _preparationScheduled = true;
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      _preparationScheduled = false;
+      if (mounted) _syncRule34Preparation();
+    });
+    binding.ensureVisualUpdate();
+  }
+
+  int? _rule34Neighbor() {
+    final settled = _settled?.value ?? _lastSettled;
+    if (settled == null || _pageViewController == null) return null;
+    final precise = _controller.precisePage.value ?? settled.toDouble();
+    final offset = precise - settled;
+    final direction = offset.abs() < .001
+        ? _swipeDirection
+        : offset.sign.toInt();
+    return settled + direction;
+  }
+
+  void _rule34PositionChanged() {
+    if (_settled?.value case final page?) {
+      if (_lastSettled case final previous? when previous != page) {
+        _swipeDirection = (page - previous).sign;
+      }
+      _lastSettled = page;
+    }
+    final index = _rule34Neighbor();
+    if (index == _preparationIndex) return;
+    _preparationIndex = index;
+    _scheduleRule34Preparation();
+  }
+
+  void _syncRule34Preparation() {
+    final index = _rule34Neighbor();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (index == null ||
+        index < 0 ||
+        index >= widget.pageCount ||
+        (lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+        !NavigationActivity.of(context) ||
+        ModalRoute.isCurrentOf(context) == false ||
+        !ref.read(automaticMediaLoadingEnabledProvider)) {
+      _releaseRule34Preparation();
+      return;
+    }
+    final post = widget.postAt(index);
+    if (post == null || post.origin.booruType != BooruType.rule34video) {
+      _releaseRule34Preparation();
+      return;
+    }
+    final binding = widget.sequence?.entries[index].source;
+    final access = binding == null
+        ? null
+        : ref.read(viewerSourceAccessProvider(binding));
+    if (binding != null &&
+        (access == null ||
+            ref
+                    .read(
+                      contentPostVisibilityProvider((
+                        access: access.key,
+                        post: post,
+                      )),
+                    )
+                    .asData
+                    ?.value !=
+                true)) {
+      _releaseRule34Preparation();
+      return;
+    }
+    final profiles = ref.read(booruConfigProvider);
+    final config =
+        access?.config ??
+        _configAt(index, post, profiles) ??
+        (binding == null && profiles.contains(widget.fallbackConfig)
+            ? widget.fallbackConfig
+            : null);
+    final request = config == null
+        ? null
+        : rule34VideoViewerRequest(
+            post,
+            config,
+            viewer: ref.read(rule34VideoViewerScopeProvider),
+            access: access?.key,
+          );
+    if (request != _preparationRequest) {
+      final settled = _settled?.value;
+      final promoted =
+          settled != null &&
+          _preparationRequest?.id == widget.postAt(settled)?.id;
+      _releaseRule34Preparation(promoted: promoted);
+      if (request != null) {
+        _preparationRequest = request;
+        final subscription = ref.listenManual(
+          rule34VideoViewerProvider(request).notifier,
+          (_, _) {},
+        );
+        _preparation = (
+          subscription: subscription,
+          controller: subscription.read(),
+        );
+      }
+    }
+    _preparation?.controller.prepare(_preparationOwner);
+  }
+
+  void _releaseRule34Preparation({bool promoted = false}) {
+    final pending = _preparation;
+    if (pending == null) return;
+    _preparation = null;
+    _preparationRequest = null;
+    void release() {
+      pending.controller.stopPreparing(_preparationOwner);
+      pending.subscription.close();
+    }
+
+    // The newly settled media claims playback in this frame's callbacks.
+    if (promoted) {
+      scheduleMicrotask(release);
+    } else {
+      release();
+    }
+  }
+
   void _scheduleRefresh() {
+    _scheduleRule34Preparation();
     if (_refreshScheduled) return;
     _refreshScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
       _refreshScheduled = false;
       if (mounted && _pageViewController != null) {
         _preloadAdjacentPages(_controller.page);
       }
     });
+    binding.ensureVisualUpdate();
   }
 
   @override
   void didUpdateWidget(MixedPostDetailsImagePreloader oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.posts, widget.posts) ||
+        !identical(oldWidget.sequence, widget.sequence) ||
         _lastItemCount != widget.pageCount) {
       _scheduleRefresh();
     }
@@ -128,22 +306,38 @@ class _MixedPostDetailsImagePreloaderState
     final resumed = active && !_wasActive;
     _wasActive = active;
     if (!active) {
+      _releaseRule34Preparation();
       _metadata.cancel();
       _preloadManager.cancelAll();
+    }
+    final settled = PostDetails.maybeOf<Post>(context)
+        ?.controller
+        .currentSettledPage;
+    if (!identical(_settled, settled)) {
+      _settled?.removeListener(_rule34PositionChanged);
+      _settled = settled;
+      _lastSettled = settled?.value;
+      _swipeDirection = 1;
+      settled?.addListener(_rule34PositionChanged);
     }
     final controller = PostDetailsPageViewScope.of(context);
     if (identical(_pageViewController, controller)) {
       if (resumed) _scheduleRefresh();
+      _scheduleRule34Preparation();
       return;
     }
 
+    _pageViewController?.precisePage.removeListener(_rule34PositionChanged);
     _pageViewController?.currentPage.removeListener(_onPageChanged);
+    _releaseRule34Preparation();
     _metadata.cancel();
     _preloadManager.cancelAll();
     _pageViewController = controller;
     _directionHistory.clear();
     _lastPage = controller.page;
     controller.currentPage.addListener(_onPageChanged);
+    controller.precisePage.addListener(_rule34PositionChanged);
+    _rule34PositionChanged();
     _scheduleRefresh();
   }
 
@@ -158,12 +352,56 @@ class _MixedPostDetailsImagePreloaderState
 
   BooruConfig? _configAt(int index, Post post, List<BooruConfig> profiles) {
     final binding = widget.sequence?.entries[index].source;
-    if (binding != null)
+    if (binding != null) {
       return ref.read(viewerSourceAccessProvider(binding))?.config;
+    }
     return switch (const PostOriginResolver().resolve(post.origin, profiles)) {
       ResolvedPostOrigin(:final config) => config,
       _ => null,
     };
+  }
+
+  PixivUgoiraRequest? _ugoiraRequestAt(int index) {
+    if (index < 0 || index >= widget.pageCount) return null;
+    final post = widget.postAt(index);
+    if (post == null || pixivUgoiraIllustId(post) == null) return null;
+    final binding = widget.sequence?.entries[index].source;
+    final access = binding != null
+        ? ref.watch(viewerSourceAccessProvider(binding))
+        : switch (const PostOriginResolver().resolve(
+            post.origin,
+            ref.watch(booruConfigProvider),
+            allowProfileHintFallback: false,
+          )) {
+            ResolvedPostOrigin(:final config) => ref.watch(
+              contentProfileAccessProvider(config.id),
+            ),
+            _ => null,
+          };
+    return watchPixivUgoiraRequest(ref, post, access);
+  }
+
+  void _watchUgoiraWindow(int page) {
+    final current = _ugoiraRequestAt(page);
+    if (current != null) ref.watch(pixivUgoiraPreparationProvider(current));
+
+    final direction = _directionHistory.directions.lastOrNull?.$1 ?? 1;
+    final neighbors = {
+      ?_ugoiraRequestAt(page + direction),
+      ?_ugoiraRequestAt(page - direction),
+    }..remove(current);
+    final pending = _preparingNeighbor;
+    _preparingNeighbor = null;
+    // Keep a still-relevant preparation running when the direction changes.
+    for (final neighbor in [
+      if (pending != null && neighbors.remove(pending)) pending,
+      ...neighbors,
+    ]) {
+      if (ref.watch(pixivUgoiraPreparationProvider(neighbor)).isLoading) {
+        _preparingNeighbor = neighbor;
+        break;
+      }
+    }
   }
 
   void _preloadAdjacentPages(int currentPage) {
@@ -209,8 +447,9 @@ class _MixedPostDetailsImagePreloaderState
     nearby.sort((a, b) => priority(a).compareTo(priority(b)));
     final indices = [
       if (currentPage >= 0 && currentPage < widget.pageCount) currentPage,
-      if (_directionHistory.entryPattern != EntryPattern.direct)
-        ...nearby.take(4),
+      ...(_directionHistory.entryPattern == EntryPattern.direct
+          ? nearby.where((index) => (index - currentPage).abs() == 1)
+          : nearby.take(4)),
     ];
     final requests =
         <
@@ -234,8 +473,9 @@ class _MixedPostDetailsImagePreloaderState
                   )
                   .asData
                   ?.value !=
-              true)
+              true) {
         continue;
+      }
       if (config != null) {
         final repository = ref.read(booruRepoProvider(config.auth));
         if (repository case final ViewerPreloadMetadataResolver resolver) {
@@ -248,13 +488,15 @@ class _MixedPostDetailsImagePreloaderState
                 if (!mounted ||
                     (binding != null &&
                         ref.read(viewerSourceAccessProvider(binding))?.key !=
-                            accessKey))
+                            accessKey)) {
                   return null;
+                }
                 if (result == null ||
                     result.id != post.id ||
                     result.origin.booruType != post.origin.booruType ||
-                    result.origin.sourceHost != post.origin.sourceHost)
+                    result.origin.sourceHost != post.origin.sourceHost) {
                   return null;
+                }
                 return result;
               },
             ));
@@ -283,34 +525,22 @@ class _MixedPostDetailsImagePreloaderState
       _preloadManager.preloadWithStrategy(
         strategy: DirectionBasedPreloadStrategy(
           directionHistory: _directionHistory,
-          options: PreloadStrategyOptions(
-            preloadDisplayOnEntry: _workStates.isNotEmpty,
-          ),
+          options: const PreloadStrategyOptions(preloadDisplayOnEntry: true),
         ),
         currentPage: currentPage,
         itemCount: widget.pageCount,
         mediaBuilder: (index) {
           if (diagnosticRecording) diagnosticResolved++;
-          final work = _workStates[index];
-          final workPost = work?.postAt(0);
-          if (workPost != null && work?.access?.config != null) {
-            final access = work!.access!;
-            final config = access.config!;
-            final resolver = ref.read(mediaUrlResolverProvider(config.auth));
-            final media = thumbnailOnlyViewerPreloadMedia(
-              workPost,
-              thumbnailUrl: workPost.sampleImageUrl,
-              displayUrl: resolver.resolveMediaUrl(workPost, config.viewer),
-            );
-            return media == null
-                ? null
-                : (
-                    group: (auth: config.auth, access: access.key),
-                    media: media,
-                  );
+          final entry = widget.sequence?.entries[index];
+          if (entry is GroupViewerEntry) {
+            return (index - currentPage).abs() <= 1
+                ? _groupPreloadMedia(entry)
+                : null;
           }
           final input = widget.postAt(index);
-          if (input == null) return null;
+          if (input == null || input.booruData is LocalMediaPostData) {
+            return null;
+          }
           final config = _configAt(index, input, configs);
           if (config == null) return null;
           final binding = widget.sequence?.entries[index].source;
@@ -336,45 +566,26 @@ class _MixedPostDetailsImagePreloaderState
                       )
                       .asData
                       ?.value !=
-                  true)
+                  true) {
             return null;
+          }
           final auth = config.auth;
-          if (post.isVideo) {
-            return (
-              group: (auth: auth, access: accessKey),
-              media: ImageMedia.fromUrl(
-                post.videoThumbnailUrl,
-                estimatedSizeBytes: post.fileSize,
-              ),
-            );
-          }
-
           final resolver = ref.read(mediaUrlResolverProvider(auth));
-          final imageUrl = resolver.resolveMediaUrl(post, config.viewer);
-          if (needsMetadata) {
-            final media = thumbnailOnlyViewerPreloadMedia(
-              post,
-              displayUrl: resolved == null ? null : imageUrl,
-            );
-            return media == null
-                ? null
-                : (group: (auth: auth, access: accessKey), media: media);
-          }
-          final thumbnail = ref
-              .read(gridThumbnailUrlGeneratorProvider(auth))
-              .resolve(
-                post,
-                settings: ref.read(gridThumbnailSettingsProvider(auth)),
-              )
-              .url;
-          final media = thumbnailOnlyViewerPreloadMedia(
+          final thumbnail = needsMetadata || post.isVideo
+              ? null
+              : ref
+                    .read(gridThumbnailUrlGeneratorProvider(auth))
+                    .resolve(
+                      post,
+                      settings: ref.read(gridThumbnailSettingsProvider(auth)),
+                    )
+                    .url;
+          final media = viewerPreloadMedia(
             post,
             thumbnailUrl: thumbnail,
-            displayUrl: imageUrl == post.originalImageUrl
-                ? ref.read(postQualityProvider(auth)) == PostQuality.original
-                      ? post.sampleImageUrl
-                      : null
-                : imageUrl,
+            displayUrl: needsMetadata && resolved == null
+                ? null
+                : resolver.resolveMediaUrl(post, config.viewer),
           );
           return media == null
               ? null
@@ -392,8 +603,48 @@ class _MixedPostDetailsImagePreloaderState
     );
   }
 
+  GroupedPreloadMedia<({BooruConfigAuth auth, ContentAccessKey? access})>?
+  _groupPreloadMedia(GroupViewerEntry entry) {
+    final group = _groupStates[entry];
+    final access = group?.state.access;
+    final config = access?.config;
+    final post = group?.landingPost;
+    if (access == null ||
+        config == null ||
+        post == null ||
+        !identical(
+          ref.read(viewerSourceAccessProvider(entry.source!)),
+          access,
+        ) ||
+        ref
+                .read(
+                  contentPostVisibilityProvider((
+                    access: access.key,
+                    post: post,
+                  )),
+                )
+                .asData
+                ?.value !=
+            true) {
+      return null;
+    }
+    final resolver = ref.read(mediaUrlResolverProvider(config.auth));
+    final media = viewerPreloadMedia(
+      post,
+      thumbnailUrl: post.sampleImageUrl,
+      displayUrl: resolver.resolveMediaUrl(post, config.viewer),
+    );
+    return media == null
+        ? null
+        : (group: (auth: config.auth, access: access.key), media: media);
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _settled?.removeListener(_rule34PositionChanged);
+    _pageViewController?.precisePage.removeListener(_rule34PositionChanged);
+    _releaseRule34Preparation();
     _pageViewController?.currentPage.removeListener(_onPageChanged);
     _metadata.dispose();
     _preloadManager.cancelAll();
@@ -402,13 +653,24 @@ class _MixedPostDetailsImagePreloaderState
 
   @override
   Widget build(BuildContext context) {
-    final previousWorks = Map<int, MediaGroupState>.of(_workStates);
-    _workStates.clear();
+    final previousGroups = Map.of(_groupStates);
+    _groupStates.clear();
     if (_pageViewController != null &&
         NavigationActivity.of(context) &&
         ref.watch(automaticMediaLoadingEnabledProvider)) {
-      // Keep only the current and immediately adjacent native Work manifests
-      // alive. They share the foreground's source/envelope and actor lifetime.
+      final hasPixiv = ref.watch(
+        booruConfigProvider.select(
+          (profiles) => profiles.any(
+            (profile) => profile.auth.booruType == BooruType.pixiv,
+          ),
+        ),
+      );
+      if (hasPixiv && (ModalRoute.of(context)?.isCurrent ?? true)) {
+        _watchUgoiraWindow(_controller.page);
+      } else {
+        _preparingNeighbor = null;
+      }
+      // Share the foreground's manifest for the current and adjacent entries.
       for (final index in [
         _controller.page - 1,
         _controller.page,
@@ -422,15 +684,34 @@ class _MixedPostDetailsImagePreloaderState
         if (entry is! GroupViewerEntry || entry.source == null) {
           continue;
         }
-        if (entry.contentReference.engine != BooruType.pixiv) continue;
-        _workStates[index] = ref.watch(mediaGroupProvider(entry));
+        final isMediaGroup = widget.isMediaGroupAt?.call(index) ?? false;
+        if (!isMediaGroup && entry.contentReference.engine != BooruType.pixiv) {
+          continue;
+        }
+        final state = ref.watch(mediaGroupProvider(entry));
+        Post? landingPost;
+        if (state.members case final members? when isMediaGroup) {
+          final checkpoint = ref.watch(groupReadingProvider(entry)).checkpoint;
+          final memberIndex = checkpoint.indexIn(members.members);
+          if (memberIndex != null) landingPost = state.postAt(memberIndex);
+        }
+        if (state.access case final access? when landingPost != null) {
+          final visibility = (access: access.key, post: landingPost);
+          ref.listen(
+            contentPostVisibilityProvider(visibility),
+            (_, _) => _scheduleRefresh(),
+          );
+        }
+        _groupStates[entry] = (state: state, landingPost: landingPost);
       }
-      if (previousWorks.length != _workStates.length ||
-          _workStates.entries.any(
-            (entry) => !identical(previousWorks[entry.key], entry.value),
-          )) {
-        _scheduleRefresh();
-      }
+    } else {
+      _preparingNeighbor = null;
+    }
+    if (previousGroups.length != _groupStates.length ||
+        _groupStates.entries.any(
+          (entry) => previousGroups[entry.key] != entry.value,
+        )) {
+      _scheduleRefresh();
     }
     if (_pageViewController != null) {
       final indices =
@@ -458,8 +739,14 @@ class _MixedPostDetailsImagePreloaderState
       }
     }
     ref.listen(booruConfigProvider, (_, _) => _scheduleRefresh());
+    _scheduleRule34Preparation();
+    ref.listen(
+      settingsProvider.select((settings) => settings.viewer.postQuality),
+      (_, _) => _scheduleRefresh(),
+    );
     ref.listen(automaticMediaLoadingEnabledProvider, (_, enabled) {
       if (!enabled) {
+        _releaseRule34Preparation();
         _metadata.cancel();
         _preloadManager.cancelAll();
       } else {
@@ -468,11 +755,13 @@ class _MixedPostDetailsImagePreloaderState
     });
     return PixivWorkAvatarWindow(
       creators: [
-        for (final state in _workStates.values)
-          if (state.access case final access?)
-            for (final creator
-                in state.details?.creators ?? const <CreatorRef>[])
-              (creator: creator, access: access),
+        for (final group in _groupStates.entries)
+          if (group.key.contentReference.engine == BooruType.pixiv)
+            if (group.value.state.access case final access?)
+              for (final creator
+                  in group.value.state.details?.creators ??
+                      const <CreatorRef>[])
+                (creator: creator, access: access),
       ],
       child: widget.child,
     );
@@ -506,10 +795,46 @@ class _PostDetailsImagePreloaderState<T extends Post>
 
   // Direction tracking
   int? _lastPage;
-  bool _wasActive = false;
+  var _wasActive = false;
+  var _refreshScheduled = false;
   final _directionHistory = DirectionHistory();
 
   PostDetailsPageViewController get _controller => _pageViewController!;
+
+  void _scheduleRefresh() {
+    if (_refreshScheduled) return;
+    _refreshScheduled = true;
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      _refreshScheduled = false;
+      if (mounted && _pageViewController != null) {
+        _preloadAdjacentPages(_controller.page);
+      }
+    });
+    binding.ensureVisualUpdate();
+  }
+
+  void _bindPreloadManager() {
+    final auth = widget.authConfig;
+    final dio = ref.read(dioForWidgetProvider(auth));
+    _preloadManager = ref.read(
+      preloadManagerProvider((dio: dio, authConfig: auth)),
+    );
+  }
+
+  @override
+  void didUpdateWidget(PostDetailsImagePreloader<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.authConfig != widget.authConfig) {
+      _preloadManager?.cancelAll();
+      _bindPreloadManager();
+    }
+    if (oldWidget.authConfig != widget.authConfig ||
+        !identical(oldWidget.posts, widget.posts) ||
+        oldWidget.imageUrlBuilder != widget.imageUrlBuilder) {
+      _scheduleRefresh();
+    }
+  }
 
   @override
   void didChangeDependencies() {
@@ -521,10 +846,7 @@ class _PostDetailsImagePreloaderState<T extends Post>
     if (!active) _preloadManager?.cancelAll();
     final controller = PostDetailsPageViewScope.of(context);
     if (identical(_pageViewController, controller)) {
-      if (resumed)
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _preloadAdjacentPages(controller.page);
-        });
+      if (resumed) _scheduleRefresh();
       return;
     }
 
@@ -533,15 +855,9 @@ class _PostDetailsImagePreloaderState<T extends Post>
     _pageViewController = controller;
     _directionHistory.clear();
     _lastPage = controller.page;
-    final dio = ref.read(dioForWidgetProvider(widget.authConfig));
-    _preloadManager = ref.read(
-      preloadManagerProvider((dio: dio, authConfig: widget.authConfig)),
-    );
+    _bindPreloadManager();
     controller.currentPage.addListener(_onPageChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !identical(_pageViewController, controller)) return;
-      _preloadAdjacentPages(controller.page);
-    });
+    _scheduleRefresh();
   }
 
   void _onPageChanged() {
@@ -556,8 +872,10 @@ class _PostDetailsImagePreloaderState<T extends Post>
     _lastPage = currentPage;
   }
 
-  Future<void> _preloadAdjacentPages(int currentPage) async {
-    if (!mounted || !NavigationActivity.of(context)) {
+  void _preloadAdjacentPages(int currentPage) {
+    if (!mounted ||
+        !NavigationActivity.of(context) ||
+        !ref.read(automaticMediaLoadingEnabledProvider)) {
       _preloadManager?.cancelAll();
       return;
     }
@@ -575,27 +893,19 @@ class _PostDetailsImagePreloaderState<T extends Post>
       _preloadManager?.preloadWithStrategy(
         strategy: DirectionBasedPreloadStrategy(
           directionHistory: _directionHistory,
+          options: const PreloadStrategyOptions(preloadDisplayOnEntry: true),
         ),
         currentPage: currentPage,
         itemCount: widget.posts.length,
-        mediaBuilder: (index) => switch (widget.posts[index]) {
-          // Treat video as image for now, it will be changed when video preload is implemented
-          final post when post.isVideo => ImageMedia.fromUrl(
-            post.videoThumbnailUrl,
-            estimatedSizeBytes: post.fileSize,
-          ),
-          final post => thumbnailOnlyViewerPreloadMedia(
+        mediaBuilder: (index) {
+          final post = widget.posts[index];
+          return viewerPreloadMedia(
             post,
-            thumbnailUrl: gridThumbnailUrlBuilder
-                .resolve(post, settings: settings)
-                .url,
-            displayUrl: widget.imageUrlBuilder(post) == post.originalImageUrl
-                ? ref.read(postQualityProvider(widget.authConfig)) ==
-                          PostQuality.original
-                      ? post.sampleImageUrl
-                      : null
-                : widget.imageUrlBuilder(post),
-          ),
+            thumbnailUrl: post.isVideo
+                ? null
+                : gridThumbnailUrlBuilder.resolve(post, settings: settings).url,
+            displayUrl: post.isVideo ? null : widget.imageUrlBuilder(post),
+          );
         },
       );
     });
@@ -611,6 +921,13 @@ class _PostDetailsImagePreloaderState<T extends Post>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(automaticMediaLoadingEnabledProvider, (_, enabled) {
+      if (enabled) {
+        _scheduleRefresh();
+      } else {
+        _preloadManager?.cancelAll();
+      }
+    });
     return widget.child;
   }
 }

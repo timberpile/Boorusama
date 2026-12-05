@@ -1,8 +1,5 @@
-// Package imports:
-import 'package:kurumi/material.dart';
-
 // Project imports:
-import 'core/bootstrap/bootstrap_host.dart';
+import 'core/bootstrap/app_startup.dart';
 import 'core/bootstrap/production_boorusama_bootstrap.dart';
 import 'core/debug/data.dart';
 import 'foundation/app_rating/src/rate_my_app_service.dart';
@@ -13,19 +10,16 @@ import 'foundation/platform.dart';
 import 'foundation/vendors/google/google_play_services_impl.dart';
 import 'foundation/vendors/revenuecat/revenuecat.dart';
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-
-  runApp(
-    const BoorusamaBootstrapHost(
-      bootstrap: ProductionBoorusamaBootstrap(
-        fileSystem: IoFileSystem(),
-        appRatingService: RateMyAppService(),
-        iapFactory: _initIap,
-        appUpdateChecker: createDefaultAppUpdateChecker,
-        cronetAvailabilityLoader: _loadCronetAvailability,
-      ),
+void main(List<String> arguments) {
+  startBoorusama(
+    const ProductionBoorusamaBootstrap(
+      fileSystem: IoFileSystem(),
+      appRatingService: RateMyAppService(),
+      iapFactory: _initIap,
+      appUpdateChecker: createDefaultAppUpdateChecker,
+      cronetAvailabilityLoader: _loadCronetAvailability,
     ),
+    androidRuntime: arguments.contains('android-app-runtime'),
   );
 }
 

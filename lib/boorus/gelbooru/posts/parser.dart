@@ -52,7 +52,9 @@ Post gelbooruPostDtoToGelbooruPost(
     PostDetailFacts(
       originalWidth: dto.width?.toDouble(),
       originalHeight: dto.height?.toDouble(),
-      originalFormat: originalFormatFromUrl(dto.fileUrl),
+      originalFormat: dto.fileUrlReported
+          ? originalFormatFromUrl(dto.fileUrl)
+          : null,
       score: dto.score,
       commentCount: dto.commentCount,
     ),

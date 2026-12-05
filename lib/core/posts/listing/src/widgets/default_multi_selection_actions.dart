@@ -20,7 +20,9 @@ import 'package:selection_mode/selection_mode.dart';
 import '../../../../../../core/widgets/widgets.dart';
 import '../../../../bookmarks/widgets.dart';
 import '../../../../configs/config/providers.dart';
+import '../../../../local_media/local_media_reference.dart';
 import '../../../post/types.dart';
+import '../../../cross_profile_lookup/bulk_lookup_widgets.dart';
 import 'post_grid_controller.dart';
 
 class DefaultMultiSelectionActions<T extends Post> extends ConsumerWidget {
@@ -45,28 +47,25 @@ class DefaultMultiSelectionActions<T extends Post> extends ConsumerWidget {
     return ListenableBuilder(
       listenable: Listenable.merge([controller, postController]),
       builder: (context, _) {
-        final selectedPosts = List<T>.unmodifiable(
-          PostActionSnapshot.uniquePosts(
-            postController.refreshing
-                ? <T>[]
-                : selectedPostsBuilder?.call(controller) ??
-                      controller
-                          .selectedFrom(postController.items.toList())
-                          .toList(),
-          ),
-        );
-        if (selectedPosts.isEmpty) {
+        final selected = postController.refreshing
+            ? <T>[]
+            : selectedPostsBuilder?.call(controller) ??
+                  controller
+                      .selectedFrom(postController.itemsNotifier.value)
+                      .toList();
+        if (selected.isEmpty) {
           if (selectedPostsBuilder == null ||
               controller.selection.isEmpty ||
               postController.refreshing) {
             return const SizedBox.shrink();
           }
-          final extras = extraActions?.call(selectedPosts) ?? const <Widget>[];
+          final extras = extraActions?.call(selected) ?? const <Widget>[];
           return extras.isEmpty
               ? const SizedBox.shrink()
               : MultiSelectionActionBar(children: extras);
         }
-        final snapshot = PostActionSnapshot.watch(ref, selectedPosts);
+        final snapshot = PostActionSnapshot.watch(ref, selected);
+        final selectedPosts = snapshot.posts.cast<T>();
         final actions = _PostActionsBar(
           snapshot: snapshot,
           bookmark: bookmark,
@@ -106,6 +105,9 @@ class _PostActionsBar extends ConsumerWidget {
       downloadOverride: snapshot.isSingle ? null : onBulkDownload,
     );
     final singlePost = snapshot.isSingle ? snapshot.posts.single : null;
+    final localSelection = snapshot.posts.every(
+      (post) => post.booruData is LocalMediaPostData,
+    );
     // An unresolved stored post may still be bookmarked locally, but must not
     // inherit credentials from whichever unrelated Browse account is active.
     final bookmarkAuth = snapshot.commonConfig?.auth ?? BooruConfig.empty.auth;
@@ -144,6 +146,23 @@ class _PostActionsBar extends ConsumerWidget {
             name: action.label,
             icon: Icon(action.icon),
             onPressed: action.enabled ? () => action.execute() : null,
+          ),
+        if (canStartBulkLookup(snapshot))
+          MultiSelectButton(
+            key: const Key('selection-bulk-lookup'),
+            menuOnly: !localSelection,
+            primary: localSelection,
+            wrapLabel: localSelection,
+            name: context.t.post.cross_profile.action,
+            icon: const Icon(Icons.travel_explore),
+            onPressed: () async {
+              final selection = SelectionMode.of(context);
+              await startBulkLookup(
+                ref,
+                snapshot,
+                onStarted: selection.disable,
+              );
+            },
           ),
         if (bookmark && snapshot.canBookmark)
           if (singlePost != null)

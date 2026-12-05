@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:boorusama/core/backups/export_import/import/import_flow_notifier.dart';
 import 'package:boorusama/core/backups/sources/providers.dart';
 import 'package:boorusama/core/backups/sources/sqlite_source.dart';
+import 'package:boorusama/core/bulk_downloads/providers.dart';
+import 'package:boorusama/core/bulk_downloads/src/data/repo_empty.dart';
 import 'package:boorusama/core/bulk_downloads/src/data/repo_sqlite.dart';
 import 'package:boorusama/core/debug/src/logging/app_logger.dart';
 import 'package:boorusama/core/search/histories/src/data/repo_sqlite.dart';
@@ -29,6 +31,11 @@ void main() {
     container = ProviderContainer(
       overrides: [
         appFileSystemProvider.overrideWithValue(_FileSystem(root.path)),
+        // The tests reopen the imported SQLite file directly. A background
+        // repository open after import must not outlive that fixture.
+        internalDownloadRepositoryProvider.overrideWith(
+          (_) => DownloadRepositoryEmpty(),
+        ),
         loggerProvider.overrideWithValue(AppLogger()),
         deviceInfoProvider.overrideWithValue(const DeviceInfo()),
       ],
@@ -110,7 +117,8 @@ void main() {
               db.execute('PRAGMA user_version = 3');
             case 'trigger':
               db.execute(
-                '''CREATE TRIGGER unexpected AFTER INSERT ON download_tasks
+                '''
+CREATE TRIGGER unexpected AFTER INSERT ON download_tasks
                 BEGIN DELETE FROM saved_download_tasks; END''',
               );
             case 'orphan':
@@ -279,10 +287,11 @@ void main() {
             'DELETE FROM migrations_history WHERE version > $version',
           );
           old.execute('PRAGMA user_version = $version');
-          if (version == 0)
+          if (version == 0) {
             old.execute(
               'ALTER TABLE download_tasks ADD COLUMN notifications INTEGER',
             );
+          }
         } finally {
           old.close();
         }
@@ -484,7 +493,8 @@ void _history(String path, {String? query}) {
     SearchHistoryRepositorySqlite(db: db).initialize();
     if (query != null) {
       db.execute(
-        '''INSERT INTO search_history
+        '''
+INSERT INTO search_history
         (query, type, booru_type_name, site_url, created_at, updated_at)
         VALUES (?, 'simple', 'test', 'https://example.invalid', 1, 1)''',
         [query],

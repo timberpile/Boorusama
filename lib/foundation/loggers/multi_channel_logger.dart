@@ -1,7 +1,7 @@
 // Project imports:
 import 'logger.dart';
 
-class MultiChannelLogger implements Logger {
+class MultiChannelLogger implements Logger, EventLogSink {
   MultiChannelLogger({
     required this.loggers,
   });
@@ -10,6 +10,25 @@ class MultiChannelLogger implements Logger {
 
   @override
   String getDebugName() => 'Multi Channel Logger';
+
+  @override
+  void writeEvent(
+    String serviceName,
+    String eventId,
+    String message, {
+    required LogLevel level,
+    String? sensitiveMessage,
+  }) {
+    for (final logger in loggers) {
+      logger.logEvent(
+        serviceName,
+        eventId,
+        message,
+        level: level,
+        sensitiveMessage: sensitiveMessage,
+      );
+    }
+  }
 
   @override
   void error(String serviceName, String message, {String? sensitiveMessage}) {

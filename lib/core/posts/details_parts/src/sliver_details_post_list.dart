@@ -13,6 +13,7 @@ import '../../details/routes.dart';
 import '../../details/types.dart';
 import '../../details/widgets.dart';
 import '../../listing/types.dart';
+import '../../listing/widgets.dart';
 import '../../post/tags.dart';
 import '../../post/types.dart';
 import '../../post/widgets.dart';
@@ -20,31 +21,37 @@ import 'expandable_sliver_grid.dart';
 
 class SliverDetailsPostList extends ConsumerWidget {
   const SliverDetailsPostList({
-    required this.tag,
-    required this.subtitle,
+    required this.title,
+    this.subtitle,
+    this.childPadding = const EdgeInsets.symmetric(horizontal: 8),
+    this.compact = false,
     required this.onTap,
     required this.child,
     super.key,
   });
 
-  final String tag;
-  final String subtitle;
+  final bool compact;
+  final String title;
+  final String? subtitle;
+  final EdgeInsetsGeometry childPadding;
   final Widget child;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return SliverPadding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: compact
+          ? const EdgeInsets.only(top: 4)
+          : const EdgeInsets.symmetric(vertical: 8),
       sliver: MultiSliver(
         children: [
           SliverToBoxAdapter(
             child: Material(
               color: Colors.transparent,
               child: Padding(
-                padding: const EdgeInsets.symmetric(
+                padding: EdgeInsets.symmetric(
                   horizontal: 4,
-                  vertical: 8,
+                  vertical: compact ? 4 : 8,
                 ),
                 child: InkWell(
                   onTap: onTap,
@@ -56,19 +63,18 @@ class SliverDetailsPostList extends ConsumerWidget {
                       contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                       visualDensity: VisualDensity.compact,
                       minVerticalPadding: 0,
+                      minTileHeight: compact ? 48 : null,
                       trailing: const Icon(
                         Symbols.arrow_right_alt,
                       ),
                       title: Text(
-                        tag.replaceAll('_', ' '),
+                        title,
                         style: const TextStyle(
                           fontWeight: FontWeight.w800,
                           letterSpacing: -0.5,
                         ),
                       ),
-                      subtitle: Text(
-                        subtitle,
-                      ),
+                      subtitle: subtitle == null ? null : Text(subtitle!),
                     ),
                   ),
                 ),
@@ -76,7 +82,7 @@ class SliverDetailsPostList extends ConsumerWidget {
             ),
           ),
           SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: childPadding,
             sliver: child,
           ),
         ],
@@ -88,15 +94,27 @@ class SliverDetailsPostList extends ConsumerWidget {
 class SliverPreviewPostGrid<T extends Post> extends ConsumerWidget {
   const SliverPreviewPostGrid({
     required this.posts,
-    required this.imageUrl,
+    required String Function(T item) imageUrl,
     required this.auth,
     this.limit,
     this.onShowAll,
     super.key,
-  });
+  }) : _imageUrl = imageUrl,
+       _thumbnailMedia = null;
+
+  const SliverPreviewPostGrid.withThumbnailMedia({
+    required this.posts,
+    required GridThumbnailMedia Function(T item) thumbnailMedia,
+    required this.auth,
+    this.limit,
+    this.onShowAll,
+    super.key,
+  }) : _thumbnailMedia = thumbnailMedia,
+       _imageUrl = null;
 
   final List<T> posts;
-  final String Function(T item) imageUrl;
+  final String Function(T item)? _imageUrl;
+  final GridThumbnailMedia Function(T item)? _thumbnailMedia;
   final BooruConfigAuth auth;
   final PreviewLimit? limit;
   final VoidCallback? onShowAll;
@@ -117,17 +135,11 @@ class SliverPreviewPostGrid<T extends Post> extends ConsumerWidget {
         gridDelegate: _getGridDelegate(constraints?.maxWidth),
         itemBuilder: (context, index) => _buildGridItem(ref, index),
       ),
-      final BatchedPreview batch => ExpandableSliverGrid(
+      final BatchedPreview batch => BatchedDetailsPreviewGrid(
         itemCount: posts.length,
-        gridDelegate: _getGridDelegate(constraints?.maxWidth),
         builder: (context, index) => _buildGridItem(ref, index),
-        shouldLimit: (totalCount, expandCount) =>
-            batch.calculateProgressiveLimit(
-              totalCount: totalCount,
-              expandCount: expandCount,
-            ),
+        limit: batch,
         onShowAll: onShowAll,
-        showCollapseButtonWhenExpanded: false,
       ),
       final LimitedPreview limitConfig => ExpandableSliverGrid(
         itemCount: posts.length,
@@ -151,6 +163,7 @@ class SliverPreviewPostGrid<T extends Post> extends ConsumerWidget {
     final post = posts[index];
 
     return ImageGridItem(
+      allowImageActions: _thumbnailMedia != null,
       isGif: post.isGif,
       isAI: post.isAI,
       onTap: () => goToPostDetailsPageFromPosts(
@@ -161,15 +174,68 @@ class SliverPreviewPostGrid<T extends Post> extends ConsumerWidget {
       ),
       isAnimated: post.isAnimated,
       isTranslated: post.isTranslated,
-      image: BooruImage(
-        config: auth,
-        forceCover: true,
-        imageUrl: imageUrl(post),
-        placeholderUrl: post.thumbnailImageUrl,
-        fit: BoxFit.cover,
-      ),
+      image: switch (_thumbnailMedia?.call(post)) {
+        final media? => PostGridImage(
+          config: auth,
+          decodeAtLayoutSize: true,
+          post: post,
+          // These previews crop every rendition to the same square tile.
+          media: GridThumbnailMedia(
+            url: media.url,
+            aspectRatio: null,
+            fallbackUrl: media.fallbackUrl,
+            fallbackUrls: media.fallbackUrls,
+            probeImageFormats: media.probeImageFormats,
+            placeholderUrl: media.placeholderUrl ?? post.thumbnailImageUrl,
+          ),
+          borderRadius: const BorderRadius.all(Radius.circular(8)),
+          forceCover: true,
+          fit: BoxFit.cover,
+        ),
+        null => BooruImage(
+          config: auth,
+          decodeAtLayoutSize: true,
+          forceCover: true,
+          imageUrl: _imageUrl!(post),
+          imageWidth: post.width,
+          imageHeight: post.height,
+          placeholderUrl: post.thumbnailImageUrl,
+          fit: BoxFit.cover,
+        ),
+      },
     );
   }
+}
+
+/// Shared Details grid that progressively reveals already loaded entries.
+class BatchedDetailsPreviewGrid extends StatelessWidget {
+  const BatchedDetailsPreviewGrid({
+    required this.itemCount,
+    required this.builder,
+    required this.limit,
+    this.onShowAll,
+    super.key,
+  });
+
+  final int itemCount;
+  final Widget Function(BuildContext, int) builder;
+  final BatchedPreview limit;
+  final VoidCallback? onShowAll;
+
+  @override
+  Widget build(BuildContext context) => ExpandableSliverGrid(
+    itemCount: itemCount,
+    gridDelegate: _getGridDelegate(
+      PostDetailsSheetConstraints.of(context)?.maxWidth,
+    ),
+    builder: builder,
+    shouldLimit: (totalCount, expandCount) => limit.calculateProgressiveLimit(
+      totalCount: totalCount,
+      expandCount: expandCount,
+    ),
+    onShowAll: onShowAll,
+    showCollapseButtonWhenExpanded: false,
+  );
 }
 
 class SliverPreviewPostGridPlaceholder extends StatelessWidget {

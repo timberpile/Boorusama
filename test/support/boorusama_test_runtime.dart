@@ -9,7 +9,6 @@ import 'package:boorusama/core/boorus/engine/types.dart';
 import 'package:boorusama/core/bootstrap/boorusama_runtime.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/debug/data.dart';
-import 'package:boorusama/core/debug/types.dart';
 import 'package:boorusama/core/developer_options/types.dart';
 import 'package:boorusama/core/downloads/downloader/types.dart';
 import 'package:boorusama/core/http/cookies/providers.dart';
@@ -79,7 +78,6 @@ BoorusamaRuntime createTestBoorusamaRuntime({
         configs: [],
         settings: Settings.defaultSettings,
         developerOptions: DeveloperOptions.defaults,
-        logOptions: LogOptions.defaults,
       );
 
   return BoorusamaRuntime(
@@ -143,7 +141,6 @@ BoorusamaRuntime createTestBoorusamaRuntime({
       ),
       appLogger: appLogger,
       logger: appLogger,
-      logOptionsRepository: MemoryLogOptionsRepository(),
       miscDataStore: MemoryMiscDataStore(),
       persistentCacheStore: MemoryPersistentCacheStore(
         suppressChangelog: true,

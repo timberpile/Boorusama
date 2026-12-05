@@ -6,14 +6,20 @@ import 'package:kurumi/material.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../../boorus/rule34video/search/options.dart';
 import '../../cache/providers.dart';
 import '../../configs/config/providers.dart';
+import '../../configs/config/types.dart';
+import '../../posts/filter/src/widgets/media_filter_view.dart';
 import '../search/src/widgets/search_controller.dart';
 import '../search/src/widgets/search_landing_viewport.dart';
 import 'catalog/aliases.dart';
 import 'search_option_choices.dart';
 import 'collapsible_search_section.dart';
 import 'labels.dart';
+import 'media_search_controls.dart';
+import 'media_search_option.dart';
+import 'option_query_value.dart';
 import 'providers.dart';
 import 'search_modal_back_handler.dart';
 import 'search_option.dart';
@@ -25,6 +31,11 @@ Future<void> editSearchOption(
   required SearchOption option,
   SearchOptionContext? initial,
 }) async {
+  if (option is MediaSearchOption) {
+    final media = MediaFilterScope.maybeOf(context);
+    if (media != null) await editMediaSearchOption(context, media, option);
+    return;
+  }
   if (option.kind == SearchOptionKind.native) {
     controller.tapRawMetaTag(option.key);
     return;
@@ -33,10 +44,17 @@ Future<void> editSearchOption(
   final sourceItem = controller.editingTag.value;
   final wasRaw = controller.inputIsRaw.value;
   final hadFocus = controller.focus.hasFocus;
+  final selectedTypes = option is Rule34VideoTypesOption
+      ? controller.tagsController.tags
+            .where((item) => !item.isRaw)
+            .map((item) => optionQueryValue(item.originalTag, option.key))
+            .nonNulls
+            .lastOrNull
+      : null;
   final query = await showSearchOptionEditor(
     context,
     option: option,
-    initialValue: initial?.value,
+    initialValue: initial?.value ?? selectedTypes,
     exclude: initial?.exclude ?? false,
   );
   if (!context.mounted) return;
@@ -53,6 +71,8 @@ Future<void> editSearchOption(
 class SearchOptionsSection extends ConsumerWidget {
   const SearchOptionsSection({
     required this.controller,
+    this.config,
+    this.pinStorageId,
     this.pinnedKeys,
     this.onPin,
     this.onUnpin,
@@ -61,6 +81,8 @@ class SearchOptionsSection extends ConsumerWidget {
   });
 
   final SearchPageController controller;
+  final BooruConfigAuth? config;
+  final String? pinStorageId;
   final List<String>? pinnedKeys;
   final Future<void> Function(String)? onPin;
   final Future<void> Function(String)? onUnpin;
@@ -68,17 +90,30 @@ class SearchOptionsSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final config = ref.watchConfigAuth;
-    final capabilities = ref.watch(searchCapabilitiesProvider(config));
-    final catalog = ref.watch(searchOptionCatalogProvider(config));
+    final config = this.config ?? ref.watchConfigAuth;
+    final nativeCatalog = ref.watch(searchOptionCatalogProvider(config));
+    final media = MediaFilterScope.maybeOf(context);
+    final replacements = mediaSearchReplacements(media != null);
+    final optionsByKey = mediaSearchCatalog(nativeCatalog, replacements);
+    final catalog = optionsByKey.values.toList();
+    if (catalog.remove(MediaSearchOption.mediaType)) {
+      catalog.insert(
+        catalog.indexOf(MediaSearchOption.format),
+        MediaSearchOption.mediaType,
+      );
+    }
     if (catalog.isEmpty) return const SizedBox.shrink();
-    final storageKey = 'search_options.pins.${ref.watchConfig.id}';
+    final storageKey =
+        'search_options.pins.${pinStorageId ?? ref.watchConfig.id}';
     final saved = ref.watch(miscDataProvider(storageKey));
     final defaults = catalog
         .where((option) => option.kind != SearchOptionKind.native)
         .map((option) => option.key)
         .toList();
-    final aliases = searchOptionAliasesFor(config.booruType);
+    final aliases = {
+      ...searchOptionAliasesFor(config.booruType),
+      for (final entry in replacements.entries) entry.key: entry.value.key,
+    };
     final storedKeys = pinnedKeys ?? _readPins(saved) ?? defaults;
     final keys = [
       ...{
@@ -86,9 +121,14 @@ class SearchOptionsSection extends ConsumerWidget {
       },
     ];
     final options = [
-      for (final key in keys.toSet()) ?capabilities.byKey(key),
+      for (final key in keys.toSet()) ?optionsByKey[key],
       ...catalog.where((option) => !keys.contains(option.key)),
     ];
+
+    bool isLocal(SearchOption option) =>
+        option is MediaSearchOption &&
+        media != null &&
+        option.isLocalFor(media.filter, media.localPart);
 
     Future<void> showCatalog() async {
       final localPins = keys.toSet();
@@ -122,6 +162,9 @@ class SearchOptionsSection extends ConsumerWidget {
                           final option = catalog[index];
                           final pinned = localPins.contains(option.key);
                           return ListTile(
+                            key: ValueKey(
+                              'search-option.catalog.${option.key}',
+                            ),
                             title: Wrap(
                               spacing: 6,
                               crossAxisAlignment: WrapCrossAlignment.center,
@@ -129,9 +172,10 @@ class SearchOptionsSection extends ConsumerWidget {
                                 Text(searchOptionTitle(context, option)),
                                 if (option.isFree)
                                   const SearchOptionFreeBadge(),
+                                if (isLocal(option))
+                                  const SearchOptionLocalBadge(),
                               ],
                             ),
-                            subtitle: Text(option.key),
                             onTap: () => Navigator.of(sheetContext).pop(option),
                             trailing: IconButton(
                               tooltip: pinned
@@ -271,54 +315,35 @@ class SearchOptionsSection extends ConsumerWidget {
                         ),
                         child: Padding(
                           padding: const EdgeInsets.all(6),
-                          child: LayoutBuilder(
-                            builder: (context, constraints) => Row(
-                              children: [
-                                ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: constraints.maxWidth * 0.4,
-                                  ),
-                                  child: Text(
-                                    searchOptionTitle(context, option),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Kurumi.themeOf(context)
-                                        .textTheme
-                                        .labelLarge,
-                                  ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  searchOptionTitle(context, option),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Kurumi.themeOf(context)
+                                      .textTheme
+                                      .labelLarge,
                                 ),
-                                if (option.isFree) ...[
-                                  const SizedBox(width: 6),
+                              ),
+                              if (option.isFree || isLocal(option)) ...[
+                                const SizedBox(width: 6),
+                                if (option.isFree)
                                   const SearchOptionFreeBadge(),
-                                ],
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Tooltip(
-                                    message: searchOptionDescription(
-                                      context,
-                                      option,
-                                    ),
-                                    child: Text(
-                                      searchOptionDescription(context, option),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Kurumi.themeOf(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                            color: colors.onSurfaceVariant,
-                                          ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                const Icon(Symbols.chevron_right, size: 20),
+                                if (isLocal(option))
+                                  const SearchOptionLocalBadge(),
                               ],
-                            ),
+                              const SizedBox(width: 6),
+                              const Icon(Symbols.chevron_right, size: 20),
+                            ],
                           ),
                         ),
                       ),
-                      if (option.choices.isNotEmpty)
+                      if (option is! Rule34VideoTypesOption &&
+                          !(option is MediaSearchOption &&
+                              option.isMultiSelect) &&
+                          option.choices.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
                           child: SearchOptionChoices(
@@ -329,6 +354,15 @@ class SearchOptionsSection extends ConsumerWidget {
                                     searchOptionChoiceLabel(context, choice),
                                   ),
                                   onPressed: () {
+                                    if (option is MediaSearchOption &&
+                                        media != null) {
+                                      applyMediaSearchOption(
+                                        media,
+                                        option,
+                                        choice.value,
+                                      );
+                                      return;
+                                    }
                                     final query = option.compose(choice.value);
                                     if (query != null) {
                                       controller.applyOption(option.key, query);

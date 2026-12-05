@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'completed_media_transfer.dart';
 import 'image_cache_checkpoint.dart';
 
 class ImageCacheEntry {
@@ -13,16 +14,19 @@ class ImageCacheEntry {
     required this.filename,
     required this.size,
     required this.use,
+    this.transfer,
   });
   final String key;
   final String filename;
   final int size;
   int use;
+  final CompletedMediaTransfer? transfer;
   Map<String, Object> toJson() => {
     'key': key,
     'file': filename,
     'size': size,
     'use': use,
+    if (transfer case final value?) 'transfer': value.toJson(),
   };
   static ImageCacheEntry? fromJson(Object? value) {
     if (value
@@ -47,6 +51,7 @@ class ImageCacheEntry {
         filename: filename,
         size: size,
         use: use,
+        transfer: CompletedMediaTransfer.fromJson(value['transfer'], size),
       );
     }
     return null;
@@ -174,6 +179,7 @@ class ImageCacheIndex {
                 filename: entry.filename,
                 size: entry.size,
                 use: entry.use,
+                transfer: entry.transfer,
               ),
             ),
           ),

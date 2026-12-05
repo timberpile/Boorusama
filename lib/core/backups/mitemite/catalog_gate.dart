@@ -110,6 +110,7 @@ final class SyncCatalogGate {
     required String publisher,
     required int expectedSequence,
     required Uint8List bytes,
+    void Function()? check,
   }) {
     final id = syncUuid(publisher);
     syncPositiveInteger(expectedSequence);
@@ -118,10 +119,12 @@ final class SyncCatalogGate {
     }
     final captured = Uint8List.fromList(bytes);
     return mutations.runExclusive(() async {
+      check?.call();
       final trust = _read(id);
       if (trust == null) throw const SyncTrustRequired();
       final key = base64Decode(trust.publicKey);
       final content = await verifySyncSignature(captured, key);
+      check?.call();
       // These common fields can be authenticated even when the body requires a
       // future reader. Filename/publisher mismatches never gain a checkpoint.
       final protocol = syncPositiveInteger(content['protocol']);

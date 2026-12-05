@@ -50,15 +50,39 @@ List<ImportChangeDetail> importQueryChanges(
   List<String> before,
   List<String> after,
 ) {
-  final removed = List.of(before);
-  final added = <String>[];
-  for (final query in after) {
-    if (!removed.remove(query)) added.add(query);
+  Map<String, int> frequencies(List<String> queries) {
+    final counts = <String, int>{};
+    for (final query in queries) {
+      counts.update(query, (count) => count + 1, ifAbsent: () => 1);
+    }
+    return counts;
   }
-  final oldCommon = List.of(before);
-  final newCommon = List.of(after);
-  removed.forEach(oldCommon.remove);
-  added.forEach(newCommon.remove);
+
+  List<String> withoutFirstOccurrences(
+    List<String> queries,
+    Map<String, int> omitted,
+  ) {
+    final remaining = Map.of(omitted);
+    final retained = <String>[];
+    for (final query in queries) {
+      final count = remaining[query] ?? 0;
+      if (count == 0) {
+        retained.add(query);
+      } else {
+        remaining[query] = count - 1;
+      }
+    }
+    return retained;
+  }
+
+  final oldCounts = frequencies(before);
+  final newCounts = frequencies(after);
+  final removed = withoutFirstOccurrences(before, newCounts);
+  final added = withoutFirstOccurrences(after, oldCounts);
+  // List.remove consumed the first surplus occurrences when deriving retained
+  // order. Keep that duplicate behavior without repeated scans or list shifts.
+  final oldCommon = withoutFirstOccurrences(before, frequencies(removed));
+  final newCommon = withoutFirstOccurrences(after, frequencies(added));
   return [
     for (final query in removed)
       ImportChangeDetail(
@@ -155,7 +179,8 @@ final class ImportChangePreviewRow extends Equatable {
 
 /// Compare raw values before redacting, so different secrets remain visible as a change.
 List<ImportChangeDetail> importFieldChanges(Object? before, Object? after) {
-  final old = _flatten(before), next = _flatten(after);
+  final old = _flatten(before);
+  final next = _flatten(after);
   return [
     for (final key in {...old.keys, ...next.keys})
       if (!const DeepCollectionEquality().equals(old[key], next[key]) ||
@@ -194,14 +219,14 @@ Map<String, Object?> _flatten(Object? value, [String prefix = '']) {
 }
 
 final _secretKey = RegExp(
-  r'api.?key|access.?key|pass|pwd|secret|token|cookie|auth|signature|credential|login|username|header',
+  'api.?key|access.?key|pass|pwd|secret|token|cookie|auth|signature|credential|login|username|header',
   caseSensitive: false,
 );
 String safeImportDisplayValue(String key, Object? value) {
   if (_secretKey.hasMatch(key)) return value == null ? '∅' : '••••••';
   if (value == null) return '∅';
   if (value is Map || value is List) return jsonEncode(_redact(value, key));
-  var text = value is String ? value : jsonEncode(value);
+  final text = value is String ? value : jsonEncode(value);
   // Serialized nested configuration and arbitrary header values must not expose secrets.
   if (text.startsWith('{') || text.startsWith('[')) {
     try {
@@ -210,7 +235,7 @@ String safeImportDisplayValue(String key, Object? value) {
       return '••••••';
     }
   }
-  text = text.replaceAllMapped(
+  return text.replaceAllMapped(
     RegExp(r'[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>]+'),
     (match) {
       final uri = Uri.tryParse(match[0]!);
@@ -229,17 +254,17 @@ String safeImportDisplayValue(String key, Object? value) {
           .toString();
     },
   );
-  return text;
 }
 
 Object? _redact(Object? value, String key) {
   if (_secretKey.hasMatch(key)) return value == null ? null : '••••••';
   if (value == null || value is num || value is bool) return value;
-  if (value is Map)
+  if (value is Map) {
     return {
       for (final e in value.entries)
         e.key.toString(): _redact(e.value, e.key.toString()),
     };
+  }
   if (value is List) return value.map((v) => _redact(v, key)).toList();
   return safeImportDisplayValue(key, value);
 }

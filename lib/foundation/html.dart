@@ -15,6 +15,7 @@ class AppHtml extends StatefulWidget {
     this.extensions = const [],
     this.selectable = true,
     this.selectionRegistrar,
+    this.contentFocusEnabled,
   });
 
   final String data;
@@ -25,6 +26,10 @@ class AppHtml extends StatefulWidget {
 
   /// Reuses an owner above a pager so ordinary swipes reach that pager first.
   final SelectionRegistrar? selectionRegistrar;
+
+  /// Controls keyboard focus for embedded HTML widgets independently of text
+  /// selection. Leave null when the HTML is always fully visible.
+  final bool? contentFocusEnabled;
 
   static Map<String, Style> hintStyle(ColorScheme colorScheme) => {
     'a': Style(
@@ -68,15 +73,19 @@ class _AppHtmlState extends State<AppHtml> {
       onLinkTap: widget.onLinkTap,
       extensions: widget.extensions,
     );
+    final content = switch (widget.contentFocusEnabled) {
+      final enabled? => ExcludeFocus(excluding: !enabled, child: html),
+      null => html,
+    };
 
-    if (!widget.selectable) return html;
+    if (!widget.selectable) return content;
     if (widget.selectionRegistrar case final registrar?) {
-      return SelectionRegistrarScope(registrar: registrar, child: html);
+      return SelectionRegistrarScope(registrar: registrar, child: content);
     }
     return SelectableRegion(
       focusNode: _focusNode,
       selectionControls: materialTextSelectionControls,
-      child: html,
+      child: content,
     );
   }
 

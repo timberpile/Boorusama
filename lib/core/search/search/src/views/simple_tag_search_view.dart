@@ -81,7 +81,7 @@ class _SimpleTagSearchViewState extends ConsumerState<SimpleTagSearchView> {
     final colorScheme = Kurumi.themeOf(context).colorScheme;
     final config = widget.initialConfig ?? ref.watchConfigAuth;
     final suggestionNotifier = ref.watch(
-      suggestionsNotifierProvider(config).notifier,
+      suggestionsForAuthProvider(config).notifier,
     );
 
     final selectedInputType = ref.watch(selectedInputTypeSelectorProvider);

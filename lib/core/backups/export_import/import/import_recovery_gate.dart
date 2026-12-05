@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
@@ -9,6 +11,8 @@ import '../../../bookmarks/src/data/hive/factory.dart';
 import '../../../bookmarks/src/types/bookmark_repository_factory.dart';
 import '../../../boorus/engine/providers.dart';
 import '../../../content/providers.dart';
+import '../../../local_media/local_media_library.dart';
+import '../../../local_media/local_media_providers.dart';
 import '../../sources/bookmark_backup_data.dart';
 import '../../sources/bookmark_import_planner.dart';
 import '../../sources/bookmark_unified_import.dart';
@@ -18,6 +22,7 @@ import 'import_flow_notifier.dart';
 import 'import_journal.dart';
 import 'import_recovery_service.dart';
 import 'import_transaction.dart';
+import 'local_media_transaction_source.dart';
 
 final importRecoveryProvider =
     AsyncNotifierProvider<ImportRecoveryNotifier, ImportRecoveryResult>(
@@ -40,7 +45,15 @@ class ImportRecoveryNotifier extends AsyncNotifier<ImportRecoveryResult> {
       fs: fs,
       rootPath: '$root/import_transactions',
     );
-    final sources = {
+    final sources = <String, ImportTransactionSource>{
+      if (ref.read(localMediaAvailableProvider))
+        localMediaBackupSourceId: LocalMediaTransactionSource.recovery(
+          () async =>
+              Directory(await ref.read(localMediaAndroidProvider).root()),
+          current: () => ref.exists(localMediaLibraryProvider)
+              ? ref.read(localMediaLibraryProvider).valueOrNull
+              : null,
+        ),
       for (final source in ref.read(backupRegistryProvider).getAllSources())
         source.id: PackageTransactionSource(
           source: source,

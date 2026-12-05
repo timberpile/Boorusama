@@ -78,6 +78,7 @@ Future<SearchFolderSettings?> showSearchFolderSettingsDialog(
   String? editingFolderId,
   bool feedEnabled = false,
   int maxPosts = 1000,
+  bool feedOnly = false,
 }) => showDialog<SearchFolderSettings>(
   context: context,
   builder: (_) => _SearchFolderSettingsDialog(
@@ -87,6 +88,7 @@ Future<SearchFolderSettings?> showSearchFolderSettingsDialog(
     editingFolderId: editingFolderId,
     feedEnabled: feedEnabled,
     maxPosts: maxPosts,
+    feedOnly: feedOnly,
   ),
 );
 
@@ -98,6 +100,7 @@ class _SearchFolderSettingsDialog extends StatefulWidget {
     this.editingFolderId,
     required this.feedEnabled,
     required this.maxPosts,
+    required this.feedOnly,
   });
 
   final String? name;
@@ -106,6 +109,7 @@ class _SearchFolderSettingsDialog extends StatefulWidget {
   final String? editingFolderId;
   final bool feedEnabled;
   final int maxPosts;
+  final bool feedOnly;
 
   @override
   State<_SearchFolderSettingsDialog> createState() =>
@@ -147,25 +151,31 @@ class _SearchFolderSettingsDialogState
     }.toList()..sort();
     return AlertDialog(
       title: Text(
-        widget.name == null ? strings.create_folder : strings.edit_folder,
+        widget.feedOnly
+            ? strings.received_feed_settings
+            : widget.name == null
+            ? strings.create_folder
+            : strings.edit_folder,
       ),
       scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          TextField(
-            controller: _name,
-            decoration: InputDecoration(labelText: strings.folder_name),
-            onChanged: (_) => setState(() {}),
-          ),
-          if (_duplicateName) ...[
-            const SizedBox(height: 8),
-            Text(
-              strings.folder_name_duplicate,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+          if (!widget.feedOnly) ...[
+            TextField(
+              controller: _name,
+              decoration: InputDecoration(labelText: strings.folder_name),
+              onChanged: (_) => setState(() {}),
             ),
+            if (_duplicateName) ...[
+              const SizedBox(height: 8),
+              Text(
+                strings.folder_name_duplicate,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+            const SizedBox(height: 12),
           ],
-          const SizedBox(height: 12),
           CheckboxListTile(
             title: Text(strings.enable_feed),
             value: _feedEnabled,
@@ -195,7 +205,8 @@ class _SearchFolderSettingsDialogState
           child: Text(context.t.generic.action.cancel),
         ),
         FilledButton(
-          onPressed: _name.text.trim().isEmpty || _duplicateName
+          onPressed:
+              !widget.feedOnly && (_name.text.trim().isEmpty || _duplicateName)
               ? null
               : () => Navigator.pop(
                   context,

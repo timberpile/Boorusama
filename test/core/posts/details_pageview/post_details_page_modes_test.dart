@@ -1,4 +1,6 @@
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:boorusama/core/posts/details_pageview/src/viewer_overlay_icon_button.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:boorusama/core/posts/details_pageview/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:i18n/src/gen/strings.g.dart' show TranslationProvider;
@@ -18,6 +20,7 @@ void main() {
     bool largeScreen = false,
     SheetStateStorage? storage,
     double? inheritedBottomPadding,
+    bool withGroupHeader = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -44,6 +47,7 @@ void main() {
         largeScreen: largeScreen,
         storage: storage,
         inheritedBottomPadding: inheritedBottomPadding,
+        withGroupHeader: withGroupHeader,
       ),
     );
     await tester.pumpAndSettle();
@@ -518,6 +522,78 @@ void main() {
     },
   );
 
+  for (final (size, insets) in [
+    (const Size(320, 800), const FakeViewPadding(top: 26, bottom: 20)),
+    (const Size(800, 360), const FakeViewPadding(left: 35, top: 12, right: 24)),
+  ]) {
+    testWidgets(
+      'Details controls stay at the safe edge while scrolling at $size',
+      (tester) async {
+        tester.view.viewPadding = insets;
+        var actions = 0;
+        final controller = await mount(
+          tester,
+          size: size,
+          withGroupHeader: true,
+          reduceMotion: false,
+          onAction: () => actions++,
+        );
+        final back = find.byWidgetPredicate(
+          (widget) =>
+              widget is ViewerOverlayIconButton &&
+              widget.icon is Icon &&
+              (widget.icon as Icon).icon == Symbols.arrow_back_ios_new,
+        );
+        final action = find.byKey(const Key('group-action'));
+        const overlayMargin = 8.0;
+        final expectedTop = insets.top + overlayMargin;
+        void expectAnchored() {
+          expect(tester.getTopLeft(back).dy, expectedTop);
+          expect(tester.getTopLeft(action).dy, expectedTop);
+          expect(back.hitTestable(), findsOneWidget);
+          expect(action.hitTestable(), findsOneWidget);
+        }
+
+        await controller.expandToSnapPoint();
+        await tester.pumpAndSettle();
+        final scroll = tester
+            .widget<CustomScrollView>(
+              find.byKey(const ValueKey(('viewer-details-scroll', 0))),
+            )
+            .controller!;
+        expectAnchored();
+        for (final offset in [160.0, 470.0, 0.0]) {
+          scroll.jumpTo(offset);
+          await tester.pumpAndSettle();
+          expect(scroll.offset, offset);
+          expectAnchored();
+        }
+
+        await tester.dragFrom(
+          Offset(size.width / 2, size.height * .7),
+          const Offset(0, -130),
+        );
+        await tester.pumpAndSettle();
+        expect(scroll.offset, greaterThan(0));
+        expectAnchored();
+        controller.jumpToPage(1);
+        await tester.pumpAndSettle();
+        expect(controller.page, 1);
+        expect(controller.isExpanded, isTrue);
+        expectAnchored();
+        await tester.tap(action);
+        expect(actions, 1);
+
+        controller.hideOverlay(includeSystemStatus: false);
+        await tester.pumpAndSettle();
+        expect(action.hitTestable(), findsNothing);
+        controller.showOverlay(includeSystemStatus: false);
+        await tester.pumpAndSettle();
+        expectAnchored();
+      },
+    );
+  }
+
   testWidgets('upward image swipe enters Details without a visible overlay', (
     tester,
   ) async {
@@ -722,6 +798,7 @@ class _Harness extends StatelessWidget {
     this.largeScreen = false,
     this.storage,
     this.inheritedBottomPadding,
+    this.withGroupHeader = false,
   });
   final PostDetailsPageViewController controller;
   final Size media;
@@ -732,6 +809,7 @@ class _Harness extends StatelessWidget {
   final bool largeScreen;
   final SheetStateStorage? storage;
   final double? inheritedBottomPadding;
+  final bool withGroupHeader;
   @override
   Widget build(BuildContext context) => MaterialApp(
     theme: ThemeData(extensions: const [KurumiExtendedColorScheme()]),
@@ -755,6 +833,17 @@ class _Harness extends StatelessWidget {
         sheetStateStorage: storage,
         disableAnimation: reduceMotion,
         itemCount: 8,
+        leftActions: [
+          if (withGroupHeader) const SizedBox(width: 48, height: 48),
+        ],
+        headerActions: [
+          if (withGroupHeader)
+            ViewerOverlayIconButton(
+              key: const Key('group-action'),
+              icon: const Icon(Symbols.view_list),
+              onPressed: onAction,
+            ),
+        ],
         mediaSizeBuilder: (_) => media,
         itemBuilder: (context, index) => GestureDetector(
           behavior: HitTestBehavior.opaque,

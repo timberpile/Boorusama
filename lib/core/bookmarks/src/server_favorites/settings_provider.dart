@@ -26,12 +26,11 @@ bool serverFavoriteActorMatches(BooruConfig expected, BooruConfig actual) {
       b.booruType != BooruType.pixiv ||
       a.booruId != b.booruId ||
       a.url != b.url ||
-      a.login != b.login)
+      a.login != b.login) {
     return false;
-  final user = PixivExtraData.fromPassHash(a.passHash).userId;
-  return user != null &&
-      user.isNotEmpty &&
-      user == PixivExtraData.fromPassHash(b.passHash).userId;
+  }
+  final user = pixivAuthenticatedUserId(a);
+  return user != null && user == pixivAuthenticatedUserId(b);
 }
 
 bool serverFavoriteAccountsMatch(
@@ -69,6 +68,11 @@ class ServerFavoriteSettingsNotifier
   Future<void> setGlobal(String? groupId) => _update(
     (current) => current.withGlobal(groupId),
     (current, updated) => [groupId],
+  );
+
+  Future<void> setCountSyncedGroupsAsBookmarks(bool value) => _update(
+    (current) => current.withIgnoreBookmarkStatus(!value),
+    (_, _) => const [],
   );
 
   Future<void> setProfile(
@@ -119,14 +123,14 @@ class ServerFavoriteSettingsNotifier
     ],
   );
 
-  /// Commit the shared editor atomically, including every profile override.
+  /// Commit the shared editor atomically while retaining the Appearance setting.
   Future<void> saveAll({
     required List<BooruConfig> profiles,
     required ServerFavoriteSettings expected,
     required ServerFavoriteSettings updated,
   }) => _update(
     (current) async {
-      if (current != expected) {
+      if (!current.hasSameAssignments(expected)) {
         throw const ServerFavoriteException(
           ServerFavoriteProblem.targetChanged,
         );
@@ -143,7 +147,7 @@ class ServerFavoriteSettingsNotifier
           ServerFavoriteProblem.accountChanged,
         );
       }
-      return updated;
+      return updated.withIgnoreBookmarkStatus(current.ignoreBookmarkStatus);
     },
     (current, updated) => [
       if (current.globalGroupId != updated.globalGroupId) updated.globalGroupId,

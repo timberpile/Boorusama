@@ -33,6 +33,7 @@ class BookmarksBackupSource extends JsonBackupSource<BookmarkBackupData> {
         id: 'bookmarks',
         priority: 2,
         version: kBookmarksBackupVersion,
+        versionForData: (data) => bookmarkTransferVersion(data.records),
         appVersion: ref.read(appVersionProvider),
         dataGetter: () async {
           final state = await ref
@@ -65,7 +66,7 @@ class BookmarksBackupSource extends JsonBackupSource<BookmarkBackupData> {
           );
         },
         executor: (_, _) async {},
-        resultExecutor: (data, uiContext) async {
+        resultExecutor: (data, uiContext) => Future.sync(() {
           final library = ref.read(bookmarkProvider.notifier);
           return library.runSerializedMutation(
             () async {
@@ -109,7 +110,7 @@ class BookmarksBackupSource extends JsonBackupSource<BookmarkBackupData> {
               );
             },
           );
-        },
+        }),
         handler: BookmarkBackupCodec(
           groupMetadataResolver: () => ref.read(groupMetadataCodecProvider),
           postDataCodec: (type) =>

@@ -35,6 +35,35 @@ void main() {
         notificationMembers: {'member:$i'},
       ),
   ]);
+  test(
+    'a headless check preserves denied notices and the foreground prompt',
+    () async {
+      await events.consume('bookmarks', posts(1));
+      final flags = <bool>[];
+      final delivery = SyncNotificationDelivery();
+      Future<void> send({required bool mayPrompt}) => delivery.deliver(
+        events: events,
+        enabled: () => true,
+        current: () => true,
+        requestPermissionIfNeeded: mayPrompt,
+        requestPermission: ({requestIfDenied = true}) async {
+          flags.add(requestIfDenied);
+          return requestIfDenied;
+        },
+        show: (_) async => true,
+      );
+
+      await send(mayPrompt: false);
+      expect(flags, [false]);
+      expect(events.notificationPermissionRequested, isFalse);
+      expect(events.pendingNotifications, hasLength(1));
+      await send(mayPrompt: true);
+      expect(flags, [false, false, true]);
+      expect(events.notificationPermissionRequested, isTrue);
+      expect(events.pendingNotifications, isEmpty);
+    },
+  );
+
   test('merge during native await retains later changes and a later genuine batch has a new stable ID', () async {
     await events.consume('bookmarks', posts(1));
     final first = events.pendingNotifications.single;
@@ -45,7 +74,7 @@ void main() {
       events: events,
       enabled: () => true,
       current: () => true,
-      requestPermission: ({bool requestIfDenied = true}) async => true,
+      requestPermission: ({requestIfDenied = true}) async => true,
       show: (_) {
         entered.complete();
         return release.future;
@@ -64,7 +93,7 @@ void main() {
       events: events,
       enabled: () => true,
       current: () => true,
-      requestPermission: ({bool requestIfDenied = true}) async => true,
+      requestPermission: ({requestIfDenied = true}) async => true,
       show: (notice) async {
         sent.add(notice);
         return true;
@@ -91,7 +120,7 @@ void main() {
       events: events,
       enabled: () => enabled,
       current: () => true,
-      requestPermission: ({bool requestIfDenied = true}) {
+      requestPermission: ({requestIfDenied = true}) {
         entered.complete();
         return permission.future;
       },
@@ -111,7 +140,7 @@ void main() {
       events: events,
       enabled: () => enabled,
       current: () => true,
-      requestPermission: ({bool requestIfDenied = true}) async => true,
+      requestPermission: ({requestIfDenied = true}) async => true,
       show: (_) async => false,
     );
     expect(events.pendingNotifications, hasLength(1));
@@ -119,7 +148,7 @@ void main() {
       events: events,
       enabled: () => enabled,
       current: () => true,
-      requestPermission: ({bool requestIfDenied = true}) async => true,
+      requestPermission: ({requestIfDenied = true}) async => true,
       show: (_) async {
         shows++;
         return true;
@@ -135,12 +164,12 @@ void main() {
       events: events,
       enabled: () => true,
       current: () => true,
-      requestPermission: ({bool requestIfDenied = true}) async {
+      requestPermission: ({requestIfDenied = true}) => Future.sync(() {
         fail('Expired intent must not ask permission');
-      },
-      show: (_) async {
+      }),
+      show: (_) => Future.sync(() {
         fail('Expired intent must not show');
-      },
+      }),
     );
     await events.consume('bookmarks', posts(1));
     expect(events.pendingNotifications, isEmpty);

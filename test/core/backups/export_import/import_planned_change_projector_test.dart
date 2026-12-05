@@ -68,7 +68,8 @@ void main() {
 
   test('membership timestamp updates are visible while merges preserve local dates', () {
     final bookmark = _bookmark(localId: 1, postId: 101);
-    final before = DateTime.utc(2020), incoming = DateTime.utc(2022);
+    final before = DateTime.utc(2020);
+    final incoming = DateTime.utc(2022);
     for (final action in [ImportAction.update, ImportAction.merge]) {
       final result = projector.bookmarks(
         local: BookmarkImportLocalSnapshot(
@@ -77,7 +78,7 @@ void main() {
             BookmarkGroup(
               id: '550e8400-e29b-41d4-a716-446655440001',
               name: 'A',
-              bookmarkIds: {1},
+              bookmarkIds: const {1},
               addedAt: {1: before},
             ),
           ],
@@ -88,7 +89,7 @@ void main() {
             BookmarkGroupBackup(
               id: '550e8400-e29b-41d4-a716-446655440001',
               name: 'A',
-              bookmarkIds: [1],
+              bookmarkIds: const [1],
               addedAt: {1: incoming},
             ),
           ],
@@ -191,9 +192,9 @@ void main() {
   test(
     'replace preview counts group additions removals and true renames with memberships',
     () {
-      final a = _bookmark(localId: 1, postId: 101),
-          b = _bookmark(localId: 2, postId: 102),
-          c = _bookmark(localId: 3, postId: 103);
+      final a = _bookmark(localId: 1, postId: 101);
+      final b = _bookmark(localId: 2, postId: 102);
+      final c = _bookmark(localId: 3, postId: 103);
       final rows = projector
           .bookmarks(
             local: BookmarkImportLocalSnapshot(
@@ -247,8 +248,8 @@ void main() {
   test(
     'shared memberships and ungrouped metadata remain compact without record duplication',
     () {
-      final a = _bookmark(localId: 1, postId: 101),
-          b = _bookmark(localId: 2, postId: 102);
+      final a = _bookmark(localId: 1, postId: 101);
+      final b = _bookmark(localId: 2, postId: 102);
       final updated = b.copyWith(metadata: {'search': 'updated'});
       final rows = projector
           .bookmarks(
@@ -354,7 +355,7 @@ void main() {
     () {
       final old = BooruConfig.fromJson({
         ..._profile(id: 1, apiKey: 'old-secret').toJson(),
-        'blacklistedTags': {
+        'blacklistedTags': const {
           'combinationMode': 'merge',
           'enable': true,
           'blacklistedTags': 'old\nkeep',
@@ -362,7 +363,7 @@ void main() {
       });
       final next = BooruConfig.fromJson({
         ..._profile(id: 1, apiKey: 'new-secret').toJson(),
-        'blacklistedTags': {
+        'blacklistedTags': const {
           'combinationMode': 'merge',
           'enable': true,
           'blacklistedTags': 'new\nkeep',
@@ -388,7 +389,7 @@ void main() {
         containsAll([ImportChangeKind.added, ImportChangeKind.removed]),
       );
       expect(
-        row.details.map((d) => d.before + ' ' + d.after).join(),
+        row.details.map((d) => '${d.before} ${d.after}').join(),
         isNot(contains('secret')),
       );
     },
@@ -723,12 +724,11 @@ void main() {
       expect(
         projector.bookmarks(
           local: BookmarkImportLocalSnapshot(
-            bookmarks: const [],
             groups: const [],
           ),
           incoming: BookmarkBackupData(
-            bookmarks: [],
-            groups: [
+            bookmarks: const [],
+            groups: const [
               BookmarkGroupBackup(
                 id: '550e8400-e29b-41d4-a716-446655440006',
                 name: 'AnimeBoxes',
@@ -759,7 +759,7 @@ void main() {
         _bookmark(localId: index, postId: 100 + index),
     ];
     final summary = projector.bookmarks(
-      local: BookmarkImportLocalSnapshot(bookmarks: const [], groups: const []),
+      local: BookmarkImportLocalSnapshot(groups: const []),
       incoming: BookmarkBackupData(
         bookmarks: bookmarks,
         groups: [
@@ -838,7 +838,6 @@ void main() {
                 searchIds: const ['local-cat'],
               ),
             ],
-            homeSearchIds: const [],
           ),
           feeds: const [],
         ),
@@ -878,7 +877,6 @@ void main() {
         searches: const [],
         organization: TopicOrganization(
           folders: const [],
-          homeSearchIds: const [],
         ),
         feeds: const [],
       ),
@@ -1118,7 +1116,6 @@ void main() {
         searches: const [],
         organization: TopicOrganization(
           folders: const [],
-          homeSearchIds: const [],
         ),
         feeds: const [],
       ),
@@ -1164,7 +1161,6 @@ void main() {
                   searchIds: const ['cat'],
                 ),
               ],
-              homeSearchIds: const [],
             ),
             feeds: const [],
           ),
@@ -1218,10 +1214,10 @@ void main() {
     final summary = projector.followingTopics(
       local: FollowingTopicImportLocalSnapshot(
         searches: [_search(id: 'orphan', query: 'cat')],
-        organization: TopicOrganization(folders: [], homeSearchIds: []),
+        organization: TopicOrganization(folders: const []),
         feeds: [],
       ),
-      incoming: const FollowingTopicBackupData(records: [], folders: []),
+      incoming: const FollowingTopicBackupData(records: []),
       profileMappings: {},
       resolution: _source('pinned_searches', ImportAction.replace),
     )!;
@@ -1248,10 +1244,9 @@ void main() {
               TopicFolder(
                 id: 'folder',
                 name: 'Cats',
-                searchIds: ['old'],
+                searchIds: const ['old'],
               ),
             ],
-            homeSearchIds: [],
           ),
           feeds: [],
         ),
@@ -1298,6 +1293,154 @@ void main() {
     },
   );
 
+  for (final inFolder in [false, true]) {
+    for (final reordered in [false, true]) {
+      test(
+        'populated ${inFolder ? 'folder' : 'Home'} preview preserves ${reordered ? 'reordered' : 'unchanged'} searches',
+        () {
+          const count = 2000;
+          final ids = [
+            for (var index = 0; index < count; index++) 'topic-$index',
+          ];
+          final nextIds = reordered ? ids.reversed.toList() : ids;
+          final summary = projector.followingTopics(
+            local: FollowingTopicImportLocalSnapshot(
+              searches: [
+                for (final id in ids) _search(id: id, query: 'query_$id'),
+              ],
+              organization: TopicOrganization(
+                folders: [
+                  if (inFolder)
+                    TopicFolder(
+                      id: 'folder',
+                      name: 'Large folder',
+                      searchIds: ids,
+                    ),
+                ],
+                homeSearchIds: inFolder ? [] : ids,
+              ),
+              feeds: [],
+            ),
+            incoming: FollowingTopicBackupData(
+              records: [
+                for (final (position, id) in ids.indexed)
+                  FollowingTopicBackupRecord(
+                    id: id,
+                    name: null,
+                    query: 'query_$id',
+                    position: position,
+                    profile: _profileReference,
+                  ),
+              ],
+              folders: [
+                if (inFolder)
+                  FollowingTopicFolderBackupRecord(
+                    id: 'folder',
+                    name: 'Large folder',
+                    position: 0,
+                    searchIds: nextIds,
+                  ),
+              ],
+              homeSearchIds: inFolder ? [] : nextIds,
+            ),
+            profileMappings: {
+              ProfileReferenceKey.fromReference(_profileReference):
+                  _profileReference.id,
+            },
+            resolution: _source('pinned_searches', ImportAction.replace),
+          )!;
+          if (!reordered) {
+            expect(summary.previewRows, isEmpty);
+            expect(summary.created + summary.updated + summary.deleted, 0);
+            return;
+          }
+          final container = summary.previewRows.single;
+          expect(container.label, inFolder ? 'Large folder' : '__home');
+          expect(container.entityChanged, isFalse);
+          expect(container.counts, const ImportChangeCounts(changed: count));
+          expect(container.children, hasLength(count));
+          expect(container.children.map((row) => row.kind).toSet(), {
+            ImportChangeKind.changed,
+          });
+          final order = container.details.single;
+          expect(order.presentation, ImportDetailPresentation.queryOrder);
+          expect(order.before, ids.map((id) => 'query_$id').join('\n'));
+          expect(order.after, nextIds.map((id) => 'query_$id').join('\n'));
+          final first = container.children.first;
+          expect(first.label, 'query_${ids.last}');
+          expect(first.details.single.before, '${count - 1}');
+          expect(first.details.single.after, '0');
+        },
+      );
+    }
+  }
+
+  for (final reordered in [false, true]) {
+    test(
+      'populated feed preview preserves ${reordered ? 'reordered' : 'unchanged'} queries',
+      () {
+        const count = 8000;
+        final queries = [
+          for (var index = 0; index < count; index++) 'query_$index',
+        ];
+        final nextQueries = reordered ? queries.reversed.toList() : queries;
+        final summary = projector.topicFeeds(
+          local: TopicFeedImportLocalSnapshot(
+            searches: [
+              for (final (index, query) in queries.indexed)
+                _search(id: 'source-$index', query: query),
+            ],
+            feeds: [
+              TopicFeed(
+                id: 'feed',
+                name: 'Large feed',
+                profileId: _profileReference.id,
+                sourceIds: [
+                  for (var index = 0; index < count; index++) 'source-$index',
+                ],
+              ),
+            ],
+          ),
+          incoming: TopicFeedBackupData(
+            feeds: [
+              TopicFeedBackupRecord(
+                id: 'feed',
+                name: 'Large feed',
+                position: 0,
+                queries: nextQueries,
+                profile: _profileReference,
+              ),
+            ],
+          ),
+          profileMappings: {
+            ProfileReferenceKey.fromReference(_profileReference):
+                _profileReference.id,
+          },
+          resolution: _source('following_feeds', ImportAction.replace),
+        )!;
+        if (!reordered) {
+          expect(summary.previewRows, isEmpty);
+          expect(summary.created + summary.updated + summary.deleted, 0);
+          return;
+        }
+        final feed = summary.previewRows.single;
+        expect(feed.entityChanged, isFalse);
+        expect(feed.counts, const ImportChangeCounts(changed: count));
+        expect(feed.children, hasLength(count));
+        expect(feed.children.map((row) => row.kind).toSet(), {
+          ImportChangeKind.changed,
+        });
+        final order = feed.details.single;
+        expect(order.presentation, ImportDetailPresentation.queryOrder);
+        expect(order.before, queries.join('\n'));
+        expect(order.after, nextQueries.join('\n'));
+        expect(feed.children.first.label, queries.last);
+        expect(feed.children.first.details.single.before, '${count - 1}');
+        expect(feed.children.first.details.single.after, '0');
+      },
+    );
+  }
+
   test(
     'folder reorder remains visible without fabricating search additions or removals',
     () {
@@ -1312,10 +1455,9 @@ void main() {
               TopicFolder(
                 id: 'folder',
                 name: 'Animals',
-                searchIds: ['cat', 'dog'],
+                searchIds: const ['cat', 'dog'],
               ),
             ],
-            homeSearchIds: [],
           ),
           feeds: [],
         ),
@@ -1393,7 +1535,6 @@ void main() {
         searches: const [],
         organization: TopicOrganization(
           folders: const [],
-          homeSearchIds: const [],
         ),
         feeds: const [],
       ),
@@ -1531,14 +1672,14 @@ void main() {
             id: 'one',
             name: 'One entry',
             position: 0,
-            queries: ['cat'],
+            queries: const ['cat'],
             profile: _profileReference,
           ),
           TopicFeedBackupRecord(
             id: 'two',
             name: 'Two entries',
             position: 1,
-            queries: ['cat', 'dog'],
+            queries: const ['cat', 'dog'],
             profile: _profileReference,
           ),
         ],
@@ -1561,6 +1702,57 @@ void main() {
       const ImportChangeCounts(added: 5),
     );
   });
+
+  test(
+    'feed preview preserves first occurrence positions for duplicate queries',
+    () {
+      final summary = projector.topicFeeds(
+        local: TopicFeedImportLocalSnapshot(
+          searches: [
+            _search(id: 'first-cat', query: 'cat'),
+            _search(id: 'dog', query: 'dog'),
+            _search(id: 'last-cat', query: 'cat'),
+          ],
+          feeds: [
+            TopicFeed(
+              id: 'feed',
+              name: 'Feed',
+              profileId: _profileReference.id,
+              sourceIds: const ['first-cat', 'dog', 'last-cat'],
+            ),
+          ],
+        ),
+        incoming: TopicFeedBackupData(
+          feeds: [
+            TopicFeedBackupRecord(
+              id: 'feed',
+              name: 'Feed',
+              position: 0,
+              queries: const ['dog', 'cat'],
+              profile: _profileReference,
+            ),
+          ],
+        ),
+        profileMappings: {
+          ProfileReferenceKey.fromReference(_profileReference):
+              _profileReference.id,
+        },
+        resolution: _source('following_feeds', ImportAction.replace),
+      )!;
+      final feed = summary.previewRows.single;
+      expect(feed.counts, const ImportChangeCounts(removed: 1, changed: 2));
+      expect(feed.details, isEmpty);
+      expect(feed.children.map((row) => (row.kind, row.label)), [
+        (ImportChangeKind.removed, 'cat'),
+        (ImportChangeKind.changed, 'dog'),
+        (ImportChangeKind.changed, 'cat'),
+      ]);
+      expect(feed.children[1].details.single.before, '1');
+      expect(feed.children[1].details.single.after, '0');
+      expect(feed.children[2].details.single.before, '0');
+      expect(feed.children[2].details.single.after, '1');
+    },
+  );
 
   for (final scenario in [
     (

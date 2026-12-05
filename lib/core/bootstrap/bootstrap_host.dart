@@ -18,12 +18,16 @@ class BoorusamaBootstrapHost extends StatefulWidget {
   const BoorusamaBootstrapHost({
     required this.bootstrap,
     this.loading,
+    this.runtimeScope,
+    this.onUiReady,
     this.crashReportWriter = const FileSystemCrashReportWriter(),
     super.key,
   });
 
   final BoorusamaBootstrap bootstrap;
   final Widget? loading;
+  final Future<BoorusamaRuntimeScope>? runtimeScope;
+  final VoidCallback? onUiReady;
   final CrashReportWriter crashReportWriter;
 
   @override
@@ -31,23 +35,26 @@ class BoorusamaBootstrapHost extends StatefulWidget {
 }
 
 class _BoorusamaBootstrapHostState extends State<BoorusamaBootstrapHost> {
-  late final Future<BoorusamaRuntime> _runtimeFuture;
+  late final Future<(BoorusamaRuntime, BoorusamaRuntimeScope?)> _runtimeFuture;
 
   @override
   void initState() {
     super.initState();
     initializeRuntimeErrorWidget();
-    _runtimeFuture = widget.bootstrap.initialize();
+    _runtimeFuture =
+        widget.runtimeScope?.then((scope) => (scope.runtime, scope)) ??
+        widget.bootstrap.initialize().then((runtime) => (runtime, null));
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<BoorusamaRuntime>(
+    return FutureBuilder<(BoorusamaRuntime, BoorusamaRuntimeScope?)>(
       future: _runtimeFuture,
       builder: (context, snapshot) => switch (snapshot) {
         AsyncSnapshot(hasError: true, :final error, :final stackTrace) =>
           _buildError(error!, stackTrace),
-        AsyncSnapshot(hasData: true, :final data) => _buildApp(data!),
+        AsyncSnapshot(hasData: true, data: (final runtime, final scope)) =>
+          _buildApp(runtime, scope),
         _ => widget.loading ?? const _DefaultLoading(),
       },
     );
@@ -73,11 +80,18 @@ class _BoorusamaBootstrapHostState extends State<BoorusamaBootstrapHost> {
     );
   }
 
-  Widget _buildApp(BoorusamaRuntime runtime) {
+  Widget _buildApp(
+    BoorusamaRuntime runtime,
+    BoorusamaRuntimeScope? scope,
+  ) {
     return BoorusamaAppScope(
       runtime: runtime,
-      child: const BoorusamaExternalEffects(
-        child: BoorusamaCoreApp(),
+      runtimeScope: scope,
+      child: BoorusamaExternalEffects(
+        child: _UiReady(
+          onReady: widget.onUiReady,
+          child: const BoorusamaCoreApp(),
+        ),
       ),
     );
   }
@@ -90,4 +104,27 @@ class _DefaultLoading extends StatelessWidget {
   Widget build(BuildContext context) {
     return const SizedBox.shrink();
   }
+}
+
+class _UiReady extends StatefulWidget {
+  const _UiReady({required this.onReady, required this.child});
+
+  final VoidCallback? onReady;
+  final Widget child;
+
+  @override
+  State<_UiReady> createState() => _UiReadyState();
+}
+
+class _UiReadyState extends State<_UiReady> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onReady?.call();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

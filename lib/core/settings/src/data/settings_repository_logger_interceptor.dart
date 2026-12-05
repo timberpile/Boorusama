@@ -17,10 +17,10 @@ class SettingsRepositoryLoggerInterceptor implements SettingsRepository {
   @override
   SettingsOrError load() =>
       repository.load().map((settings) => settings).mapLeft((error) {
-        _logger.error(
+        _logger.handledError(
           'Settings',
-          'Failed to load settings: ${error.runtimeType}',
-          sensitiveMessage: 'Failed to load settings: $error',
+          'load_settings',
+          error: error,
         );
         return error;
       });

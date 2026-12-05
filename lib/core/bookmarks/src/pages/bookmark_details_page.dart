@@ -5,9 +5,8 @@ import 'dart:async';
 import '../../../posts/details/src/types/viewer_entry.dart';
 import '../../../backups/mitemite/providers.dart';
 import '../../../backups/mitemite/actions.dart';
-import '../../../backups/mitemite/reading_state.dart';
+import '../../../backups/mitemite/seen_state.dart';
 import '../types/bookmark_view.dart';
-import '../services/bookmark_read_projection.dart';
 
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -42,7 +41,7 @@ class BookmarkDetailsPage extends ConsumerStatefulWidget {
     required this.initialThumbnailUrl,
     required PostGridController<Post> controller,
     this.entries,
-    this.readingTargets,
+    this.seenTargets,
     this.sourceView = const BookmarkView.all(),
     super.key,
   }) : posts = List.unmodifiable(controller.items);
@@ -51,7 +50,7 @@ class BookmarkDetailsPage extends ConsumerStatefulWidget {
   final String? initialThumbnailUrl;
   final List<Post> posts;
   final List<ViewerEntry>? entries;
-  final Map<Object, BookmarkReadTarget>? readingTargets;
+  final Map<Object, BookmarkSeenTarget>? seenTargets;
   final BookmarkView sourceView;
 
   @override
@@ -66,12 +65,14 @@ class _BookmarkDetailsPageState extends ConsumerState<BookmarkDetailsPage> {
   void _onDisplayed(ViewerEntry entry) {
     final library = ref.read(bookmarkProvider).valueOrNull;
     if (library == null) return;
-    final captured = widget.readingTargets?[entry.occurrenceId];
-    if (widget.readingTargets != null &&
-        (captured == null || !captured.isCurrent(library)))
+    final captured = widget.seenTargets?[entry.occurrenceId];
+    if (widget.seenTargets != null &&
+        (captured == null || !captured.isCurrent(library))) {
       return;
-    if (captured == null && widget.sourceView.kind != BookmarkViewKind.group)
+    }
+    if (captured == null && widget.sourceView.kind != BookmarkViewKind.group) {
       return;
+    }
     final groupId = captured?.groupId ?? widget.sourceView.groupId!;
     if (!library.mirrors.isReceived(groupId)) return;
     final record = library.byId[entry.source?.bookmarkId];
@@ -88,9 +89,9 @@ class _BookmarkDetailsPageState extends ConsumerState<BookmarkDetailsPage> {
           _displayed.remove(entry.occurrenceId);
           return;
         }
-        await service.markReadTargets([
+        await service.markSeenTargets([
           captured ??
-              BookmarkReadTarget(
+              BookmarkSeenTarget(
                 groupId: groupId,
                 publisher: library.mirrors.owners[groupId]!.publisher,
                 source: library.mirrors.owners[groupId]!.source,
@@ -98,7 +99,7 @@ class _BookmarkDetailsPageState extends ConsumerState<BookmarkDetailsPage> {
               ),
         ]);
       } catch (_) {
-        // Failed local acknowledgement leaves the entry unread for retry.
+        // Failed local acknowledgement leaves the entry unseen for retry.
         _displayed.remove(entry.occurrenceId);
       }
     }());
@@ -194,10 +195,11 @@ Future<PostRecoveryResult> _recoverBookmarkPost(
       started != null &&
       ref.read(contentAccessContextProvider(started))?.config?.auth ==
           config.auth;
-  if (!current())
+  if (!current()) {
     return const PostRecoveryFailure(
       PostPresentationFallbackReason.refreshFailed,
     );
+  }
   try {
     if (bookmark.post.requiresDetailLookup) {
       final post = await ref
@@ -214,10 +216,11 @@ Future<PostRecoveryResult> _recoverBookmarkPost(
         .recover(bookmark, config);
     switch (result) {
       case BookmarkRecoverySuccess(:final post):
-        if (!current())
+        if (!current()) {
           return const PostRecoveryFailure(
             PostPresentationFallbackReason.refreshFailed,
           );
+        }
         // Received-only snapshots remain publisher-owned. Recovery may improve
         // this Viewer occurrence without persisting an ordinary mirror edit.
         if (ref
@@ -233,10 +236,11 @@ Future<PostRecoveryResult> _recoverBookmarkPost(
         await ref
             .read(bookmarkProvider.notifier)
             .upgradeBookmarkSnapshot(bookmark, post, canUpgrade: current);
-        if (!current())
+        if (!current()) {
           return const PostRecoveryFailure(
             PostPresentationFallbackReason.refreshFailed,
           );
+        }
         return PostRecoverySuccess(post);
       case BookmarkRecoveryRemoved():
         return const PostRecoveryFailure(
@@ -308,13 +312,13 @@ class BookmarkPostActionToolbar extends ConsumerWidget {
         ));
     final visible =
         access == null ||
-        ref
+        (ref
                 .watch(
                   contentPostVisibilityProvider((access: access, post: post)),
                 )
                 .asData
-                ?.value ==
-            true;
+                ?.value ??
+            false);
     final config = failed || !visible ? null : resolvedConfig;
 
     return SliverToBoxAdapter(

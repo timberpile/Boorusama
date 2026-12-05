@@ -14,6 +14,8 @@ import '../../../../foundation/info/package_info.dart';
 import '../../../../foundation/url_launcher.dart';
 import '../../../analytics/providers.dart';
 import '../../../build_info/providers.dart';
+import '../../../backups/mitemite/mitemite_icon.dart';
+import '../../../backups/mitemite/page.dart';
 import '../../../changelogs/routes.dart';
 import '../../../debug/routes.dart';
 import '../../../developer_options/l10n.dart';
@@ -98,6 +100,14 @@ List<SettingEntry> _entries(
     title: context.t.settings.backup_and_restore.export_import.title,
     icon: FontAwesomeIcons.cloudArrowDown,
     content: const BackupAndRestorePage(showAppBar: false),
+  ),
+  SettingEntry(
+    id: 'mitemite',
+    name: '/settings/mitemite',
+    title: context.t.mitemite.title,
+    icon: const MiteMiteIcon(),
+    content: const MiteMitePage(embedded: true),
+    headerActions: const [MiteMiteHeaderActions()],
   ),
   SettingEntry(
     id: 'search',
@@ -307,8 +317,9 @@ class _SettingsAdaptiveShellState
       if (!mounted) return;
       final closed =
           await (widget.onCloseHost?.call() ?? applicationNavigator.maybePop());
-      if (mounted && (!closed || widget.onCloseHost != null))
+      if (mounted && (!closed || widget.onCloseHost != null)) {
         setState(() => _closing = false);
+      }
     });
   }
 
@@ -495,6 +506,7 @@ class _SettingsAdaptiveShellState
                   ? BackButton(onPressed: _notifier.back)
                   : null,
               showDivider: wide,
+              actions: entry.headerActions,
               child: entry.content,
             ),
           ),
@@ -707,9 +719,13 @@ class _SettingsPaneHeader extends StatelessWidget {
               style: Kurumi.themeOf(context).textTheme.titleLarge,
             ),
           ),
-          SizedBox(
-            width: 56,
-            child: actions.isEmpty ? null : actions.first,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 56),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: actions,
+            ),
           ),
         ],
       ),

@@ -79,6 +79,23 @@ void main() {
     },
   );
 
+  test('only a verified complete transfer exposes a byte count', () async {
+    adapter.reportMetadata = true;
+    final original = await acquire('original');
+    expect(original.transfer?.byteLength, 3);
+    await original.release();
+
+    final cached = await acquire('original');
+    expect(cached.transfer?.byteLength, 3);
+    expect(adapter.calls, 1);
+    await cached.release();
+
+    adapter.status = 206;
+    final partial = await acquire('partial');
+    expect(partial.transfer, isNull);
+    await partial.release();
+  });
+
   test('retention is deferred until release and isolated', () async {
     final a = await acquire('a');
     final b = await acquire('b', retain: false);
@@ -87,6 +104,33 @@ void main() {
     expect(await File(a.path).exists(), isTrue);
     await a.release();
   });
+
+  for (final clearAll in [true, false]) {
+    test(
+      'discarded video evidence cannot describe replacement bytes (clear all: $clearAll)',
+      () async {
+        adapter.reportMetadata = true;
+        final original = await acquire('original');
+        final path = original.path;
+        expect(original.transfer?.byteLength, 3);
+        await original.release();
+
+        if (clearAll) {
+          await manager.clearAllVideos();
+        } else {
+          final replacement = await acquire('evict');
+          await replacement.release();
+        }
+        expect(await File(path).exists(), isFalse);
+        await File(path).parent.create(recursive: true);
+        await File(path).writeAsBytes([4, 5, 6]);
+
+        final replaced = await acquire('original');
+        expect(replaced.transfer, isNull);
+        await replaced.release();
+      },
+    );
+  }
 
   test(
     'over limit, cancellation and revocation leave no partial file',
@@ -208,6 +252,8 @@ void main() {
 class _Adapter implements HttpClientAdapter {
   RequestOptions? lastRequest;
   int calls = 0;
+  int status = 200;
+  bool reportMetadata = false;
   List<int> bytes = [1, 2, 3];
   Stream<Uint8List>? stream;
   Completer<void>? started;
@@ -223,7 +269,13 @@ class _Adapter implements HttpClientAdapter {
     expect(options.method, 'GET');
     onFetch?.call();
     started?.complete();
-    return ResponseBody(stream ?? Stream.value(Uint8List.fromList(bytes)), 200);
+    return ResponseBody(
+      stream ?? Stream.value(Uint8List.fromList(bytes)),
+      status,
+      headers: {
+        if (reportMetadata) 'content-type': ['video/mp4'],
+      },
+    )..extra[effectiveMediaUriKey] = options.uri;
   }
 
   @override

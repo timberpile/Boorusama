@@ -22,6 +22,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Standalone test-APK provider: only Android/Java classes, no target-app runtime dependencies. */
 public class BackupTestDocumentsProvider extends DocumentsProvider {
@@ -34,6 +37,9 @@ public class BackupTestDocumentsProvider extends DocumentsProvider {
     private int nextId;
     private boolean syncMode;
     private int faultFrom;
+    private final AtomicBoolean blockNextRead = new AtomicBoolean();
+    private volatile CountDownLatch blockedRead = new CountDownLatch(0);
+    private volatile CountDownLatch releaseBlockedRead = new CountDownLatch(0);
     private final Map<String, String> parents = new LinkedHashMap<>();
     private File directory() { return new File(getContext().getCacheDir(), "backup-provider-fixture"); }
     @Override public boolean onCreate() { return true; }
@@ -58,6 +64,20 @@ public class BackupTestDocumentsProvider extends DocumentsProvider {
             return grant(extras);
         }
         if ("grant".equals(method)) return grant(extras);
+        if ("blockNextRead".equals(method)) {
+            blockedRead = new CountDownLatch(1);
+            releaseBlockedRead = new CountDownLatch(1);
+            blockNextRead.set(true);
+            return Bundle.EMPTY;
+        }
+        if ("assertBlockedRead".equals(method)) {
+            if (blockedRead.getCount() != 0) throw new IllegalStateException("No blocked read");
+            return Bundle.EMPTY;
+        }
+        if ("releaseBlockedRead".equals(method)) {
+            releaseBlockedRead.countDown();
+            return Bundle.EMPTY;
+        }
         if ("behavior".equals(method)) { behavior = arg; faultFrom = nextId + 1; return Bundle.EMPTY; }
         return super.call(method, arg, extras);
     }
@@ -155,9 +175,20 @@ public class BackupTestDocumentsProvider extends DocumentsProvider {
         }
         return "root".equals(parent) || ("folder".equals(parent) && !"root".equals(id));
     }
-    @Override public synchronized ParcelFileDescriptor openDocument(String id, String mode, CancellationSignal signal) throws FileNotFoundException {
-        if (id.startsWith("new") && (!syncMode || Integer.parseInt(id.substring(3)) >= faultFrom) && "r".equals(mode) && "read-failure".equals(behavior)) throw new FileNotFoundException("Controlled read failure");
-        File file = files.get(id); if (file == null) throw new FileNotFoundException();
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode));
+    @Override public ParcelFileDescriptor openDocument(String id, String mode, CancellationSignal signal) throws FileNotFoundException {
+        if ("r".equals(mode) && blockNextRead.compareAndSet(true, false)) {
+            blockedRead.countDown();
+            try {
+                // Simulate a provider that ignores its cancellation signal.
+                if (!releaseBlockedRead.await(20, TimeUnit.SECONDS)) throw new FileNotFoundException("Blocked read");
+            } catch (InterruptedException error) {
+                throw new FileNotFoundException("Interrupted read");
+            }
+        }
+        synchronized (this) {
+            if (id.startsWith("new") && (!syncMode || Integer.parseInt(id.substring(3)) >= faultFrom) && "r".equals(mode) && "read-failure".equals(behavior)) throw new FileNotFoundException("Controlled read failure");
+            File file = files.get(id); if (file == null) throw new FileNotFoundException();
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode));
+        }
     }
 }

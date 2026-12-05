@@ -8,12 +8,14 @@ sealed class SearchRefreshQueryPlan extends Equatable {
 final class SupportedSearchRefreshQueryPlan extends SearchRefreshQueryPlan {
   const SupportedSearchRefreshQueryPlan({
     required this.query,
+    this.orderedWindow = false,
   });
 
   final String query;
+  final bool orderedWindow;
 
   @override
-  List<Object?> get props => [query];
+  List<Object?> get props => [query, orderedWindow];
 }
 
 final class UnsupportedSearchRefreshQueryPlan extends SearchRefreshQueryPlan {

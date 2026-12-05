@@ -1,4 +1,7 @@
+import 'package:collection/collection.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:foundation/foundation.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
@@ -9,6 +12,8 @@ import 'package:uuid/uuid.dart';
 import '../../../../foundation/filesystem.dart';
 import '../../../../foundation/picker.dart';
 import '../../../../foundation/platform.dart';
+import '../../../local_media/local_media_library.dart';
+import '../../../local_media/local_media_providers.dart';
 import '../clipboard/export_clipboard_service.dart';
 import '../models/export_selection.dart';
 import '../models/export_item_presentation.dart';
@@ -31,13 +36,53 @@ final exportClipboardServiceProvider = Provider<ExportClipboardService>((ref) {
   );
 });
 
-class ExportFlowPage extends ConsumerWidget {
+final _canCopyExportProvider = FutureProvider.autoDispose.family<bool, String>(
+  (ref, path) => ref.watch(exportClipboardServiceProvider).canCopy(path),
+);
+
+class ExportFlowPage extends ConsumerStatefulWidget {
   const ExportFlowPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ExportFlowPage> createState() => _ExportFlowPageState();
+}
+
+class _ExportFlowPageState extends ConsumerState<ExportFlowPage> {
+  var _templateActionPending = false;
+
+  @override
+  Widget build(BuildContext context) {
     final state = ref.watch(exportFlowProvider);
     final notifier = ref.read(exportFlowProvider.notifier);
+    final editingTemplate =
+        state.type == ManualExportType.custom &&
+        (state.status == ExportFlowStatus.choosing ||
+            state.status == ExportFlowStatus.error);
+    final observeTemplates = editingTemplate || state.loadedTemplateId != null;
+    final templates = observeTemplates
+        ? ref.watch(exportTemplatesProvider)
+        : const AsyncData<List<ExportTemplate>>([]);
+    if (observeTemplates) {
+      ref.listen(exportTemplatesProvider, (_, next) {
+        final activeId = ref.read(exportFlowProvider).loadedTemplateId;
+        if (activeId != null &&
+            next is AsyncData<List<ExportTemplate>> &&
+            !next.value.any((template) => template.id == activeId)) {
+          notifier.clearLoadedTemplate();
+        }
+      });
+    }
+    final activeTemplate = _findTemplate(templates, state.loadedTemplateId);
+    final strings = context.t.settings.backup_and_restore.export_import;
+    final localMediaAvailable = ref.watch(localMediaAvailableProvider);
+    final sizeEstimate =
+        localMediaAvailable &&
+            !state.isFull &&
+            state.includesLocalMedia &&
+            (state.status == ExportFlowStatus.choosing ||
+                state.status == ExportFlowStatus.error)
+        ? ref.watch(localMediaArchiveSizeProvider)
+        : null;
     final validFileNamePattern = isValidExportFileNamePattern(
       state.fileNamePattern,
     );
@@ -54,8 +99,35 @@ class ExportFlowPage extends ConsumerWidget {
       body: SafeArea(
         child: switch (state.status) {
           ExportFlowStatus.ready => _ExportReady(state: state),
-          ExportFlowStatus.creating => const Center(
-            child: CircularProgressIndicator(),
+          ExportFlowStatus.saved => _ExportSaved(receipt: state.savedExport!),
+          ExportFlowStatus.creating => Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(
+                  value: state.mediaPhase == MediaExportPhase.writing
+                      ? state.progress
+                      : null,
+                ),
+                if (state.includesLocalMedia) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    switch (state.mediaPhase) {
+                      MediaExportPhase.preparing =>
+                        strings.preparing_media_export,
+                      MediaExportPhase.writing => strings.writing_media_export,
+                      MediaExportPhase.finalizing =>
+                        strings.finalizing_media_export,
+                    },
+                  ),
+                  if (state.mediaPhase != MediaExportPhase.finalizing)
+                    TextButton(
+                      onPressed: notifier.cancelMediaExport,
+                      child: Text(context.t.generic.action.cancel),
+                    ),
+                ],
+              ],
+            ),
           ),
           _ => ListView(
             padding: const EdgeInsets.all(16),
@@ -70,15 +142,17 @@ class ExportFlowPage extends ConsumerWidget {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const SizedBox(height: 12),
-              RadioGroup<bool>(
-                groupValue: state.isFull,
-                onChanged: (value) => (value ?? false)
-                    ? notifier.useFullExport()
-                    : notifier.useCustomExport(),
+              RadioGroup<ManualExportType>(
+                groupValue: state.type,
+                onChanged: (value) {
+                  if (_templateActionPending) return;
+                  if (value != null) notifier.useType(value);
+                },
                 child: Column(
                   children: [
-                    RadioListTile<bool>(
-                      value: true,
+                    RadioListTile<ManualExportType>(
+                      value: ManualExportType.full,
+                      enabled: !_templateActionPending,
                       title: Text(
                         context
                             .t
@@ -96,8 +170,9 @@ class ExportFlowPage extends ConsumerWidget {
                             .full_export_description,
                       ),
                     ),
-                    RadioListTile<bool>(
-                      value: false,
+                    RadioListTile<ManualExportType>(
+                      value: ManualExportType.custom,
+                      enabled: !_templateActionPending,
                       title: Text(
                         context
                             .t
@@ -115,12 +190,31 @@ class ExportFlowPage extends ConsumerWidget {
                             .custom_export_description,
                       ),
                     ),
+                    if (localMediaAvailable)
+                      RadioListTile<ManualExportType>(
+                        value: ManualExportType.localMedia,
+                        enabled: !_templateActionPending,
+                        title: Text(context.t.local_media.title),
+                        subtitle: Text(strings.local_media_export_description),
+                      ),
                   ],
                 ),
               ),
-              if (!state.isFull) ...[
+              if (state.isFull && localMediaAvailable)
+                SwitchListTile(
+                  value: state.fullIncludesLocalMedia,
+                  onChanged: notifier.includeLocalMediaInFull,
+                  title: Text(strings.include_local_media),
+                  subtitle: Text(strings.local_media_export_description),
+                ),
+              if (state.type == ManualExportType.custom) ...[
                 const SizedBox(height: 12),
-                const _TemplatePicker(),
+                _TemplatePicker(
+                  templates: templates,
+                  activeId: activeTemplate?.id,
+                  onLoad: _templateActionPending ? null : _loadTemplate,
+                  onDelete: _templateActionPending ? null : _deleteTemplate,
+                ),
                 const Divider(),
                 ExportSelectionTree(
                   descriptors: notifier.descriptors,
@@ -167,60 +261,49 @@ class ExportFlowPage extends ConsumerWidget {
               if (state.error != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  context
-                      .t
-                      .settings
-                      .backup_and_restore
-                      .export_import
-                      .export_failed
-                      .replaceAll('{error}', state.error.toString()),
+                  state.includesLocalMedia
+                      ? switch (state.error) {
+                          PlatformException(
+                            code: 'export_rename_unavailable',
+                          ) =>
+                            strings.local_media_export_folder_failed,
+                          PlatformException(code: 'export_cleanup_failed') =>
+                            strings.local_media_export_cleanup_failed,
+                          _ => strings.local_media_export_failed,
+                        }
+                      : strings.export_failed.replaceAll(
+                          '{error}',
+                          state.error.toString(),
+                        ),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
               const SizedBox(height: 20),
-              if (!state.isFull)
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: state.nodes.isEmpty || !validFileNamePattern
-                            ? null
-                            : () => _saveTemplate(context, ref),
-                        child: Text(
-                          context
-                              .t
-                              .settings
-                              .backup_and_restore
-                              .export_import
-                              .save_template,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: FilledButton(
-                        key: const ValueKey('create-custom-export'),
-                        onPressed: state.nodes.isEmpty || !validFileNamePattern
-                            ? null
-                            : () => _createExport(context, ref),
-                        child: Text(
-                          context
-                              .t
-                              .settings
-                              .backup_and_restore
-                              .export_import
-                              .create_export,
-                        ),
-                      ),
-                    ),
-                  ],
+              if (sizeEstimate case AsyncData(
+                value: final bytes?,
+                isLoading: false,
+              )) ...[
+                Text(
+                  (state.isMediaOnly
+                          ? strings.estimated_export_size
+                          : strings.estimated_local_media_size)
+                      .replaceAll('{size}', Filesize.parse(bytes, round: 1)),
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (state.type == ManualExportType.custom)
+                _buildCustomActions(
+                  activeTemplate,
+                  enabled:
+                      !_templateActionPending &&
+                      state.nodes.isNotEmpty &&
+                      validFileNamePattern,
                 )
               else
                 FilledButton.icon(
                   key: const ValueKey('create-full-export'),
-                  onPressed: validFileNamePattern
-                      ? () => _createExport(context, ref)
-                      : null,
+                  onPressed: validFileNamePattern ? _createExport : null,
                   icon: const Icon(Icons.archive_outlined),
                   label: Text(
                     context
@@ -238,52 +321,262 @@ class ExportFlowPage extends ConsumerWidget {
     );
   }
 
-  Future<void> _createExport(BuildContext context, WidgetRef ref) async {
+  Widget _buildCustomActions(
+    ExportTemplate? activeTemplate, {
+    required bool enabled,
+  }) {
+    final strings = context.t.settings.backup_and_restore.export_import;
+    final save = OutlinedButton(
+      onPressed: enabled
+          ? () => _saveNewTemplate(
+              activeTemplate == null
+                  ? strings.name_template
+                  : strings.new_template,
+            )
+          : null,
+      child: Text(
+        activeTemplate == null ? strings.save_template : strings.new_template,
+      ),
+    );
+    final create = FilledButton(
+      key: const ValueKey('create-custom-export'),
+      onPressed: enabled ? _createExport : null,
+      child: Text(strings.create_export),
+    );
+    if (activeTemplate == null) {
+      return Row(
+        children: [
+          Expanded(child: save),
+          const SizedBox(width: 12),
+          Expanded(child: create),
+        ],
+      );
+    }
+    return OverflowBar(
+      alignment: MainAxisAlignment.end,
+      spacing: 12,
+      overflowSpacing: 8,
+      children: [
+        OutlinedButton(
+          onPressed: enabled ? () => _updateTemplate(activeTemplate) : null,
+          child: Text(strings.update_template),
+        ),
+        save,
+        create,
+      ],
+    );
+  }
+
+  Future<void> _createExport() async {
+    if (_templateActionPending) return;
     final state = ref.read(exportFlowProvider);
     if (state.isFull) {
       final confirmed = await confirmPrivateExport(context);
-      if (!confirmed) return;
+      if (!confirmed || !mounted) return;
     }
     try {
-      await ref.read(exportFlowProvider.notifier).createExport();
+      final notifier = ref.read(exportFlowProvider.notifier);
+      if (state.includesLocalMedia) {
+        await notifier.createMediaExport();
+      } else {
+        await notifier.createExport();
+      }
     } catch (_) {}
   }
 
-  Future<String?> _promptTemplateSave(BuildContext context) =>
-      showDialog<String>(
-        context: context,
-        builder: (_) => const _TemplateSaveDialog(),
-      );
-
-  Future<void> _saveTemplate(BuildContext context, WidgetRef ref) async {
-    final name = await _promptTemplateSave(context);
-    if (name == null) return;
-    final selection = ref.read(exportFlowProvider.notifier).selection();
-    final flow = ref.read(exportFlowProvider);
-    await ref
-        .read(exportTemplatesProvider.notifier)
-        .save(
-          ExportTemplate(
-            id: const Uuid().v4(),
-            name: name,
-            selection: selection,
-            includeCredentials: flow.includeCredentials,
-            fileNamePattern: flow.fileNamePattern,
-            recommendedActions: flow.recommendedActions,
-            itemRecommendedActions: flow.itemRecommendedActions,
-          ),
-        );
-    if (context.mounted) {
-      Kurumi.showSuccessToast(
-        context,
-        context.t.settings.backup_and_restore.export_import.saved_template,
-      );
+  Future<void> _runTemplateAction(Future<void> Function() action) async {
+    if (_templateActionPending) return;
+    setState(() => _templateActionPending = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) setState(() => _templateActionPending = false);
     }
   }
+
+  Future<void> _loadTemplate(ExportTemplate template) =>
+      _runTemplateAction(() async {
+        if (template.id == ref.read(exportFlowProvider).loadedTemplateId) {
+          return;
+        }
+        final strings = context.t.settings.backup_and_restore.export_import;
+        final notifier = ref.read(exportFlowProvider.notifier);
+        if (notifier.hasUnsavedTemplateEdits) {
+          final confirmed = await _confirmTemplateAction(
+            title: strings.switch_template,
+            message: strings.switch_template_message.replaceAll(
+              '{name}',
+              template.name,
+            ),
+            confirmLabel: strings.switch_template,
+          );
+          if (!mounted || !confirmed) return;
+        }
+        final current = _findTemplate(
+          ref.read(exportTemplatesProvider),
+          template.id,
+        );
+        if (current == null) {
+          Kurumi.showErrorToast(context, strings.template_unavailable);
+          return;
+        }
+        notifier.applyTemplate(current);
+      });
+
+  Future<void> _saveNewTemplate(String title) => _runTemplateAction(() async {
+    final strings = context.t.settings.backup_and_restore.export_import;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) =>
+          _TemplateSaveDialog(title: title, onSave: _persistTemplate),
+    );
+    if (mounted && (saved ?? false)) {
+      Kurumi.showSuccessToast(context, strings.saved_template);
+    }
+  });
+
+  Future<void> _updateTemplate(ExportTemplate target) =>
+      _runTemplateAction(() async {
+        final strings = context.t.settings.backup_and_restore.export_import;
+        final confirmed = await _confirmTemplateAction(
+          title: strings.update_template,
+          message: strings.update_template_message.replaceAll(
+            '{name}',
+            target.name,
+          ),
+          confirmLabel: strings.update,
+        );
+        if (!mounted || !confirmed) return;
+        final current = _findTemplate(
+          ref.read(exportTemplatesProvider),
+          target.id,
+        );
+        if (current == null ||
+            ref.read(exportFlowProvider).loadedTemplateId != target.id) {
+          Kurumi.showErrorToast(context, strings.template_unavailable);
+          return;
+        }
+        try {
+          await _persistTemplate(current.name, replaceId: current.id);
+          if (mounted) Kurumi.showSuccessToast(context, strings.saved_template);
+        } catch (_) {
+          if (mounted) {
+            Kurumi.showErrorToast(context, strings.save_template_failed);
+          }
+        }
+      });
+
+  Future<void> _persistTemplate(String name, {String? replaceId}) async {
+    if (!mounted) return;
+    final draft = ref.read(exportFlowProvider);
+    final template = ExportTemplate(
+      id: replaceId ?? const Uuid().v4(),
+      name: name,
+      selection: ExportSelection.custom(draft.nodes),
+      includeCredentials: draft.includeCredentials,
+      fileNamePattern: draft.fileNamePattern,
+      recommendedActions: draft.recommendedActions,
+      itemRecommendedActions: draft.itemRecommendedActions,
+    );
+    final templates = ref.read(exportTemplatesProvider.notifier);
+    if (replaceId == null) {
+      await templates.save(template);
+    } else {
+      await templates.replace(template);
+    }
+    if (mounted &&
+        _findTemplate(ref.read(exportTemplatesProvider), template.id) != null) {
+      ref
+          .read(exportFlowProvider.notifier)
+          .markTemplateSaved(template.id, draft);
+    }
+  }
+
+  Future<void> _deleteTemplate(ExportTemplate template) =>
+      _runTemplateAction(() async {
+        final strings = context.t.settings.backup_and_restore.export_import;
+        final confirmed = await _confirmTemplateAction(
+          title: strings.delete_template,
+          message: strings.delete_template_message.replaceAll(
+            '{name}',
+            template.name,
+          ),
+          confirmLabel: context.t.generic.action.delete,
+          destructive: true,
+        );
+        if (!mounted || !confirmed) return;
+        try {
+          await ref.read(exportTemplatesProvider.notifier).delete(template.id);
+        } catch (_) {
+          if (mounted) {
+            Kurumi.showErrorToast(context, strings.delete_template_failed);
+          }
+        }
+      });
+
+  Future<bool> _confirmTemplateAction({
+    required String title,
+    required String message,
+    required String confirmLabel,
+    bool destructive = false,
+  }) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => KurumiDialog(
+          semanticLabel: title,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 12),
+                Text(message),
+                const SizedBox(height: 16),
+                OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: Text(context.t.generic.action.cancel),
+                    ),
+                    FilledButton(
+                      style: destructive
+                          ? FilledButton.styleFrom(
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .error,
+                              foregroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .onError,
+                            )
+                          : null,
+                      onPressed: () => Navigator.pop(context, true),
+                      child: Text(confirmLabel),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ) ??
+      false;
 }
 
+ExportTemplate? _findTemplate(
+  AsyncValue<List<ExportTemplate>> templates,
+  String? id,
+) => id == null
+    ? null
+    : templates.valueOrNull?.firstWhereOrNull((template) => template.id == id);
+
 class _TemplateSaveDialog extends StatefulWidget {
-  const _TemplateSaveDialog();
+  const _TemplateSaveDialog({required this.title, required this.onSave});
+
+  final String title;
+  final Future<void> Function(String) onSave;
 
   @override
   State<_TemplateSaveDialog> createState() => _TemplateSaveDialogState();
@@ -291,6 +584,8 @@ class _TemplateSaveDialog extends StatefulWidget {
 
 class _TemplateSaveDialogState extends State<_TemplateSaveDialog> {
   final _controller = TextEditingController();
+  var _saving = false;
+  var _failed = false;
 
   @override
   void dispose() {
@@ -299,38 +594,81 @@ class _TemplateSaveDialogState extends State<_TemplateSaveDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(
-      context.t.settings.backup_and_restore.export_import.name_template,
-    ),
-    content: TextField(
-      controller: _controller,
-      autofocus: true,
-      decoration: InputDecoration(
-        labelText:
-            context.t.settings.backup_and_restore.export_import.template_name,
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: Text(
-          context.t.settings.backup_and_restore.export_import.cancel,
+  Widget build(BuildContext context) {
+    final strings = context.t.settings.backup_and_restore.export_import;
+    return PopScope(
+      canPop: !_saving,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: KurumiDialog(
+          semanticLabel: widget.title,
+          dismissible: !_saving,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  widget.title,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 16),
+                KurumiTextField(
+                  controller: _controller,
+                  autofocus: true,
+                  enabled: !_saving,
+                  textInputAction: TextInputAction.done,
+                  decoration: InputDecoration(
+                    labelText: strings.template_name,
+                    errorText: _failed ? strings.save_template_failed : null,
+                  ),
+                  onChanged: (_) => setState(() => _failed = false),
+                  onSubmitted: (_) => _submit(),
+                ),
+                const SizedBox(height: 16),
+                OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: _saving ? null : () => Navigator.pop(context),
+                      child: Text(strings.cancel),
+                    ),
+                    FilledButton(
+                      onPressed: _saving || _controller.text.trim().isEmpty
+                          ? null
+                          : _submit,
+                      child: Text(strings.save),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
       ),
-      TextButton(
-        onPressed: () => _submit(context),
-        child: Text(
-          context.t.settings.backup_and_restore.export_import.save,
-        ),
-      ),
-    ],
-  );
+    );
+  }
 
-  void _submit(BuildContext context) {
+  Future<void> _submit() async {
     final name = _controller.text.trim();
-    if (name.isEmpty) return;
-    Navigator.pop(context, name);
+    if (_saving || name.isEmpty) return;
+    setState(() {
+      _saving = true;
+      _failed = false;
+    });
+    try {
+      await widget.onSave(name);
+      if (mounted) Navigator.pop(context, true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _failed = true;
+      });
+    }
   }
 }
 
@@ -503,12 +841,21 @@ enum _ImportDefaultChoice {
   final ImportAction? action;
 }
 
-class _TemplatePicker extends ConsumerWidget {
-  const _TemplatePicker();
+class _TemplatePicker extends StatelessWidget {
+  const _TemplatePicker({
+    required this.templates,
+    required this.activeId,
+    required this.onLoad,
+    required this.onDelete,
+  });
+
+  final AsyncValue<List<ExportTemplate>> templates;
+  final String? activeId;
+  final ValueChanged<ExportTemplate>? onLoad;
+  final ValueChanged<ExportTemplate>? onDelete;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final templates = ref.watch(exportTemplatesProvider);
+  Widget build(BuildContext context) {
     return templates.when(
       loading: () => const LinearProgressIndicator(),
       error: (_, _) => const SizedBox.shrink(),
@@ -540,13 +887,17 @@ class _TemplatePicker extends ConsumerWidget {
                   children: [
                     for (final template in items)
                       InputChip(
+                        key: ValueKey(template.id),
                         label: Text(template.name),
-                        onPressed: () => ref
-                            .read(exportFlowProvider.notifier)
-                            .applyTemplate(template),
-                        onDeleted: () => ref
-                            .read(exportTemplatesProvider.notifier)
-                            .delete(template.id),
+                        selected: template.id == activeId,
+                        onPressed: switch (onLoad) {
+                          final load? => () => load(template),
+                          null => null,
+                        },
+                        onDeleted: switch (onDelete) {
+                          final delete? => () => delete(template),
+                          null => null,
+                        },
                         deleteButtonTooltipMessage: context
                             .t
                             .settings
@@ -562,6 +913,54 @@ class _TemplatePicker extends ConsumerWidget {
   }
 }
 
+class _ExportSaved extends StatelessWidget {
+  const _ExportSaved({required this.receipt});
+
+  final SavedStreamExport receipt;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.t.settings.backup_and_restore.export_import;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            const Icon(Icons.check_circle_outline, size: 72),
+            const SizedBox(height: 16),
+            Text(
+              strings.local_media_export_saved.replaceAll(
+                '{name}',
+                receipt.fileName,
+              ),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              strings.export_file_size.replaceAll(
+                '{size}',
+                Filesize.parse(receipt.byteLength, round: 1),
+              ),
+              textAlign: TextAlign.center,
+            ),
+            if (receipt.folderName case final folder?)
+              Text(
+                strings.export_saved_folder.replaceAll('{folder}', folder),
+                textAlign: TextAlign.center,
+              ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => Navigator.of(context).maybePop(),
+              child: Text(strings.done),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ExportReady extends ConsumerStatefulWidget {
   const _ExportReady({required this.state});
 
@@ -573,6 +972,7 @@ class _ExportReady extends ConsumerStatefulWidget {
 
 class _ExportReadyState extends ConsumerState<_ExportReady> {
   late String _fileName;
+  var _copyInProgress = false;
 
   @override
   void initState() {
@@ -592,12 +992,10 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
   Widget build(BuildContext context) {
     final state = widget.state;
     final path = state.packagePath!;
-    final clipboard = ref.watch(exportClipboardServiceProvider);
+    final strings = context.t.settings.backup_and_restore.export_import;
     return FutureBuilder<bool>(
-      future: clipboard.canCopy(
-        path,
-        containsCredentials: state.includeCredentials,
-      ),
+      key: ValueKey(path),
+      future: ref.watch(_canCopyExportProvider(path).future),
       builder: (context, snapshot) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
@@ -644,6 +1042,16 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
                 ),
               ],
             ),
+            if (state.packageBytes case final bytes?)
+              Text(
+                context
+                    .t
+                    .settings
+                    .backup_and_restore
+                    .export_import
+                    .export_file_size
+                    .replaceAll('{size}', Filesize.parse(bytes, round: 1)),
+              ),
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: () => _save(path),
@@ -671,39 +1079,20 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
             ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
-              onPressed: snapshot.data ?? false
-                  ? () async {
-                      await clipboard.copy(
-                        path,
-                        containsCredentials: state.includeCredentials,
-                      );
-                      if (context.mounted) {
-                        Kurumi.showSuccessToast(
-                          context,
-                          context
-                              .t
-                              .settings
-                              .backup_and_restore
-                              .export_import
-                              .copied,
-                        );
-                      }
-                    }
+              onPressed: (snapshot.data ?? false) && !_copyInProgress
+                  ? _copy
                   : null,
               icon: const Icon(Icons.content_copy),
               label: Text(
-                context.t.settings.backup_and_restore.export_import.copy_base64,
+                strings.copy_base64,
               ),
             ),
-            if (snapshot.data == false) ...[
+            if (snapshot.data == false || snapshot.hasError) ...[
               const SizedBox(height: 8),
               Text(
-                context
-                    .t
-                    .settings
-                    .backup_and_restore
-                    .export_import
-                    .clipboard_unavailable,
+                snapshot.hasError
+                    ? strings.clipboard_export_read_failed
+                    : strings.clipboard_unavailable,
                 textAlign: TextAlign.center,
               ),
             ],
@@ -711,6 +1100,84 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
         ),
       ),
     );
+  }
+
+  Future<void> _copy() async {
+    if (_copyInProgress) return;
+    final path = widget.state.packagePath!;
+    bool isCurrentExport() =>
+        mounted && ref.read(exportFlowProvider).packagePath == path;
+
+    setState(() => _copyInProgress = true);
+    final result = await ref
+        .read(exportClipboardServiceProvider)
+        .copy(
+          path,
+          containsCredentials: widget.state.packageContainsCredentials ?? true,
+          canWrite: isCurrentExport,
+          confirmSensitiveCopy: () async {
+            if (!isCurrentExport()) return false;
+            final confirmed = await _confirmClipboardCopy(context);
+            return confirmed && isCurrentExport();
+          },
+        );
+    if (!mounted) return;
+    setState(() => _copyInProgress = false);
+    if (!isCurrentExport()) return;
+    final strings = context.t.settings.backup_and_restore.export_import;
+    switch (result) {
+      case ExportClipboardCopyResult.copied:
+        Kurumi.showSuccessToast(context, strings.copied);
+      case ExportClipboardCopyResult.cancelled:
+        break;
+      case ExportClipboardCopyResult.tooLarge:
+        Kurumi.showErrorToast(context, strings.clipboard_unavailable);
+      case ExportClipboardCopyResult.failed:
+        Kurumi.showErrorToast(context, strings.clipboard_copy_failed);
+    }
+  }
+
+  Future<bool> _confirmClipboardCopy(BuildContext context) async {
+    final strings = context.t.settings.backup_and_restore.export_import;
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => KurumiDialog(
+            width: 420,
+            semanticLabel: strings.clipboard_confirmation_title,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    strings.clipboard_confirmation_title,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(strings.clipboard_confirmation_body),
+                  const SizedBox(height: 16),
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: Wrap(
+                      spacing: 8,
+                      children: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(context, false),
+                          child: Text(strings.cancel),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.pop(context, true),
+                          child: Text(strings.copy),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ) ??
+        false;
   }
 
   Future<void> _editFileName() async {
@@ -729,14 +1196,14 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
         final saved = await ref
             .read(androidExportSaveServiceProvider)
             .save(source, fileName: _fileName);
-        if (saved && context.mounted) {
+        if (saved && mounted) {
           Kurumi.showSuccessToast(
             context,
             context.t.settings.backup_and_restore.export_import.saved,
           );
         }
       } catch (_) {
-        if (context.mounted) {
+        if (mounted) {
           Kurumi.showErrorToast(
             context,
             context.t.settings.backup_and_restore.export_import.save_failed,
@@ -751,7 +1218,7 @@ class _ExportReadyState extends ConsumerState<_ExportReady> {
       onPick: (directory) async {
         final fs = ref.read(appFileSystemProvider);
         await copyExportToDirectory(fs, source, directory, fileName: _fileName);
-        if (context.mounted) {
+        if (mounted) {
           Kurumi.showSuccessToast(
             context,
             context.t.settings.backup_and_restore.export_import.saved,
@@ -925,6 +1392,7 @@ class ExportReadySummary extends StatelessWidget {
 }
 
 String _sourceLabel(BuildContext context, String id) => switch (id) {
+  localMediaBackupSourceId => context.t.local_media.title,
   'profiles' =>
     context.t.settings.backup_and_restore.export_import.sources.profiles,
   'settings' =>

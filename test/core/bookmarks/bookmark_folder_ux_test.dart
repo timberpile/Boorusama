@@ -1,9 +1,9 @@
 import 'package:boorusama/core/backups/mitemite/mitemite_icon.dart';
 import 'package:boorusama/core/backups/mitemite/protocol.dart';
-import 'package:boorusama/core/backups/mitemite/reading_state.dart';
+import 'package:boorusama/core/backups/mitemite/providers.dart';
+import 'package:boorusama/core/backups/mitemite/seen_state.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
 import 'package:boorusama/core/navigation/page_presentation_profile.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:boorusama/core/widgets/multi_select_button.dart';
 import 'package:boorusama/core/configs/config/providers.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
@@ -43,6 +43,7 @@ import 'package:boorusama/core/images/providers.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/material.dart' as legacy;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:i18n/i18n.dart';
@@ -51,15 +52,123 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../../application/support/fake_image_dio.dart';
 import '../posts/details/progressive_image_test_utils.dart';
+import '../../support/legacy_material_test_scope.dart';
 
 void main() {
+  testWidgets('only directly published groups show the publication badge', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      _Library(
+        _state(
+          groups: [
+            _group('published-root', 'Shared folder'),
+            _group(
+              'inherited-child',
+              'Included child',
+              parent: 'published-root',
+            ),
+            _group('published-child', 'Shared child', parent: 'published-root'),
+          ],
+        ),
+      ),
+      publishedRoots: {_id('published-root'), _id('published-child')},
+    );
+
+    Finder badge(Finder surface) =>
+        find.descendant(of: surface, matching: find.byTooltip('Published'));
+    Finder card(String title) =>
+        find.widgetWithText(BookmarkLocalGroupCard, title);
+    final appBar = find.byType(AppBar);
+    expect(badge(card('Shared folder')), findsOneWidget);
+    await tester.tap(_cardInk('Shared folder'));
+    await tester.pumpAndSettle();
+    expect(badge(appBar), findsOneWidget);
+    expect(badge(card('Shared child')), findsOneWidget);
+    expect(badge(card('Included child')), findsNothing);
+
+    await _menu(tester, 'Included child');
+    expect(find.text('Publish'), findsOneWidget);
+    expect(find.text('Via Parent'), findsNothing);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+
+    await tester.tap(_cardInk('Included child'));
+    await tester.pumpAndSettle();
+    expect(badge(appBar), findsNothing);
+    await tester.tap(
+      find
+          .descendant(
+            of: appBar,
+            matching: find.byType(KurumiPopupMenuButton),
+          )
+          .last,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Publish'), findsOneWidget);
+    expect(find.text('Via Parent'), findsNothing);
+  });
+
+  testWidgets('folder grid keeps its children on scroll and adapts to width', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      _Library(
+        _state(
+          groups: [
+            for (var index = 0; index < 16; index++)
+              _group('grid-$index', 'Folder $index'),
+          ],
+        ),
+      ),
+      size: const Size(499, 700),
+    );
+    final allCard = find.widgetWithText(BookmarkLocalGroupCard, 'All');
+    final initialCard = tester.widget<BookmarkLocalGroupCard>(allCard);
+    final initialTop = tester.getTopLeft(allCard).dy;
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable))
+        .position;
+    position.jumpTo(32);
+    await tester.pumpAndSettle();
+
+    expect(tester.getTopLeft(allCard).dy, closeTo(initialTop - 32, .01));
+    expect(tester.widget<BookmarkLocalGroupCard>(allCard), same(initialCard));
+
+    position.jumpTo(0);
+    for (final (width, columns) in [(499, 2), (500, 3), (849, 3), (850, 4)]) {
+      tester.view.physicalSize = Size(width.toDouble(), 700);
+      await tester.pumpAndSettle();
+      final expectedWidth = (width - 24 - 12 * (columns - 1)) / columns;
+      expect(tester.getSize(allCard).width, closeTo(expectedWidth, .01));
+    }
+  });
+
+  testWidgets('navigation cards check the selection modifier when tapped', (
+    tester,
+  ) async {
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await _pump(tester, _Library(_state()));
+    final all = find.text('All');
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(all, findsOneWidget);
+
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(find.text('opened all'), findsOneWidget);
+  });
+
   testWidgets(
     'received device links expose only safe actions at narrow enlarged text',
     (tester) async {
       final received = _group('received', 'Source-owned Group');
       final publisher = _id('publisher');
       final source = _id('source');
-      final reading = SyncGroupReadingState.empty(
+      final reading = SyncGroupSeenState.empty(
         SyncCollectionId(
           publisher: publisher,
           kind: 'bookmarks',
@@ -137,7 +246,7 @@ void main() {
       performanceRecorder.start();
       library.publish(groups: [_group('g', 'After')]);
       await tester.pumpAndSettle();
-      final summary = performanceRecorder.snapshot()['summary'] as Map;
+      final summary = performanceRecorder.snapshot()['summary']! as Map;
       expect(
         (summary['operations'] as List).where(
           (dynamic op) => op['op'] == 'bookmarkSelect',
@@ -150,7 +259,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('After'), findsOneWidget);
       expect(find.text('Before'), findsNothing);
-      final revealed = performanceRecorder.snapshot()['summary'] as Map;
+      final revealed = performanceRecorder.snapshot()['summary']! as Map;
       expect(
         (revealed['operations'] as List).where(
           (dynamic op) => op['op'] == 'bookmarkSelect',
@@ -734,9 +843,9 @@ void main() {
                 BookmarkGroup(
                   id: defaultBookmarkGroupId,
                   name: 'Default',
-                  bookmarkIds: {},
+                  bookmarkIds: const {},
                 ),
-                _group('first', 'First', position: 0),
+                _group('first', 'First'),
                 _group('second', 'Second', position: 1),
               ],
             ),
@@ -765,7 +874,7 @@ void main() {
             BookmarkGroup(
               id: defaultBookmarkGroupId,
               name: 'Default',
-              bookmarkIds: {},
+              bookmarkIds: const {},
             ),
             _group('g', 'Saved'),
           ],
@@ -1797,6 +1906,7 @@ Future<GoRouter> _pump(
   WidgetTester tester,
   _Library library, {
   Widget? home,
+  Set<String>? publishedRoots,
   double textScale = 1,
   Size size = const Size(400, 1000),
 }) async {
@@ -1827,6 +1937,8 @@ Future<GoRouter> _pump(
     ProviderScope(
       overrides: [
         bookmarkProvider.overrideWith(() => library),
+        if (publishedRoots != null)
+          publishedBookmarkRootsProvider.overrideWithValue(publishedRoots),
         booruConfigProvider.overrideWith(
           () => BooruConfigNotifier(initialConfigs: [_config]),
         ),
@@ -1858,7 +1970,7 @@ Future<GoRouter> _pump(
               ).copyWith(textScaler: TextScaler.linear(textScale)),
               child: KurumiTheme(
                 data: KurumiThemeData.fromMaterial(Theme.of(context)),
-                child: MaterialUiCompatibilityBridge(child: child!),
+                child: LegacyMaterialTestScope(child: child!),
               ),
             ),
           ),

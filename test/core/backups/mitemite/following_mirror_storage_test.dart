@@ -43,12 +43,15 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('following_mirror_');
     Hive.init(root.path);
-    if (!Hive.isAdapterRegistered(6))
+    if (!Hive.isAdapterRegistered(6)) {
       Hive.registerAdapter(FollowingTopicHiveObjectAdapter());
-    if (!Hive.isAdapterRegistered(7))
+    }
+    if (!Hive.isAdapterRegistered(7)) {
       Hive.registerAdapter(SearchPostPreviewHiveObjectAdapter());
-    if (!Hive.isAdapterRegistered(8))
+    }
+    if (!Hive.isAdapterRegistered(8)) {
       Hive.registerAdapter(RecentSearchPostHiveObjectAdapter());
+    }
     await open();
   });
   tearDown(() async {
@@ -76,6 +79,7 @@ void main() {
       name: 'Artists',
       position: 0,
       feedEnabled: true,
+      feedMaxPosts: 2000,
     );
     FollowingMirrorOwner owner(
       String source,
@@ -117,7 +121,6 @@ void main() {
         const FolderPlacement(
           itemId: localTopic,
           folderId: localFolder,
-          position: 0,
         ),
       ],
     );
@@ -131,15 +134,76 @@ void main() {
           localFolder: owner(sourceFolder, FollowingMirrorKind.folder),
         },
         checkpoints: before.mirrors.checkpoints,
-        subscriptions: {
+        subscriptions: const {
           publisher: {sourceFolder},
         },
-        publisherNames: {publisher: 'Source device'},
+        publisherNames: const {publisher: 'Source device'},
       ),
       topics: [topic],
       organization: organization,
     );
   }
+
+  test('published mirror settings default locally and explicit options survive restart', () async {
+    await receive();
+    final legacy = await repository.readMirrorSnapshot();
+    expect(legacy.organization.folders.single.feedEnabled, isTrue);
+    expect(legacy.visibleOrganization.folders.single.feedEnabled, isFalse);
+    expect(await repository.ensureFolderFeed(localFolder), isNull);
+    await repository.setReceivedFolderFeedOptions(
+      localFolder,
+      enabled: true,
+      maxPosts: 500,
+    );
+    expect((await repository.ensureFolderFeed(localFolder))!.maxPosts, 500);
+    final current = await repository.getOrganization();
+    await expectLater(
+      repository.replaceOrganization(
+        TopicOrganization(
+          folders: [current.folders.single.copyWith(feedMaxPosts: 250)],
+          placements: current.placements,
+        ),
+      ),
+      throwsA(isA<FollowingMirrorReadOnly>()),
+    );
+    await repository.replaceOrganization(
+      TopicOrganization(
+        folders: [
+          ...current.folders,
+          TopicFolder(
+            id: 'local',
+            name: 'Local',
+            feedEnabled: true,
+            feedMaxPosts: 250,
+          ),
+        ],
+        placements: current.placements,
+      ),
+    );
+    await Hive.close();
+    await open();
+    expect((await repository.ensureFolderFeed(localFolder))!.maxPosts, 500);
+    await receive(revision: 2, query: 'dogs');
+    expect((await repository.ensureFolderFeed(localFolder))!.maxPosts, 500);
+    await repository.setReceivedFolderFeedOptions(localFolder, enabled: false);
+    await Hive.close();
+    await open();
+    expect(await repository.ensureFolderFeed(localFolder), isNull);
+    final folders = {
+      for (final folder in (await repository.getOrganization()).folders)
+        folder.id: folder,
+    };
+    expect(folders[localFolder]!.feedMaxPosts, 500);
+    expect(folders['local']!.feedEnabled, isTrue);
+    expect(folders['local']!.feedMaxPosts, 250);
+    expect(
+      (await repository.readMirrorSnapshot())
+          .mirrors
+          .owners[localFolder]!
+          .definitionDigest,
+      legacy.mirrors.owners[localFolder]!.definitionDigest,
+    );
+  });
 
   test('received definitions reject ordinary edits while local runtime remains writable', () async {
     final local = await repository.create(
@@ -150,12 +214,14 @@ void main() {
     await receive();
     final before = await repository.readMirrorSnapshot();
     for (final operation in <Future<void> Function()>[
-      () async => repository.rename(localTopic, 'Renamed'),
-      () async => repository.edit(
-        localTopic,
-        profileId: profile,
-        query: 'wolf',
-        name: 'Changed',
+      () => Future.sync(() => repository.rename(localTopic, 'Renamed')),
+      () => Future.sync(
+        () => repository.edit(
+          localTopic,
+          profileId: profile,
+          query: 'wolf',
+          name: 'Changed',
+        ),
       ),
       () => repository.delete(localTopic),
       () => repository.deleteSharedFolderAndTopics(localFolder),
@@ -171,17 +237,19 @@ void main() {
           placements: [
             for (final p in before.organization.placements)
               p.itemId == localTopic
-                  ? const FolderPlacement(itemId: localTopic, position: 0)
+                  ? const FolderPlacement(itemId: localTopic)
                   : p,
           ],
         ),
       ),
-      () async => repository.saveTopicInNewFolder(
-        profileId: profile,
-        query: 'dog',
-        name: 'Local',
-        folderName: 'Mixed',
-        parentFolderId: localFolder,
+      () => Future.sync(
+        () => repository.saveTopicInNewFolder(
+          profileId: profile,
+          query: 'dog',
+          name: 'Local',
+          folderName: 'Mixed',
+          parentFolderId: localFolder,
+        ),
       ),
       () => repository.restoreForProfile(
         profile,
@@ -196,7 +264,6 @@ void main() {
       SearchRefreshCommit(
         topicId: localTopic,
         expectedCreatedAt: created,
-        expectedRevision: 0,
         expectedCheckpoint: null,
         startedAt: created.add(const Duration(hours: 1)),
         baseline: true,
@@ -330,7 +397,7 @@ void main() {
     expect((await repository.getById(importedId))!.query, 'cat');
     expect(await repository.getById(localTopic), remote);
     await importer.replace(
-      FollowingTopicBackupData(records: const []),
+      const FollowingTopicBackupData(records: []),
       profiles: [config],
     );
     expect(await repository.getById(importedId), isNull);
@@ -338,7 +405,7 @@ void main() {
     expect((await repository.readMirrorSnapshot()).mirrors, before.mirrors);
     expect(
       (await repository.getOrganization()).folders,
-      before.organization.folders,
+      before.visibleOrganization.folders,
     );
   });
 
@@ -388,7 +455,7 @@ void main() {
           epoch: before.mirrors.epoch + 1,
           owners: owners,
           checkpoints: before.mirrors.checkpoints,
-          subscriptions: {
+          subscriptions: const {
             publisher: {sourceFolder, otherSource},
           },
         ),
@@ -479,7 +546,7 @@ void main() {
 class _InterruptedStorage extends IoFileSystem {
   _InterruptedStorage(this.applied);
   final bool Function() applied;
-  bool interrupted = false;
+  var interrupted = false;
   @override
   Future<void> syncFile(String path) async {
     if (!interrupted && applied() && path.endsWith('topics.hive')) {

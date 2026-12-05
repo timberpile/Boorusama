@@ -17,7 +17,14 @@ import 'package:boorusama/core/cache/misc_data_store.dart';
 import 'package:boorusama/core/content/groups/group_source_provider.dart';
 import 'package:boorusama/core/content/types.dart';
 import 'package:boorusama/core/content/widgets/native_content_grid.dart';
+import 'package:boorusama/core/posts/links/boorusama_link_file.dart';
+import 'package:boorusama/core/posts/links/boorusama_search_link.dart';
+import 'package:boorusama/core/posts/links/share_search_link_button.dart';
+import 'package:boorusama/core/posts/shares/src/share_action_adapter.dart';
 import 'package:boorusama/core/posts/listing/widgets.dart';
+import 'package:boorusama/foundation/filesystem.dart';
+import 'package:boorusama/core/posts/listing/src/widgets/timeline_toolbar.dart';
+import 'package:boorusama/core/search/following_topics/src/widgets/topic_follow_control.dart';
 import 'package:boorusama/core/posts/listing/types.dart';
 import 'package:boorusama/core/settings/src/types/settings.dart';
 import 'package:boorusama/core/posts/post/types.dart';
@@ -26,11 +33,15 @@ import 'package:boorusama/core/search/search/src/widgets/search_profile_session.
 import 'package:boorusama/core/search/search/widgets.dart';
 import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../../core/search/following_topics/following_topic_test_utils.dart';
 import '../../../support/fakes/memory_repositories.dart';
 import 'work_test_fixtures.dart';
+
+const _ugoiraTitle = 'A long animation title from Pixiv';
 
 void main() {
   test(
@@ -38,8 +49,6 @@ void main() {
     () {
       final counts = pixivWorkLegacyPageCounts([
         work(
-          id: 120,
-          pageCount: 3,
           pages: [
             page(120, 0),
             {
@@ -58,6 +67,175 @@ void main() {
       expect(pixivWorkIndexForPagePosition(counts, 900), 2);
     },
   );
+  for (final count in [0, 3]) {
+    testWidgets(
+      'artist results keep search actions in one toolbar, count=$count',
+      (
+        tester,
+      ) async {
+        await tester.binding.setSurfaceSize(const Size(320, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final config = workAccess().config!;
+        final client = _Client(count: count);
+        final sharedSearches = <BoorusamaSearchLink>[];
+        late final FollowingTopicHarness harness;
+        harness = FollowingTopicHarness(
+          profiles: [config],
+          overrides: [
+            currentReadOnlyBooruConfigProvider.overrideWithValue(config),
+            pixivClientProvider.overrideWith((_, _) => client),
+            searchLinkShareAdapterProvider.overrideWithValue(
+              ShareActionAdapter((params) async {
+                final fs = harness.container.read(appFileSystemProvider);
+                final bytes = await fs.readBytes(params.files!.single.path);
+                sharedSearches.add(
+                  BoorusamaSearchLink.parse(
+                    BoorusamaLinkFile.decode(bytes).uri.toString(),
+                  ),
+                );
+                return const ShareResult('', ShareResultStatus.success);
+              }),
+            ),
+            booruGroupCapabilityProvider.overrideWith(
+              (ref, _) => createPixivGroupCapability(ref),
+            ),
+          ],
+        );
+        addTearDown(harness.dispose);
+        await harness.pump(
+          tester,
+          Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(2),
+              ),
+              child: const PixivWorkSearchPage(
+                params: SearchParams(query: 'user:7'),
+              ),
+            ),
+          ),
+        );
+        await drain(tester);
+        final toolbar = find.byType(TimelineToolbar);
+        final follow = find.byType(FollowTopicButton);
+        expect(toolbar, findsOneWidget);
+        expect(follow, findsOneWidget);
+        expect(find.descendant(of: toolbar, matching: follow), findsOneWidget);
+        expect(tester.widget<FollowTopicButton>(follow).query, 'user:7');
+        final overflow = find.descendant(
+          of: toolbar,
+          matching: find.byType(KurumiPopupMenuButton),
+        );
+        expect(overflow.hitTestable(), findsOneWidget);
+        expect(find.text('Share'), findsNothing);
+        await tester.tap(overflow);
+        await tester.pumpAndSettle();
+        final share = find.text('Share');
+        expect(share, findsOneWidget);
+        await tester.tap(share);
+        await tester.pumpAndSettle();
+        expect(share, findsNothing);
+        expect(sharedSearches.single.query, 'user:7');
+        expect(sharedSearches.single.site.host, Uri.parse(config.url).host);
+        expect(client.calls, [('artist', '7', 1)]);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('native Search keeps toolbar attached at scale $scale', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 700);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final config = workAccess().config!;
+      final client = _Client(count: 60);
+      final harness = FollowingTopicHarness(
+        profiles: [config],
+        settings: Settings.defaultSettings.copyWith(autoFocusSearchBar: false),
+        overrides: [
+          currentReadOnlyBooruConfigProvider.overrideWithValue(config),
+          pixivClientProvider.overrideWith((ref, _) => client),
+          booruGroupCapabilityProvider.overrideWith(
+            (ref, _) => createPixivGroupCapability(ref),
+          ),
+        ],
+      );
+      addTearDown(harness.dispose);
+      await harness.pump(
+        tester,
+        const PixivWorkSearchPage(
+          params: SearchParams(query: 'cat'),
+        ),
+      );
+      await drain(tester);
+      final grid = find.byType(NativeContentGrid);
+      final view = find.descendant(
+        of: grid,
+        matching: find.byType(CustomScrollView),
+      );
+      final controller = NativeContentGrid.controllerOf(tester.element(view));
+      final entries = controller.viewerEntries;
+      final scroll = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: view,
+                  matching: find.byWidgetPredicate(
+                    (w) =>
+                        w is Scrollable &&
+                        w.axisDirection == AxisDirection.down,
+                  ),
+                )
+                .first,
+          )
+          .position;
+      scroll.jumpTo(600);
+      await tester.pumpAndSettle();
+      Rect editor() => tester.getRect(find.byType(RawSearchRegion));
+      Rect toolbar() =>
+          tester.getRect(find.byType(PostListConfigurationHeader));
+      expect(toolbar().top, closeTo(editor().bottom, .01));
+      final calls = client.calls.length;
+      final gesture = await tester.startGesture(const Offset(160, 450));
+      await gesture.moveBy(const Offset(0, -20));
+      await tester.pump();
+      final before = toolbar().top;
+      final pixels = scroll.pixels;
+      await gesture.moveBy(const Offset(0, -30));
+      await tester.pump();
+      expect(toolbar().top - before, closeTo(pixels - scroll.pixels, .01));
+      expect(toolbar().top, closeTo(editor().bottom, .01));
+      await gesture.moveBy(const Offset(0, 15));
+      await tester.pump();
+      expect(toolbar().top, closeTo(editor().bottom, .01));
+      await tester.pump(const Duration(milliseconds: 200));
+      await gesture.up();
+      for (var frame = 0; frame < 8; frame++) {
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(toolbar().top, closeTo(editor().bottom, .01));
+      }
+      expect(
+        NativeContentGrid.controllerOf(tester.element(view)),
+        same(controller),
+      );
+      expect(controller.viewerEntries, entries);
+      expect(client.calls.length, calls);
+      final search = InheritedSearchPageController.of(
+        tester.element(find.byType(RawSearchRegion)),
+      );
+      search.skipToResultWithTag('dog');
+      await drain(tester);
+      expect(client.calls.last, ('search', 'dog', 1));
+      expect(toolbar().top, closeTo(editor().bottom, .01));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
   for (final local in [false, true]) {
     for (final query in [null, '', 'user:7', 'cat']) {
       testWidgets(
@@ -122,6 +300,59 @@ void main() {
     }
   }
   for (final layout in [ImageListType.standard, ImageListType.masonry]) {
+    testWidgets('Ugoira shows its title below the thumbnail in $layout', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final config = workAccess().config!;
+      final client = _Client();
+      final harness = FollowingTopicHarness(
+        profiles: [config],
+        listingSettings: Settings.defaultSettings.listing.copyWith(
+          imageListType: layout,
+        ),
+        overrides: [
+          pixivClientProvider.overrideWith((ref, _) => client),
+          booruGroupCapabilityProvider.overrideWith(
+            (ref, _) => createPixivGroupCapability(ref),
+          ),
+        ],
+      );
+      addTearDown(harness.dispose);
+      await harness.pump(
+        tester,
+        Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: const TextScaler.linear(2),
+            ),
+            child: PixivWorkGrid(
+              config: config,
+              queryIdentity: 'ranking',
+              fetchPage: (page) => client.getRanking(page: page),
+            ),
+          ),
+        ),
+      );
+      await drain(tester);
+      final thumbnail = find.byWidgetPredicate(
+        (widget) => widget is PostGridItem && widget.post.showsGifBadge,
+      );
+      expect(thumbnail, findsOneWidget);
+      final title = find.text(_ugoiraTitle);
+      expect(title, findsOneWidget);
+      expect(
+        tester.getTopLeft(title).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(thumbnail).dy),
+      );
+      expect(client.calls, [('ranking', '', 1)]);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('route restores legacy Page position to one Work in $layout', (
       tester,
     ) async {
@@ -655,7 +886,7 @@ class _Client extends PixivClient {
           : [
               work(pageCount: pageCount),
               work(id: 121),
-              work(id: 122, type: 'ugoira'),
+              work(id: 122, title: _ugoiraTitle, type: 'ugoira'),
             ],
     );
   }

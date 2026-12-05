@@ -20,7 +20,7 @@ String formatDurationForMedia(
   final hoursStr = hours.toString();
 
   if (hours > 0) {
-    return '$hoursStr:$minutesStr:$secondsStr';
+    return '$hoursStr:${minutesStr.padLeft(2, '0')}:$secondsStr';
   } else {
     return '$minutesStr:$secondsStr';
   }

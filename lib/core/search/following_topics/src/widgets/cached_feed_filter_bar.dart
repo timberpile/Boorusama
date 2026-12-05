@@ -1,6 +1,13 @@
+import '../../../../boorus/booru/types.dart';
+import '../../../../posts/filter/src/types/post_media_filter.dart';
+import '../../../options/media_format_catalog.dart';
+
 import 'dart:math';
 
 import 'package:anchor_ui/anchor_ui.dart';
+
+import '../../../options/media_search_controls.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
@@ -125,6 +132,28 @@ class _CachedFeedFilterBarState extends ConsumerState<CachedFeedFilterBar> {
   };
   String _sortLabel(CachedTopicFeedSort value) =>
       bookmarkSortLabel(context, _bookmarkSort(value));
+
+  List<StoredPostSnapshot>? _formatSnapshots;
+  Set<OriginalMediaFormat>? _availableFormats;
+
+  Set<OriginalMediaFormat>? _feedFormats() {
+    final snapshots = widget.snapshots;
+    if (identical(_formatSnapshots, snapshots)) return _availableFormats;
+    _formatSnapshots = snapshots;
+    return _availableFormats = snapshots.isEmpty
+        ? null
+        : {
+            for (final source in {
+              for (final post in snapshots) post.origin.booruTypeId,
+            })
+              ...mediaFormatsFor(BooruType.fromLegacyId(source)),
+            for (final post in snapshots)
+              if (post.common['detailFacts'] case {
+                'originalFormat': final String extension,
+              })
+                ?OriginalMediaFormat.fromExtension(extension),
+          };
+  }
 
   Widget _loadedPostCount(int count) => Text(
     context.t.posts.counter(n: count),
@@ -347,7 +376,11 @@ class _CachedFeedFilterBarState extends ConsumerState<CachedFeedFilterBar> {
                   if (postController case final controller?)
                     ListenableBuilder(
                       listenable: controller,
-                      builder: (_, _) => _loadedPostCount(controller.total),
+                      builder: (_, _) => _loadedPostCount(
+                        controller.hasLocalMediaFilter
+                            ? controller.visibleCount
+                            : controller.total,
+                      ),
                     )
                   else
                     _loadedPostCount(widget.snapshots.length),
@@ -391,6 +424,7 @@ class _CachedFeedFilterBarState extends ConsumerState<CachedFeedFilterBar> {
                       _publish();
                     }),
                   ),
+                  MediaTimelineControls(availableFormats: _feedFormats()),
                   if (_published.isActive)
                     Semantics(
                       key: const ValueKey('cached-feed-scope'),

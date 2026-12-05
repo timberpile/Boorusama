@@ -1,7 +1,7 @@
 import 'bookmark_scope.dart';
 import 'protocol.dart';
 
-/// Only explicit signed states carry withdrawal evidence. Absence has no state.
+/// Legacy catalogs use explicit retirement entries.
 enum SyncPublicationState { active, withdrawn, deleted }
 
 String syncLabel(Object? value) {
@@ -90,6 +90,7 @@ final class SyncCatalog {
     required String name,
     required Iterable<SyncCatalogEntry> entries,
     Set<SyncCollectionId>? publicationRoots,
+    this.completeSnapshot = false,
   }) : publisher = syncUuid(publisher),
        name = syncLabel(name),
        entries = List.unmodifiable(entries),
@@ -104,6 +105,16 @@ final class SyncCatalog {
       throw const FormatException('Invalid sync catalog entries');
     }
     final roots = this.publicationRoots;
+    if (completeSnapshot &&
+        (roots == null ||
+            this.entries.any(
+              (entry) => entry.state != SyncPublicationState.active,
+            ))) {
+      throw const FormatException('Invalid complete publication snapshot');
+    }
+    if (!completeSnapshot && usesBookmarkManifests) {
+      throw const FormatException('Bookmark manifests require complete scope');
+    }
     if (roots != null) {
       final active = {
         for (final entry in this.entries)
@@ -148,11 +159,15 @@ final class SyncCatalog {
     if (raw is! List || raw.length > miteMiteMaxEntries) {
       throw const FormatException('Invalid sync catalog entries');
     }
-    return SyncCatalog(
+    final roots = _readPublicationRoots(json);
+    final catalog = SyncCatalog(
       publisher: publisher,
       sequence: syncPositiveInteger(json['sequence']),
       name: syncLabel(json['deviceName']),
-      publicationRoots: _readPublicationRoots(json),
+      publicationRoots: roots,
+      completeSnapshot:
+          json['publicationScopeVersion'] == 2 ||
+          json['publicationScopeVersion'] == 3,
       entries: [
         for (final entry in raw)
           if (entry is Map<String, dynamic>)
@@ -161,12 +176,20 @@ final class SyncCatalog {
             throw const FormatException('Invalid sync catalog entry'),
       ],
     );
+    if (catalog.usesBookmarkManifests !=
+        (json['publicationScopeVersion'] == 3)) {
+      throw const FormatException('Invalid Bookmark manifest catalog scope');
+    }
+    return catalog;
   }
 
   final String publisher;
   final int sequence;
   final String name;
   final List<SyncCatalogEntry> entries;
+  final bool completeSnapshot;
+  bool get usesBookmarkManifests =>
+      entries.any((entry) => entry.revision?.bookmarkManifest ?? false);
 
   /// Null means an older publisher did not advertise directness. It is never
   /// inferred from hierarchy; existing subscriptions may still reconcile.
@@ -181,9 +204,13 @@ final class SyncCatalog {
     Map<String, dynamic> json,
   ) {
     if (!json.containsKey('publicationScopeVersion') &&
-        !json.containsKey('publicationRoots'))
+        !json.containsKey('publicationRoots')) {
       return null;
-    if (json['publicationScopeVersion'] != 1) throw const SyncUpdateRequired();
+    }
+    final version = json['publicationScopeVersion'];
+    if (version is! int || (version != 1 && version != 2 && version != 3)) {
+      throw const SyncUpdateRequired();
+    }
     final raw = json['publicationRoots'];
     if (raw is! List || raw.length > miteMiteMaxEntries) {
       throw const FormatException('Invalid explicit publication roots');
@@ -206,7 +233,11 @@ final class SyncCatalog {
     'deviceName': name,
     'collections': [for (final entry in entries) entry.toJson()],
     if (publicationRoots != null) ...{
-      'publicationScopeVersion': 1,
+      'publicationScopeVersion': usesBookmarkManifests
+          ? 3
+          : completeSnapshot
+          ? 2
+          : 1,
       'publicationRoots': [
         for (final root
             in publicationRoots!.toList()

@@ -5,6 +5,7 @@ import 'package:boorusama/core/posts/details/src/widgets/media_group_page.dart';
 import 'support/group_view_driver.dart';
 
 import 'package:boorusama/core/bookmarks/src/types/pool_bookmark_cover.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_folder_picker_contents.dart';
 import 'package:boorusama/core/posts/related/related_posts_order.dart';
 import 'package:boorusama/core/settings/src/types/settings_repository.dart';
@@ -13,11 +14,11 @@ import 'package:boorusama/boorus/danbooru/posts/related/related_gallery.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/timeline_toolbar.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:boorusama/core/posts/details/src/widgets/viewer_entry_navigation_header.dart';
-import 'package:boorusama/core/posts/listing/src/widgets/post_list_configuration_header.dart';
 import 'package:boorusama/boorus/danbooru/pools/details/src/widgets/pool_order_selector.dart';
 import 'package:boorusama/core/settings/types.dart';
 import 'package:boorusama/core/posts/pools/widgets.dart';
 import 'package:boorusama/core/bookmarks/src/pages/bookmark_details_page.dart';
+import 'package:boorusama/core/bookmarks/src/pages/bookmark_group_browser_page.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:boorusama/core/posts/details/widgets.dart';
 import 'package:boorusama/core/posts/details_pageview/widgets.dart';
@@ -43,7 +44,6 @@ import 'dart:async';
 import 'package:boorusama/core/posts/links/share_group_link_button.dart';
 
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:booru_clients/danbooru.dart' as api;
 import 'package:boorusama/boorus/danbooru/client_provider.dart';
@@ -101,6 +101,126 @@ import 'support/fake_image_dio.dart';
 import 'support/headless_app_harness.dart';
 
 void main() {
+  testWidgets('bookmark group badges appear only on saved groups', (
+    tester,
+  ) async {
+    final setup = await _mount(
+      tester,
+      viewportSize: const Size(720, 1000),
+      seedReference: true,
+      seedRelated: true,
+      seedMixedSequence: true,
+      seedPosts: true,
+      seedPostCount: 2,
+      seedPostBuilder: (id) => id == 101
+          ? testRelatedPost(id, parent: 10)
+          : testRelatedPost(id, hasChildren: true),
+      settingsRepository: MemorySettingsRepository(
+        Settings.defaultSettings.copyWith(groupRelatedPosts: false),
+      ),
+    );
+    final harness = setup.harness;
+    await AppFlowDriver(tester: tester, harness: harness).openBookmarks();
+    await harness.pumpUntilFound(tester, postTile(101));
+    await harness.pumpUntilFound(tester, postTile(102));
+
+    final groupCards = find.byType(BookmarkPoolCard);
+    for (final kind in ['related', 'series', 'collection']) {
+      expect(
+        find.descendant(
+          of: groupCards,
+          matching: find.byKey(ValueKey('pool-kind-$kind')),
+        ),
+        findsOneWidget,
+      );
+    }
+
+    for (final id in [101, 102]) {
+      final tile = postTile(id);
+      final post = tester.widget<SliverPostGridImageGridItem>(tile).post;
+      expect(post.hasParentOrChildren, isTrue);
+      expect(
+        find.descendant(of: tile, matching: find.byIcon(Symbols.photo_library)),
+        findsNothing,
+      );
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Related order on a received record stays with the open viewer',
+    (tester) async {
+      late _SavedRelatedOrderNotifier notifier;
+      final setup = await _mount(
+        tester,
+        seedRelated: true,
+        bookmarkNotifierFactory: (config) =>
+            notifier = _SavedRelatedOrderNotifier(
+              _savedRelatedState(
+                config: config,
+                firstOrder: RelatedPostsOrder.oldest,
+                secondOrder: RelatedPostsOrder.oldest,
+                withReceivedMembership: true,
+              ),
+            ),
+      );
+      final harness = setup.harness;
+      Navigator.of(tester.element(postTile(101).first)).push(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              const BookmarkGroupBrowserPage(groupId: _receivedRelatedGroupId),
+        ),
+      );
+      final card = find.byWidgetPredicate(
+        (widget) => widget is BookmarkPoolCard && widget.pool.referenceId == 10,
+      );
+      Future<void> openTimelineWithFirstPost(int id) async {
+        await harness.pumpUntilFound(tester, card);
+        tester.widget<BookmarkPoolCard>(card.first).onOpen!();
+        await showGroupTimeline(tester, harness, find.byType(RelatedGallery));
+        await harness.pumpUntil(
+          tester,
+          () => tester
+              .widgetList<PostGrid<Post>>(
+                find.descendant(
+                  of: find.byType(RelatedGallery),
+                  matching: find.byType(PostGrid<Post>),
+                ),
+              )
+              .any((grid) => grid.controller.items.firstOrNull?.id == id),
+        );
+      }
+
+      await openTimelineWithFirstPost(10);
+      await tester.ensureVisible(find.text('Oldest').last);
+      await tester.tap(find.text('Oldest').last);
+      await harness.settle(tester);
+      await tester.tap(find.text('Latest').last);
+      await harness.settle(tester);
+      expect(
+        tester
+            .widget<PostGrid<Post>>(
+              find
+                  .descendant(
+                    of: find.byType(RelatedGallery),
+                    matching: find.byType(PostGrid<Post>),
+                  )
+                  .last,
+            )
+            .controller
+            .items
+            .first
+            .id,
+        129,
+      );
+      expect(notifier.orderUpdates, isEmpty);
+      await tester.binding.handlePopRoute();
+      await openTimelineWithFirstPost(10);
+      await _drainNotifications(tester);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'saved Related order survives reopening without changing global fallback',
     (tester) async {
@@ -1054,16 +1174,18 @@ void main() {
     (tester) async {
       final setup = await _mount(tester, longGallery: true);
       final harness = setup.harness;
-      setup.container
-          .read(routerProvider)
-          .push(
-            '/danbooru/pools/20',
-            extra: (
-              pool: _pool(category: DanbooruPoolCategory.collection)
-                  .copyWith(id: 20),
-              config: harness.booruBackend.config,
+      unawaited(
+        setup.container
+            .read(routerProvider)
+            .push(
+              '/danbooru/pools/20',
+              extra: (
+                pool: _pool(category: DanbooruPoolCategory.collection)
+                    .copyWith(id: 20),
+                config: harness.booruBackend.config,
+              ),
             ),
-          );
+      );
       await showGroupTimeline(tester, harness, find.byType(PoolDetailContent));
       await harness.settle(tester);
       expect(find.byType(ViewerEntryNavigationHeader), findsOneWidget);
@@ -1119,11 +1241,12 @@ void main() {
       );
       final firstPageExtent =
           gallery().scrollController!.position.maxScrollExtent;
-      for (var i = 0; i < 3; i++)
+      for (var i = 0; i < 3; i++) {
         await harness.pumpUntilComplete(
           tester,
           gallery().controller.fetchMore(),
         );
+      }
       final previous = gallery().scrollController!;
       previous.jumpTo(previous.position.maxScrollExtent * .8);
       await harness.settle(tester);
@@ -1724,6 +1847,7 @@ void main() {
         hasLength(2),
       );
       await driver.clearSelectedSearchTags();
+      await driver.openSearch();
       await driver.submitSearch('pool:10');
       await harness.settle(tester);
       expect(
@@ -2081,6 +2205,7 @@ void main() {
         hasMore: false,
       );
       await driver.clearSelectedSearchTags();
+      await driver.openSearch();
       await driver.submitSearch('dog');
       await harness.pumpUntilFound(tester, postTile(201));
       gate.completeSuccess(
@@ -2796,12 +2921,18 @@ void main() {
       final menu = tester.widget<BookmarkMultiSelectionMenu>(
         find.byType(BookmarkMultiSelectionMenu),
       );
-      expect(menu.posts, hasLength(3));
-      expect(menu.pools, hasLength(1));
+      final saved = setup.container.read(bookmarkProvider).requireValue;
+      expect(
+        menu.records.map((record) => record.id),
+        unorderedEquals(saved.byId.keys),
+      );
+      expect(menu.posts, isEmpty);
+      expect(menu.pools, isEmpty);
       expect(setup.postRows.values, hasLength(3));
       await tester.tap(find.text('Remove From'));
       await harness.pumpUntilFound(tester, find.text('Pool target'));
       await harness.settle(tester);
+      expect(find.text('4 of 4 selected'), findsOneWidget);
       await tester.tap(find.text('Pool target'));
       await harness.pumpUntil(tester, () {
         final state = setup.container.read(bookmarkProvider).valueOrNull;
@@ -2866,6 +2997,7 @@ _mount(
   bool holdIndex = false,
   bool holdSeries = false,
   int seedPostCount = 3,
+  Post Function(int)? seedPostBuilder,
   List<int>? seriesMembers,
   List<Map<String, Object?>>? seriesPools,
   SettingsRepository? settingsRepository,
@@ -2920,8 +3052,9 @@ _mount(
           page: 1,
         )
       : null;
-  if (!holdIndex)
+  if (!holdIndex) {
     backend.enqueuePosts(page: 1, query: 'pool:10', posts: backend.posts);
+  }
   backend.enqueuePosts(
     page: 1,
     query: 'pool:10 order:created_at',
@@ -3031,7 +3164,7 @@ _mount(
       thumbnailImageUrl: '${backend.config.url}related-10.jpg',
     ),
   );
-  if (seedReference || seedRelated)
+  if (seedReference || seedRelated) {
     await groups.writePoolBookmarks([
       if (seedRelated)
         RelatedCollectionBookmark(
@@ -3043,7 +3176,7 @@ _mount(
           cover: relatedCover,
           createdAt: testPoolPost(102).createdAt.add(const Duration(hours: 6)),
           observedAt: DateTime.utc(2026),
-          groupIds: {poolGroupA},
+          groupIds: const {poolGroupA},
         ),
       if (seedReference)
         PoolBookmark.fromJson({
@@ -3082,15 +3215,16 @@ _mount(
           },
         }),
     ]);
+  }
   if (seedPosts) {
     final bookmarks = [
       for (var id = 101; id < 101 + seedPostCount; id++)
         (() {
           final old = testPoolPost(id);
-          final post = (seedMixedSequence ? TestPost(id: id) : old.post)
-              .copyWith(
-                origin: postOriginFromConfig(backend.config),
-              );
+          final post =
+              (seedPostBuilder?.call(id) ??
+                      (seedMixedSequence ? TestPost(id: id) : old.post))
+                  .copyWith(origin: postOriginFromConfig(backend.config));
           return old.copyWith(
             post: post,
             snapshot: const StoredPostCodec().encode(
@@ -3179,7 +3313,7 @@ _mount(
       deterministicImageDioOverride(),
       deterministicFaviconDioOverride(),
       dataMutationCoordinatorProvider.overrideWithValue(coordinator),
-      bookmarkGroupRepoProvider.overrideWith((_) async => groups),
+      bookmarkGroupRepoProvider.overrideWith((_) => Future.sync(() => groups)),
       if (bookmarkNotifierFactory != null)
         bookmarkProvider.overrideWith(
           () => bookmarkNotifierFactory(backend.config),
@@ -3192,7 +3326,9 @@ _mount(
         relatedBookmarkDraftProvider.overrideWith(
           (ref, request) => relatedDraftGate.future,
         ),
-      blacklistTagsProvider.overrideWith((_, _) async => <String>{}),
+      blacklistTagsProvider.overrideWith(
+        (_, _) => Future.sync(() => <String>{}),
+      ),
       poolBookmarkCapabilityProvider.overrideWith(
         (ref, _) => DanbooruPoolBookmarks(ref),
       ),
@@ -3221,11 +3357,16 @@ _mount(
   );
 }
 
+const _receivedRelatedGroupId = '550e8400-e29b-41d4-a716-446655440004';
+
 BookmarkLibraryState _savedRelatedState({
   required BooruConfig config,
   required RelatedPostsOrder firstOrder,
   required RelatedPostsOrder secondOrder,
+  bool withReceivedMembership = false,
 }) {
+  const received = _receivedRelatedGroupId;
+  const publisher = '550e8400-e29b-41d4-a716-446655440009';
   final first = _nativeRelatedRecord(
     config: config,
     id: 901,
@@ -3246,8 +3387,24 @@ BookmarkLibraryState _savedRelatedState({
         name: 'Pool target',
         bookmarkIds: {first.id, second.id},
       ),
+      if (withReceivedMembership)
+        BookmarkGroup(id: received, name: 'Received', bookmarkIds: {first.id}),
     ],
     records: [first, second],
+    mirrors: withReceivedMembership
+        ? BookmarkMirrorState(
+            epoch: 1,
+            owners: {
+              received: BookmarkMirrorOwner(
+                publisher: publisher,
+                source: received,
+                revision: 1,
+                payloadDigest: 'a' * 64,
+                groupDigest: 'b' * 64,
+              ),
+            },
+          )
+        : const BookmarkMirrorState.empty(),
   );
 }
 
@@ -3418,7 +3575,7 @@ class _PoolAdapter implements HttpClientAdapter {
         },
       );
     }
-    if (options.path.endsWith('.json'))
+    if (options.path.endsWith('.json')) {
       return ResponseBody.fromString(
         jsonEncode({
           ...json,
@@ -3431,6 +3588,7 @@ class _PoolAdapter implements HttpClientAdapter {
           Headers.contentTypeHeader: ['application/json'],
         },
       );
+    }
     return ResponseBody.fromString(
       '<div id="description"></div>',
       200,
@@ -3449,7 +3607,7 @@ class _PoolAdapter implements HttpClientAdapter {
 }
 
 Future<void> _drainNotifications(WidgetTester tester) async {
-  dismissAllToast(showAnim: false);
+  dismissAllToast();
   // Drain notification lifetimes using the widget's controlled clock.
   await tester.pump(const Duration(seconds: 6));
 }

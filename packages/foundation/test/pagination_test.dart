@@ -242,6 +242,21 @@ void main() {
       expect(info.pages, contains(50));
       expect(info.isLastPage, isTrue);
     });
+
+    test('uses an explicit page cap when the result count is unknown', () {
+      for (final lastPage in [1, 2]) {
+        final info = calculatePaginationInfo(
+          maxWidth: 600,
+          currentPage: 1,
+          totalResults: null,
+          itemPerPage: 60,
+          maxAccessiblePage: lastPage,
+          showLastPage: true,
+        );
+
+        expect(info.pages, [for (var page = 1; page <= lastPage; page++) page]);
+      }
+    });
   });
 
   group('estimatePageButtonWidth', () {

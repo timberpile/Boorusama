@@ -1,152 +1,120 @@
-// Package imports:
 import 'package:coreutils/coreutils.dart';
 import 'package:dio/dio.dart';
 
-// Project imports:
 import '../../../../../foundation/loggers.dart';
 import '../../../../debug/data.dart';
-import '../types/http_utils.dart';
+import '../coordination/api_request_coordinator.dart';
 
-const _kImageExtensions = {
-  '.jpg',
-  '.jpeg',
-  '.png',
-  '.gif',
-  '.webp',
-  '.avif',
+const _imageExtensions = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif'};
+const _httpMethods = {
+  'GET',
+  'HEAD',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'OPTIONS',
+  'CONNECT',
+  'TRACE',
 };
 
 class LoggingInterceptor extends Interceptor {
-  LoggingInterceptor({
-    required this.logger,
-  });
+  LoggingInterceptor({required this.logger});
 
   final Logger logger;
-  final requestTimeLogs = <String, DateTime>{};
+  final _requestTimers = Expando<Stopwatch>();
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    if (_shouldIgnoreRequest(options)) {
-      super.onRequest(options, handler);
-      return;
-    }
-
-    logger.info(
-      'Network',
-      'Sending ${options.method} to ${_logUri(options)}',
-      sensitiveMessage: _privateDiagnostics(options)
-          ? null
-          : 'Sending ${options.method} to ${options.uri}',
-    );
-    requestTimeLogs[options.uri.toString()] = DateTime.now();
-    super.onRequest(options, handler);
+    _requestTimers[options] = Stopwatch()..start();
+    handler.next(options);
   }
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    if (_shouldIgnoreRequest(response.requestOptions)) {
-      super.onResponse(response, handler);
-      return;
+    final elapsed = _takeDuration(response.requestOptions);
+    if (elapsed != null) {
+      _logResponse(response.requestOptions, response, elapsed);
     }
-
-    final duration = getRequestDuration(response.requestOptions);
-    final durationText = _parseRequestDuration(duration);
-    final serverRuntime = response.headers.value('x-runtime');
-    final serverRuntimeText = _parseServerRuntime(serverRuntime);
-
-    logger.info(
-      'Network',
-      'Completed ${response.requestOptions.method} to ${_logUri(response.requestOptions)} with status: ${response.statusCodeOrZero}$durationText$serverRuntimeText',
-      sensitiveMessage: _privateDiagnostics(response.requestOptions)
-          ? null
-          : 'Completed ${response.requestOptions.method} to ${response.requestOptions.uri} with status: ${response.statusCodeOrZero}$durationText$serverRuntimeText',
-    );
-    super.onResponse(response, handler);
+    handler.next(response);
   }
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
-    final response = err.response;
+    final elapsed = _takeDuration(err.requestOptions);
+    final deferred =
+        err.error is ApiRequestDeferredException ||
+        err.error is ApiAdmissionExpired ||
+        (err.error is ApiCooldownException && err.response == null);
+    if (elapsed != null && !deferred && err.type != DioExceptionType.cancel) {
+      final rateLimited = err.error is ApiCooldownException;
+      final rejected = err.type == DioExceptionType.badResponse;
+      if (err.response case final response?
+          when rateLimited || rejected || (response.statusCode ?? 0) >= 400) {
+        _logResponse(
+          err.requestOptions,
+          response,
+          elapsed,
+          rejected: rejected,
+          rateLimited: rateLimited,
+        );
+      } else {
+        logger.logEvent(
+          'Network',
+          err.error is FormatException
+              ? 'http_response_decode_failed'
+              : 'http_transport_failed',
+          '${_requestDetails(err.requestOptions, elapsed)}; '
+              '${describeLogError(err)}',
+          level: LogLevel.error,
+        );
+      }
+    }
+    handler.next(err);
+  }
 
-    if (_shouldIgnoreRequest(err.requestOptions)) {
-      super.onError(err, handler);
+  Duration? _takeDuration(RequestOptions options) {
+    final timer = _requestTimers[options];
+    _requestTimers[options] = null;
+    return timer?.elapsed;
+  }
+
+  void _logResponse(
+    RequestOptions options,
+    Response response,
+    Duration elapsed, {
+    bool rejected = false,
+    bool rateLimited = false,
+  }) {
+    final status = response.statusCode;
+    final (eventId, level) = switch (status ?? 0) {
+      >= 500 => ('http_response_rejected', LogLevel.error),
+      429 => ('http_rate_limited', LogLevel.warning),
+      _ when rateLimited => ('http_rate_limited', LogLevel.warning),
+      >= 400 => ('http_response_rejected', LogLevel.warning),
+      _ when rejected => ('http_response_rejected', LogLevel.warning),
+      _ => ('http_response', LogLevel.verbose),
+    };
+    final uri = options.uri;
+    if (level == LogLevel.verbose &&
+        (_imageExtensions.contains(urlExtension(uri.path.toLowerCase())) ||
+            (uri.host == 'www.google.com' && uri.path == '/s2/favicons'))) {
       return;
     }
-
-    final duration = getRequestDuration(response?.requestOptions);
-    final durationText = _parseRequestDuration(duration);
-
-    if (response != null) {
-      logger.info(
-        'Network',
-        'Completed ${response.requestOptions.method} to ${_logUri(response.requestOptions)} with status: ${response.statusCodeOrZero}, body [OMITTED]$durationText',
-        sensitiveMessage: _privateDiagnostics(response.requestOptions)
-            ? null
-            : 'Completed ${response.requestOptions.method} to ${response.requestOptions.uri} with status: ${response.statusCodeOrZero}, body ${response.data}$durationText',
-      );
-    } else {
-      logger.error(
-        'Network',
-        'Request to ${_logUri(err.requestOptions)} failed: ${err.type.name}',
-        sensitiveMessage: _privateDiagnostics(err.requestOptions)
-            ? null
-            : 'Completed with error: ${err.message}',
-      );
-    }
-    super.onError(err, handler);
-  }
-
-  Duration? getRequestDuration(RequestOptions? requestOptions) {
-    if (requestOptions == null) return null;
-    final startTime = requestTimeLogs.remove(requestOptions.uri.toString());
-
-    if (startTime == null) return null;
-
-    return DateTime.now().difference(startTime);
+    final runtimeHeader = response.headers['x-runtime'];
+    final runtime = double.tryParse(runtimeHeader?.firstOrNull ?? '');
+    final fields = [
+      _requestDetails(options, elapsed),
+      if (status != null) 'status=$status',
+      if (runtime != null && runtime.isFinite && runtime >= 0)
+        'server_runtime_ms=${(runtime * 1000).toStringAsFixed(0)}',
+    ];
+    logger.logEvent('Network', eventId, fields.join(' '), level: level);
   }
 }
 
-bool _privateDiagnostics(RequestOptions options) =>
-    options.extra[privateRequestDiagnosticsKey] == true;
-
-String _logUri(RequestOptions options) => _privateDiagnostics(options)
-    ? '${options.uri.origin}${options.uri.path}'
-    : redactLogUri(options.uri);
-
-String _parseServerRuntime(String? value) {
-  if (value == null) return '';
-  final serverRuntimeSeconds = double.tryParse(value);
-
-  if (serverRuntimeSeconds == null) return '';
-
-  // if less than second, show in milliseconds
-  return serverRuntimeSeconds < 1
-      ? ' (server runtime: ${(serverRuntimeSeconds * 1000).toStringAsFixed(0)}ms)'
-      : ' (server runtime: ${serverRuntimeSeconds.toStringAsFixed(3)}s)';
-}
-
-String _parseRequestDuration(Duration? duration) {
-  if (duration == null) return '';
-
-  return duration.inSeconds < 1
-      ? ' and took ${duration.inMilliseconds}ms'
-      : ' and took ${duration.inMilliseconds / 1000}s';
-}
-
-bool _shouldIgnoreRequest(RequestOptions? options) {
-  final uri = options?.uri;
-
-  if (uri == null) return true;
-
-  final ext = urlExtension(uri.toString());
-  if (_kImageExtensions.contains(ext)) {
-    return true;
-  }
-
-  // ignore favicon requests
-  if (uri.toString().contains('www.google.com/s2/favicons')) {
-    return true;
-  }
-
-  return false;
+String _requestDetails(RequestOptions options, Duration elapsed) {
+  final method = options.method.toUpperCase();
+  return '${_httpMethods.contains(method) ? method : 'OTHER'} '
+      '${redactLogUri(options.uri)} elapsed_ms=${elapsed.inMilliseconds}';
 }

@@ -6,6 +6,8 @@ import 'package:foundation/widgets.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
+import '../listing/src/widgets/grid_card_title.dart';
+
 enum PoolGridItemKind { series, collection, related }
 
 extension on PoolGridItemKind {
@@ -33,7 +35,9 @@ class PoolGridItem extends ConsumerWidget {
     this.category,
     this.displayedCount,
     this.kind = PoolGridItemKind.collection,
+    this.showKindIcon = true,
     this.sourceIcon,
+    this.trailingAction,
     this.padding = const EdgeInsets.all(2),
     super.key,
   });
@@ -49,7 +53,9 @@ class PoolGridItem extends ConsumerWidget {
   /// Localized type text for accessibility; never shown in the compact badge.
   final String? category;
   final PoolGridItemKind kind;
+  final bool showKindIcon;
   final Widget? sourceIcon;
+  final Widget? trailingAction;
   final EdgeInsetsGeometry padding;
 
   String? _visibleCount(BuildContext context, double availableWidth) {
@@ -62,8 +68,8 @@ class PoolGridItem extends ConsumerWidget {
       if (total != null) '$total',
       if (total == null && displayedCount != null) '$displayedCount/?',
     ];
-    // Keep the type icon. Prefer the total to the visible subset when tight.
-    final availableTextWidth = availableWidth - 8 - 16 - 4;
+    // Prefer the total to the visible subset when tight.
+    final availableTextWidth = availableWidth - 8 - (showKindIcon ? 20 : 0);
     if (availableTextWidth <= 0) return null;
     for (final candidate in candidates) {
       final painter = TextPainter(
@@ -96,8 +102,7 @@ class PoolGridItem extends ConsumerWidget {
         : displayedCount != null && displayedCount != total
         ? '$displayedCount/$total'
         : '$total';
-    final spokenLabel =
-        typeLabel + (fullCount == null ? '' : ' · ' + fullCount);
+    final spokenLabel = typeLabel + (fullCount == null ? '' : ' · $fullCount');
 
     return Padding(
       padding: padding,
@@ -122,19 +127,17 @@ class PoolGridItem extends ConsumerWidget {
                         ),
                       ),
                     ),
+                    if (trailingAction case final action?)
+                      PositionedDirectional(
+                        end: 4,
+                        bottom: 4,
+                        child: action,
+                      ),
                   ],
                 ),
               ),
               if (name case final name? when name.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(left: 8),
-                  child: Text(
-                    name.replaceAll('_', ' '),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
+                GridCardTitle(name),
             ],
           ),
           PositionedDirectional(
@@ -143,7 +146,6 @@ class PoolGridItem extends ConsumerWidget {
             end: 4,
             child: IgnorePointer(
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   if (sourceIcon case final icon?) ...[
                     SizedBox.square(
@@ -153,8 +155,10 @@ class PoolGridItem extends ConsumerWidget {
                     ),
                     const SizedBox(width: 4),
                   ],
-                  if (kind != PoolGridItemKind.collection ||
-                      (total ?? displayedCount ?? 0) >= 2)
+                  if (showKindIcon
+                      ? kind != PoolGridItemKind.collection ||
+                            (total ?? displayedCount ?? 0) >= 2
+                      : fullCount != null)
                     Expanded(
                       child: LayoutBuilder(
                         builder: (context, constraints) {
@@ -162,6 +166,9 @@ class PoolGridItem extends ConsumerWidget {
                             context,
                             constraints.maxWidth,
                           );
+                          if (!showKindIcon && count == null) {
+                            return const SizedBox.shrink();
+                          }
                           return Align(
                             alignment: AlignmentDirectional.centerStart,
                             child: Semantics(
@@ -183,16 +190,17 @@ class PoolGridItem extends ConsumerWidget {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      if (kind.iconAsset case final asset?)
+                                      if (showKindIcon &&
+                                          kind.iconAsset != null)
                                         SvgPicture.asset(
-                                          asset,
+                                          kind.iconAsset!,
                                           key: ValueKey(
-                                            'pool-kind-' + kind.name,
+                                            'pool-kind-${kind.name}',
                                           ),
                                           width: 16,
                                           height: 16,
                                         )
-                                      else
+                                      else if (showKindIcon)
                                         const Icon(
                                           Symbols.photo_library,
                                           key: ValueKey('pool-kind-related'),
@@ -200,7 +208,8 @@ class PoolGridItem extends ConsumerWidget {
                                           color: Colors.white,
                                         ),
                                       if (count != null) ...[
-                                        const SizedBox(width: 4),
+                                        if (showKindIcon)
+                                          const SizedBox(width: 4),
                                         Text(
                                           count,
                                           style: _badgeCountStyle,

@@ -1,7 +1,9 @@
 // Project imports:
+import '../../../../content/content_access.dart';
+import '../../../../content/content_entry.dart';
 import '../../../post/types.dart';
 
-enum PostLookupMatchKind { exactFile, pixivSource, sourceUrl }
+enum PostLookupMatchKind { exactFile, pixivSource, sourceUrl, similarImage }
 
 enum PixivLookupCoverageIssue {
   authentication,
@@ -42,6 +44,17 @@ final class PostLookupPage extends PostLookupResult {
       page == 1 && posts.length == 1 && !hasMore && coverageIssue == null;
 }
 
+/// One native artwork, shown as a Work or an animated Post.
+final class PixivArtworkMatch extends PostLookupResult {
+  const PixivArtworkMatch({
+    required this.entry,
+    required this.access,
+  });
+
+  final ContentEntry entry;
+  final ContentAccessKey access;
+}
+
 enum PostLookupUnavailableReason {
   unsupported,
   missingHash,
@@ -75,9 +88,13 @@ final class PostLookupCancelled extends PostLookupResult {
 /// Discards late completions after dismissal or a different target selection.
 /// This does not abort the underlying repository's HTTP request.
 final class PostLookupCancellation {
+  PostLookupCancellation({bool Function()? shouldCancel})
+    : _shouldCancel = shouldCancel;
+
+  final bool Function()? _shouldCancel;
   var _isCancelled = false;
 
-  bool get isCancelled => _isCancelled;
+  bool get isCancelled => _isCancelled || (_shouldCancel?.call() ?? false);
 
   void cancel() => _isCancelled = true;
 }

@@ -1,3 +1,6 @@
+import '../../../../../boorus/rule34video/search/query.dart';
+import '../../../../boorus/booru/types.dart';
+
 // Package imports:
 import 'package:clock/clock.dart';
 import 'package:foundation/foundation.dart';
@@ -9,8 +12,10 @@ import '../types/feed_series_membership.dart';
 import 'feed_series_enrichment.dart';
 import '../../../../errors/types.dart';
 import '../../../../http/client/coordination.dart';
+import '../../../../http/client/types.dart';
 import '../../../../posts/post/types.dart';
 import '../refresh/chronological_search_scanner.dart';
+import '../refresh/gallery_topic_refresh_source.dart';
 import '../refresh/search_refresh_query_adapter.dart';
 import '../refresh/search_refresh_fetch_policy.dart';
 import '../types/search_post_preview.dart';
@@ -36,15 +41,20 @@ class SearchRefreshService {
     required this.resolveQueryAdapter,
     required this.scanner,
     this.resolvePostDataCodec,
+    this.resolveRule34VideoNames,
     this.resolveSeriesCapability,
+    this.resolveGallerySource,
     Clock clock = const Clock(),
   }) : _clock = clock;
 
   final FollowingTopicRepository repository;
   final SearchPostRepositoryResolver resolvePostRepository;
   final SearchPostDataCodecResolver? resolvePostDataCodec;
+  final Future<String> Function(BooruConfig, String)? resolveRule34VideoNames;
   final PoolBookmarkCapability? Function(BooruConfig)? resolveSeriesCapability;
   final SearchRefreshQueryAdapterResolver resolveQueryAdapter;
+  final GalleryTopicRefreshSource? Function(BooruConfigAuth)?
+  resolveGallerySource;
   final ChronologicalSearchScanner scanner;
   final Clock _clock;
 
@@ -56,6 +66,9 @@ class SearchRefreshService {
     int snapshotPostLimit = 1000,
   }) async {
     if (!_requestCurrent()) return const SearchRefreshDiscarded();
+    if (resolveGallerySource?.call(config.auth) case final fetch?) {
+      return _refreshGallery(topic, config, fetch, automatic: automatic);
+    }
     final store = repository;
     final feeds = store is FollowingRefreshPublicationStore
         ? (await (store as FollowingRefreshPublicationStore)
@@ -73,10 +86,20 @@ class SearchRefreshService {
     final baseline = checkpoint == null;
     SearchScanResult scan;
     var delta = false;
-    List<Post> initialPosts = const [];
+    var initialPosts = const <Post>[];
+    String? resolvedQuery;
     try {
+      if (config.auth.booruType == BooruType.rule34video &&
+          rule34VideoRequiresNameLookup(topic.query)) {
+        final resolve = resolveRule34VideoNames;
+        if (ApiRequestContext.current().isPassive || resolve == null) {
+          return const SearchRefreshFailed(SearchRefreshErrorKind.query);
+        }
+        resolvedQuery = await resolve(config, topic.query);
+        if (!_requestCurrent()) return const SearchRefreshDiscarded();
+      }
       final plan = resolveQueryAdapter(config.auth).plan(
-        topic.query,
+        resolvedQuery ?? topic.query,
         after: null,
       );
       switch (plan) {
@@ -137,15 +160,21 @@ class SearchRefreshService {
               return Either.right(page);
             });
           }
-          scan = await scanner.scanSnapshot(
-            fetchPage: fetchPage,
-            requestLimit: fetchPlan.limit,
-            maxPages: delta
-                ? (1000 / fetchPlan.limit).ceil()
-                : requireFullSnapshot
-                ? (snapshotPostLimit / fetchPlan.limit).ceil()
-                : 1,
-          );
+          scan = plan.orderedWindow
+              ? await scanner.scanOrderedWindow(
+                  fetchPage: fetchPage,
+                  previous: topic.orderedPostWindow,
+                  snapshotLimit: requireFullSnapshot ? snapshotPostLimit : null,
+                )
+              : await scanner.scanSnapshot(
+                  fetchPage: fetchPage,
+                  requestLimit: fetchPlan.limit,
+                  maxPages: delta
+                      ? (1000 / fetchPlan.limit).ceil()
+                      : requireFullSnapshot
+                      ? (snapshotPostLimit / fetchPlan.limit).ceil()
+                      : 1,
+                );
           if (requireFullSnapshot && delta && scan is LoadedSearchSnapshot) {
             final snapshotPlan = planSearchRefreshFetch(
               booruType: config.auth.booruType,
@@ -199,27 +228,28 @@ class SearchRefreshService {
     switch (scan) {
       case FailedSearchScan(:final kind):
         return _fail(topic, startedAt, kind);
-      case LoadedSearchSnapshot(:final posts, :final truncated):
+      case LoadedSearchSnapshot(
+        :final posts,
+        :final truncated,
+        :final orderedWindow,
+      ):
+        final needsBaseline = orderedWindow == null
+            ? baseline
+            : topic.orderedPostWindow == null;
         final previews = <SearchPostPreview>[];
         for (final post in posts) {
-          switch (post.createdAt) {
-            case null:
-              return _fail(
-                topic,
-                startedAt,
-                SearchRefreshErrorKind.unsupported,
-              );
-            case final createdAt:
-              previews.add(
-                SearchPostPreview(
-                  postId: post.id,
-                  postCreatedAt: createdAt.toUtc(),
-                  thumbnailUrl: post.thumbnailImageUrl,
-                  sampleUrl: post.sampleImageUrl,
-                  discoveredAt: startedAt,
-                ),
-              );
+          if (post.createdAt == null && orderedWindow == null) {
+            return _fail(topic, startedAt, SearchRefreshErrorKind.unsupported);
           }
+          previews.add(
+            SearchPostPreview(
+              postId: post.id,
+              postCreatedAt: post.createdAt?.toUtc(),
+              thumbnailUrl: post.thumbnailImageUrl,
+              sampleUrl: post.sampleImageUrl,
+              discoveredAt: startedAt,
+            ),
+          );
         }
         final origin = PostOrigin.fromSource(
           booruType: config.auth.booruType,
@@ -259,22 +289,26 @@ class SearchRefreshService {
             identityRetentionBoundary: startedAt.subtract(
               const Duration(minutes: 5),
             ),
-            baseline: baseline,
+            baseline: needsBaseline,
             delta: delta,
             truncated: truncated,
+            orderedWindow: orderedWindow,
+            resolvedQuery: resolvedQuery,
             discoveredPosts: previews,
           ),
         );
         if (committed == null) return const SearchRefreshDiscarded();
         return SearchRefreshSucceeded(
           topic: committed,
-          detectedNewPosts: switch (topic.highestSeenPostId) {
-            final previousId? when !baseline => previews.any(
-              (post) => post.postId > previousId,
-            ),
-            _ => false,
-          },
-          baseline: baseline,
+          detectedNewPosts: orderedWindow != null
+              ? orderedWindow.newCount > 0
+              : switch (topic.highestSeenPostId) {
+                  final previousId? when !baseline => previews.any(
+                    (post) => post.postId > previousId,
+                  ),
+                  _ => false,
+                },
+          baseline: needsBaseline,
         );
     }
   }
@@ -282,6 +316,80 @@ class SearchRefreshService {
   bool _requestCurrent() =>
       !(ApiRequestContext.current().cancelToken?.isCancelled ?? false) &&
       (ApiRequestContext.current().canStart?.call() ?? true);
+
+  Future<SearchRefreshOutcome> _refreshGallery(
+    FollowingTopic topic,
+    BooruConfig config,
+    GalleryTopicRefreshSource fetch, {
+    required bool Function()? automatic,
+  }) async {
+    final query = topic.query;
+    final startedAt = _clock.now().toUtc();
+    if (query.trim().isEmpty) {
+      return _fail(topic, startedAt, SearchRefreshErrorKind.unsupported);
+    }
+    final result = await tryFetchRemoteData(fetcher: () => fetch(config, query))
+        .run();
+    if (!_requestCurrent()) return const SearchRefreshDiscarded();
+    return result.fold<Future<SearchRefreshOutcome>>(
+      (error) => switch (error) {
+        RateLimitedError(:final retryAt) => Future.value(
+          SearchRefreshDeferred(retryAt),
+        ),
+        RequestCancelledError() => Future.value(const SearchRefreshDiscarded()),
+        _ => _fail(topic, startedAt, _mapError(error)),
+      },
+      (page) async {
+        final ids = page.ids;
+        if (ids.length > GalleryTopicRefreshPage.maxResults ||
+            ids.isEmpty && page.hasMore) {
+          return _fail(topic, startedAt, SearchRefreshErrorKind.pagination);
+        }
+        int? previous;
+        for (final id in ids) {
+          if (id <= 0 || previous != null && id >= previous) {
+            return _fail(topic, startedAt, SearchRefreshErrorKind.pagination);
+          }
+          previous = id;
+        }
+        final baseline = topic.lastSuccessfulCheckAt == null;
+        final previousId = topic.highestSeenPostId ?? -1;
+        final foundNew = !baseline && ids.isNotEmpty && ids.first > previousId;
+        final committed = await repository.commitRefresh(
+          SearchRefreshCommit(
+            topicId: topic.id,
+            expectedCreatedAt: topic.createdAt,
+            expectedRevision: topic.runtimeRevision,
+            expectedCheckpoint: topic.lastSuccessfulCheckAt,
+            startedAt: startedAt,
+            identityRetentionBoundary: startedAt,
+            baseline: baseline,
+            truncated: foundNew && page.hasMore && ids.last > previousId,
+            automaticResolver: automatic,
+            canCommit: _commitGuard(),
+            matchedGalleryIds: ids,
+            discoveredPosts: [
+              for (final id in ids)
+                if (page.coverUrls[id] case final cover?)
+                  SearchPostPreview(
+                    postId: id,
+                    postCreatedAt: null,
+                    thumbnailUrl: cover.toString(),
+                    sampleUrl: null,
+                    discoveredAt: startedAt,
+                  ),
+            ],
+          ),
+        );
+        if (committed == null) return const SearchRefreshDiscarded();
+        return SearchRefreshSucceeded(
+          topic: committed,
+          detectedNewPosts: foundNew,
+          baseline: baseline,
+        );
+      },
+    );
+  }
 
   Future<Map<String, FeedSeriesMembership>> _seriesForRefresh(
     FollowingTopic topic,
@@ -358,6 +466,7 @@ class SearchRefreshService {
     AppError() => SearchRefreshErrorKind.network,
     ServerError(httpStatusCode: 401 || 403) =>
       SearchRefreshErrorKind.authentication,
+    Rule34VideoQueryException() => SearchRefreshErrorKind.query,
     ServerError(httpStatusCode: 400) => SearchRefreshErrorKind.query,
     ServerError(httpStatusCode: 422) => SearchRefreshErrorKind.tagLimit,
     ServerError(httpStatusCode: 410) => SearchRefreshErrorKind.pagination,

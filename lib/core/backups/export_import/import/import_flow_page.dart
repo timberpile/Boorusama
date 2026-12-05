@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../local_media/local_media_library.dart';
 import '../../sources/providers.dart';
 import '../export/export_flow_notifier.dart';
 import '../models/export_item_presentation.dart';
@@ -13,6 +14,7 @@ import '../widgets/import_change_preview.dart';
 import 'import_flow_notifier.dart';
 import 'import_issue_message.dart';
 import 'import_preflight.dart';
+import 'import_progress.dart';
 import 'profile_dependency_planner.dart';
 import '../../../search/following_topics/src/compatibility/topic_storage_contract.dart';
 
@@ -34,11 +36,17 @@ class _ImportFlowPageState extends ConsumerState<ImportFlowPage> {
   @override
   void initState() {
     super.initState();
+    final ImportFlowPage(:packagePath, :disposeInput) = widget;
     Future.microtask(() async {
-      try {
-        await ref.read(importFlowProvider.notifier).load(widget.packagePath);
-      } finally {
-        await widget.disposeInput?.call();
+      if (!mounted) {
+        await disposeInput?.call();
+        return;
+      }
+      final notifier = ref.read(importFlowProvider.notifier);
+      if (disposeInput case final dispose?) {
+        await notifier.loadOwnedInput(packagePath, dispose);
+      } else {
+        await notifier.load(packagePath);
       }
     });
   }
@@ -51,24 +59,27 @@ class _ImportFlowPageState extends ConsumerState<ImportFlowPage> {
       appBar: KurumiAppBar(title: Text(strings.review_import)),
       body: SafeArea(
         child: switch (state.status) {
-          ImportFlowStatus.idle || ImportFlowStatus.checking => Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const CircularProgressIndicator(),
-                const SizedBox(height: 12),
-                Text(strings.review_import),
-              ],
-            ),
-          ),
+          ImportFlowStatus.idle ||
+          ImportFlowStatus.checking ||
           ImportFlowStatus.importing => Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const CircularProgressIndicator(),
-                const SizedBox(height: 12),
-                Text(strings.importing),
-              ],
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ImportProgressIndicator(progress: state.progress),
+                    if (state.canCancelLocalMedia)
+                      TextButton(
+                        onPressed: ref
+                            .read(importFlowProvider.notifier)
+                            .cancelLocalMediaRestore,
+                        child: Text(strings.cancel),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
           ImportFlowStatus.complete => ImportCompletionView(
@@ -101,6 +112,8 @@ class _ReviewImport extends ConsumerWidget {
       for (final source in resolved.sources) source.id: source,
     };
     final sourceNames = {
+      if (state.localMediaItems != null)
+        localMediaBackupSourceId: context.t.local_media.title,
       for (final source in ref.read(backupRegistryProvider).getAllSources())
         source.id: _localizedSourceLabel(context, source.id),
     };
@@ -111,14 +124,19 @@ class _ReviewImport extends ConsumerWidget {
       ...state.profileNames,
     };
     final nameCounts = <String, int>{};
-    for (final name in names.values)
+    for (final name in names.values) {
       nameCounts.update(name, (n) => n + 1, ifAbsent: () => 1);
+    }
     final profileNames = {
       for (final (index, entry) in names.entries.indexed)
         entry.key: nameCounts[entry.value]! > 1
             ? '${entry.value} (${index + 1})'
             : entry.value,
     };
+    final previewRows = [
+      for (final summary in preflight.sourceSummaries.values)
+        ...summary.previewRows,
+    ];
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
       children: [
@@ -166,8 +184,17 @@ class _ReviewImport extends ConsumerWidget {
                   const ExportSelectionPresentation(items: {}),
             ),
           ),
+        if (state.localMediaItems case final count?)
+          ListTile(
+            leading: const Icon(Icons.perm_media_outlined),
+            title: Text(
+              strings.local_media_restore_count.replaceAll('{count}', '$count'),
+            ),
+          ),
         if (resolved.sources.any(
-          (source) => source.action == ImportAction.replace,
+          (source) =>
+              source.action == ImportAction.replace &&
+              source.id != localMediaBackupSourceId,
         ))
           ListTile(
             leading: const Icon(Icons.sync_alt),
@@ -203,14 +230,12 @@ class _ReviewImport extends ConsumerWidget {
             leading: const Icon(Icons.info_outline),
             title: Text(strings.preview_refreshed),
           ),
-        if (preflight.sourceSummaries.isNotEmpty)
+        if (!state.previewPending && previewRows.isNotEmpty)
           ImportChangePreview(
-            rows: [
-              for (final summary in preflight.sourceSummaries.values)
-                ...summary.previewRows,
-            ],
+            rows: previewRows,
             sourceNames: sourceNames,
             profileNames: profileNames,
+            localMediaAction: resolvedById[localMediaBackupSourceId]?.action,
           ),
         const SizedBox(height: 16),
         if (!state.previewPending &&
@@ -222,6 +247,7 @@ class _ReviewImport extends ConsumerWidget {
           ),
         ImportReviewValidation(
           previewPending: state.previewPending,
+          progress: state.progress,
           preflight: preflight,
           profileSelectors: {
             for (final mapping in state.profileMappings)
@@ -232,7 +258,42 @@ class _ReviewImport extends ConsumerWidget {
           onWarningsAcknowledged: ref
               .read(importFlowProvider.notifier)
               .acknowledgeWarnings,
-          onApply: () => ref.read(importFlowProvider.notifier).apply(context),
+          onApply: () async {
+            final mediaReplace =
+                resolvedById[localMediaBackupSourceId]?.action ==
+                ImportAction.replace;
+            if (mediaReplace) {
+              final confirmed = await showDialog<bool>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text(strings.local_media_replace_title),
+                  content: Text(strings.local_media_replace_description),
+                  actions: [
+                    TextButton(
+                      autofocus: true,
+                      onPressed: () => Navigator.pop(context, false),
+                      child: Text(strings.cancel),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: Text(
+                        importActionLabel(context, ImportAction.replace),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+              if (confirmed != true || !context.mounted) return;
+            }
+            await ref
+                .read(importFlowProvider.notifier)
+                .apply(
+                  context,
+                  confirmedLocalMediaReplace: mediaReplace
+                      ? preflight.validatedPlan
+                      : null,
+                );
+          },
           onDone: () => Navigator.of(context).maybePop(),
         ),
       ],
@@ -251,6 +312,7 @@ class ImportReviewValidation extends StatelessWidget {
     required this.onApply,
     required this.onDone,
     this.previewPending = false,
+    this.progress,
   });
 
   final ImportPreflightResult preflight;
@@ -261,6 +323,7 @@ class ImportReviewValidation extends StatelessWidget {
   final VoidCallback onApply;
   final VoidCallback onDone;
   final bool previewPending;
+  final ImportProgressValue? progress;
 
   @override
   Widget build(BuildContext context) {
@@ -282,13 +345,8 @@ class ImportReviewValidation extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (previewPending) ...[
-          LinearProgressIndicator(
-            semanticsLabel: context.t.settings.data_and_storage.loading,
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(context.t.settings.data_and_storage.loading),
-          ),
+          ImportProgressIndicator(progress: progress),
+          const SizedBox(height: 8),
         ],
         if (preflight.warnings.isNotEmpty) ...[
           Text(
@@ -664,6 +722,71 @@ class _ProfileMappingTile extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class ImportProgressIndicator extends StatelessWidget {
+  const ImportProgressIndicator({super.key, required this.progress});
+
+  final ImportProgressValue? progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings =
+        context.t.settings.backup_and_restore.export_import.progress;
+    final phase = progress?.phase ?? ImportProgressPhase.opening;
+    final label = switch (phase) {
+      ImportProgressPhase.opening => strings.opening,
+      ImportProgressPhase.extracting => strings.extracting,
+      ImportProgressPhase.verifying => strings.verifying,
+      ImportProgressPhase.reading => strings.reading,
+      ImportProgressPhase.decoding => strings.decoding,
+      ImportProgressPhase.preparing => strings.preparing,
+      ImportProgressPhase.checkpoint => strings.checkpoint,
+      ImportProgressPhase.verifyingCheckpoint => strings.verifying_checkpoint,
+      ImportProgressPhase.saving => strings.saving,
+      ImportProgressPhase.removing => strings.removing,
+      ImportProgressPhase.memberships => strings.memberships,
+      ImportProgressPhase.writingGroup => strings.writing_group,
+      ImportProgressPhase.committing => strings.committing,
+      ImportProgressPhase.loadingLibrary => strings.loading_library,
+      ImportProgressPhase.preparingLibrary => strings.preparing_library,
+      ImportProgressPhase.indexingLibrary => strings.indexing_library,
+      ImportProgressPhase.publishingLibrary => strings.publishing_library,
+      ImportProgressPhase.restoring => strings.restoring,
+    };
+    final completed = progress?.completed ?? 0;
+    final total = progress?.total;
+    final fraction = total == null || total == 0 ? null : completed / total;
+    final detail = switch (phase) {
+      ImportProgressPhase.saving ||
+      ImportProgressPhase.removing ||
+      ImportProgressPhase.memberships ||
+      ImportProgressPhase.loadingLibrary when total != null => strings.count(
+        completed: completed,
+        total: total,
+      ),
+      _ =>
+        fraction == null
+            ? null
+            : strings.percent(percent: (fraction * 100).floor()),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label),
+        const SizedBox(height: 8),
+        LinearProgressIndicator(
+          value: total == 0 ? 1 : fraction,
+          semanticsLabel: label,
+        ),
+        if (detail != null) ...[
+          const SizedBox(height: 6),
+          Text(detail, textAlign: TextAlign.end),
+        ],
+      ],
     );
   }
 }

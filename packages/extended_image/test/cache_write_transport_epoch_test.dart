@@ -127,9 +127,21 @@ void main() {
               ).image;
               loading = _decode(image, []);
             }
+            final streamError = switch (cancelled) {
+              true => isA<DioException>().having(
+                (error) => error.type,
+                'type',
+                DioExceptionType.cancel,
+              ),
+              false => isA<FetchFailure>().having(
+                (error) => error.httpStatusCode,
+                'status',
+                404,
+              ),
+            };
             final checked = kind == 'preload'
                 ? loading
-                : expectLater(loading, throwsA(isA<StateError>()));
+                : expectLater(loading, throwsA(streamError));
             await adapter.started.future;
             if (cancelled) token.cancel('test cancellation');
             adapter.release.complete();

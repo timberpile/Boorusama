@@ -98,7 +98,10 @@ class _DownloadActivityScopeState extends ConsumerState<DownloadActivityScope> {
       ..listen(downloadNotificationTapProvider, (previous, current) {
         final value = current.valueOrNull;
         if (value == null) return;
-        if (value.startsWith('mitemite:')) return;
+        if (value.startsWith('mitemite:') ||
+            value == DownloadNotifications.autoBackupFailurePayload) {
+          return;
+        }
 
         if (value.startsWith('native:')) {
           final filter = value.substring('native:'.length);
@@ -161,6 +164,10 @@ class _DownloadActivityScopeState extends ConsumerState<DownloadActivityScope> {
     update = previous
         .then((_) async {
           await _permissionRequest;
+          if (!mounted ||
+              !ref.read(settingsProvider).downloadNotificationsEnabled) {
+            return;
+          }
           await _updateNotification(notifications, activity);
         })
         .catchError((Object _) {})
@@ -179,10 +186,12 @@ class _DownloadActivityScopeState extends ConsumerState<DownloadActivityScope> {
     final isIOS = ref.read(appPlatformProvider).isIOS;
     if (activity.kind == DownloadActivityKind.single) {
       if (activity.phase == DownloadActivityPhase.completed &&
-          activity.completionSource == DownloadCompletionSource.cache) {
+          (activity.ownsCompletionNotification ||
+              activity.completionSource == DownloadCompletionSource.cache)) {
         await notifications.showDownloadCompleteNotification(
           activity.label,
-          fromCache: true,
+          fromCache:
+              activity.completionSource == DownloadCompletionSource.cache,
         );
       } else if (activity.phase == DownloadActivityPhase.skipped &&
           activity.completionSource ==

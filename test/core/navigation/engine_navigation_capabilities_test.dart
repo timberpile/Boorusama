@@ -13,6 +13,7 @@ void main() {
     bool login = false,
     bool? canFavorite,
     int? userId,
+    bool rule34VideoSignedIn = false,
   }) {
     final config = BooruConfig.defaultConfig(
       booruType: type,
@@ -29,8 +30,43 @@ void main() {
       hasFavoritesBuilder: true,
       knownUserId: userId,
       knownShimmieFavorites: canFavorite,
+      rule34VideoSignedIn: rule34VideoSignedIn,
     );
   }
+
+  test('Rule34Video Favorites requires the exact profile session', () {
+    expect(
+      capabilities(BooruType.rule34video, login: true).favorites,
+      NavigationAvailability.requiresAccount,
+    );
+    expect(
+      capabilities(BooruType.rule34video, rule34VideoSignedIn: true).favorites,
+      NavigationAvailability.available,
+    );
+  });
+
+  test('Rule34Video account tools appear only with configured sign-in', () {
+    NavigationCatalog catalog({required bool configured}) =>
+        buildNavigationCatalog(
+          profilesInStoredOrder: [
+            capabilities(
+              BooruType.rule34video,
+              rule34VideoSignedIn: configured,
+            ),
+          ],
+          globalDefinitions: [],
+        );
+    expect(
+      catalog(configured: false).profileSections
+          .expand((section) => section.rows),
+      isEmpty,
+    );
+    expect(
+      catalog(configured: true).profileSections.single.rows
+          .map((row) => row.toolId),
+      ['rule34video.subscriptions', 'rule34video.playlists'],
+    );
+  });
 
   testWidgets(
     'Pixiv navigation uses Following independently of its page title',

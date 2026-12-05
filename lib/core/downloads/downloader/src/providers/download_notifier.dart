@@ -1,9 +1,20 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import '../../../../download_manager/providers.dart';
+import '../../../../download_manager/types.dart';
+import 'pending_downloads_provider.dart';
 import '../../../../bookmarks/src/providers/bookmark_hydration_provider.dart';
 import '../../../../configs/manage/providers.dart';
 import '../../../../content/content_access_provider.dart';
 import '../../../../http/client/coordination.dart';
 
 // Package imports:
+import 'package:cache_manager/cache_manager.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:foundation/foundation.dart';
 import 'package:i18n/i18n.dart';
@@ -12,15 +23,21 @@ import 'package:kurumi/material.dart';
 import 'package:oktoast/oktoast.dart';
 
 // Project imports:
+import '../../../../../foundation/filesystem.dart';
 import '../../../../../foundation/loggers.dart';
+import '../../../../../foundation/networking/network_provider.dart';
+import '../../../../boorus/booru/types.dart';
+import '../../../../http/client/providers.dart';
 import '../../../../../foundation/permissions.dart';
 import '../../../../../foundation/platform.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/network/providers.dart';
+import '../../../../configs/network/types.dart';
 import '../../../../ddos/handler/providers.dart';
 import '../../../../download_activity/activity.dart';
 import '../../../../http/client/types.dart';
 import '../../../../posts/post/providers.dart';
+import '../../../../posts/post/src/data/original_media_size.dart';
 import '../../../../posts/post/types.dart';
 import '../../../../router.dart';
 import '../../../../settings/types.dart';
@@ -74,8 +91,9 @@ class DownloadNotifier extends FamilyNotifier<void, DownloadNotifierParams> {
     String? postUrl,
     bool Function()? isCurrent,
   }) async {
-    if (arg.auth.anonymousReadScope != null || !(isCurrent?.call() ?? true))
+    if (arg.auth.anonymousReadScope != null || !(isCurrent?.call() ?? true)) {
       return null;
+    }
 
     final perm = await _getPermissionStatus();
     if (!(isCurrent?.call() ?? true)) return null;
@@ -107,11 +125,13 @@ class DownloadNotifier extends FamilyNotifier<void, DownloadNotifierParams> {
     int Function(Post)? indexOf,
     bool Function()? isCurrent,
   }) async {
-    if (arg.auth.anonymousReadScope != null || !(isCurrent?.call() ?? true))
+    if (arg.auth.anonymousReadScope != null || !(isCurrent?.call() ?? true)) {
       return;
+    }
 
     // ensure that the booru supports bulk download
-    if (!arg.canDownloadMultipleFiles()) {
+    if (arg.downloadFileUrlExtractor is ProtectedDownloadFileUrlExtractor ||
+        !arg.canDownloadMultipleFiles()) {
       final context = ref
           .read(appNavigationProvider)
           .navigatorKey
@@ -173,6 +193,11 @@ Future<DownloadTaskInfo?> _download(
   bool Function()? isCurrent,
 }) async {
   if (!(isCurrent?.call() ?? true)) return null;
+  final protectedExtractor = switch (params.downloadFileUrlExtractor) {
+    final ProtectedDownloadFileUrlExtractor extractor => extractor,
+    _ => null,
+  };
+  if (protectedExtractor != null && overrideUrl != null) return null;
   var downloadable = requestedPost;
   final requestedQuality =
       quality ??
@@ -193,10 +218,10 @@ Future<DownloadTaskInfo?> _download(
       bool current() =>
           (isCurrent?.call() ?? true) &&
           access != null &&
-          ref
+          (ref
                   .read(contentAccessContextProvider(access.key))
-                  ?.hasSameAuthorization(access) ==
-              true;
+                  ?.hasSameAuthorization(access) ??
+              false);
       if (current()) {
         final resolved = await runWithApiRequestContext(
           ApiRequestContext(canStart: current, canAdmit: current),
@@ -228,7 +253,7 @@ Future<DownloadTaskInfo?> _download(
       (downloadable.isRealbooru &&
           effectiveQuality == 'original' &&
           !downloadable.hasOriginalMedia);
-  final urlData = unavailable
+  final ordinaryUrlData = unavailable || protectedExtractor != null
       ? null
       : overrideUrl != null
       ? DownloadUrlData.urlOnly(overrideUrl, resolvedQuality: effectiveQuality)
@@ -239,34 +264,16 @@ Future<DownloadTaskInfo?> _download(
 
   if (!(isCurrent?.call() ?? true)) return null;
   if (fileNameBuilder == null) {
-    logger.error('Single Download', 'No file name builder found, aborting...');
+    logger.error('Download', 'No file name builder found, aborting...');
     // if (ref.context.mounted) {
     //   Kurumi.showErrorToast(ref.context, 'Download aborted, cannot create file name');
     // }
     return null;
   }
 
-  if (urlData == null || urlData.url.isEmpty) {
-    logger.error('Single Download', 'No download url found, aborting...');
-    final context = ref.read(appNavigationProvider).navigatorKey.currentContext;
-    final message =
-        (context?.t ?? Translations()).post.action.share_media_unavailable;
-    ref
-        .read(immediateDownloadActivitiesProvider.notifier)
-        .recordImmediateOutcome(
-          DownloadFailure(
-            GenericDownloadError(
-              savedPath: const None(),
-              fileName: downloadable.sitePostId ?? downloadable.id.toString(),
-              message: message,
-            ),
-          ),
-          label: downloadable.sitePostId ?? downloadable.id.toString(),
-          thumbnailUrl: downloadable.thumbnailImageUrl,
-        );
-    if (context != null && context.mounted) {
-      showDownloadErrorToast(context, message);
-    }
+  if (protectedExtractor == null &&
+      (ordinaryUrlData == null || ordinaryUrlData.url.isEmpty)) {
+    _showDownloadUnavailable(ref, logger, downloadable);
     return null;
   }
 
@@ -276,11 +283,28 @@ Future<DownloadTaskInfo?> _download(
         ref,
         params.settings.downloadNetworkPolicy,
       );
-  if (resolvedNetworkConstraint == null || !(isCurrent?.call() ?? true))
+  if (resolvedNetworkConstraint == null || !(isCurrent?.call() ?? true)) {
     return null;
+  }
 
   Future<DownloadTaskInfo?> download() async {
     if (!(isCurrent?.call() ?? true)) return null;
+    final prepared = protectedExtractor == null || unavailable
+        ? null
+        : await protectedExtractor.prepareProtectedDownload(
+            ref: ref,
+            post: downloadable,
+            quality: effectiveQuality,
+            constraint: resolvedNetworkConstraint,
+            isCurrent: () => isCurrent?.call() ?? true,
+          );
+    if (!(isCurrent?.call() ?? true)) return null;
+    final urlData = prepared?.source ?? ordinaryUrlData;
+    if (urlData == null || urlData.url.isEmpty) {
+      _showDownloadUnavailable(ref, logger, downloadable);
+      return null;
+    }
+    if (prepared != null && !prepared.transfer.isCurrent()) return null;
     final fileNameFuture = bulkMetadata != null
         ? fileNameBuilder.generateForBulkDownload(
             params.settings,
@@ -303,104 +327,188 @@ Future<DownloadTaskInfo?> _download(
     );
     if (!(isCurrent?.call() ?? true)) return null;
 
-    final network = ref.read(networkSettingsProvider(params.auth));
-    final request = network.resolveMedia(
-      urlData.url,
-      // Source-bound work carries an explicit actor guard. Ordinary extractor
-      // flows retain their existing destination-specific cookie contract.
-      sourceUrl: isCurrent == null ? null : params.auth.url,
-      headers: {
-        ...headers,
-        if (urlData.cookie != null)
-          AppHttpHeaders.cookieHeader: urlData.cookie!,
-      },
+    final request = prepared != null
+        ? MediaRequest.resolve(urlData.url, overrides: const [])
+        : ref
+              .read(networkSettingsProvider(params.auth))
+              .resolveMedia(
+                urlData.url,
+                // Source-bound work carries an explicit actor guard. Ordinary extractor
+                // flows retain their existing destination-specific cookie contract.
+                sourceUrl: isCurrent == null ? null : params.auth.url,
+                headers: {
+                  ...headers,
+                  if (urlData.cookie != null)
+                    AppHttpHeaders.cookieHeader: urlData.cookie!,
+                },
+              );
+    final destination = DownloadOptions.fromSettings(
+      params.settings,
+      config: downloadConfig,
+      customPath: downloadPath,
+      url: request.url,
+      filename: fileName,
     );
-    final bypassHeaders = await ref.read(
-      bypassDdosHeadersProvider(request.url).future,
-    );
-    if (!(isCurrent?.call() ?? true)) return null;
+    final profileId =
+        downloadable.origin.profileIdHint ??
+        params.settings.currentBooruConfigId;
+    final admissionId = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              profileId,
+              params.auth.computeHash(),
+              request.url,
+              destination.path,
+              fileName,
+              urlData.resolvedQuality ?? effectiveQuality,
+            ]),
+          ),
+        )
+        .toString();
+    final claims = ref.read(pendingDownloadsProvider);
+    if (!claims.claim(admissionId)) return null;
+    try {
+      final isNhentai = params.auth.booruType == BooruType.nhentai;
+      final bypassHeaders = isNhentai || prepared != null
+          ? const <String, String>{}
+          : await ref.read(bypassDdosHeadersProvider(request.url).future);
+      CompletedMediaTransfer? completedTransfer;
+      final protectedTransfer =
+          prepared?.transfer ??
+          (isNhentai
+              ? await _galleryDownloadTransfer(
+                  ref,
+                  downloadable,
+                  params.auth,
+                  request.url,
+                  resolvedNetworkConstraint,
+                  isCurrent,
+                  onTransfer: (value) => completedTransfer = value,
+                )
+              : null);
+      if (isNhentai && protectedTransfer == null) return null;
+      if (!(isCurrent?.call() ?? true) ||
+          !(protectedTransfer?.isCurrent() ?? true)) {
+        return null;
+      }
 
-    final result = await service.download(
-      DownloadOptions.fromSettings(
-        params.settings,
-        config: downloadConfig,
-        sidecar: params.settings.downloadSidecarFormat == SidecarFormat.off
-            ? null
-            : SidecarSnapshot.fromPost(
-                downloadable,
-                format: params.settings.downloadSidecarFormat,
-                quality: urlData.resolvedQuality ?? 'custom',
-                site: params.auth.url,
-                postUrl:
-                    postUrl ??
-                    ref
-                        .read(postLinkGeneratorProvider(params.auth))
-                        .getLink(downloadable),
-              ),
-        metadata: DownloaderMetadata(
-          mediaHostOverridden: request.overridden,
-          thumbnailUrl: downloadable.thumbnailImageUrl,
-          fileSize:
-              urlData.resolvedQuality == 'original' && downloadable.fileSize > 0
-              ? downloadable.fileSize
-              : null,
-          siteUrl: params.auth.url,
-          profileIconUrl: params.profileIconUrl,
-          group: group,
-          isVideo: downloadable.isVideo,
-        ),
-        url: request.url,
-        filename: fileName,
-        headers: {
-          ...request.headers,
-          ...bypassHeaders,
-          if (!request.overridden && urlData.cookie != null)
-            AppHttpHeaders.cookieHeader: urlData.cookie!,
-        },
-        customPath: downloadPath,
-        networkConstraint: resolvedNetworkConstraint,
-      ),
-    );
-
-    ref
-        .read(immediateDownloadActivitiesProvider.notifier)
-        .recordImmediateOutcome(
-          result,
-          label: fileName,
-          thumbnailUrl: downloadable.thumbnailImageUrl,
-        );
-
-    return switch (result) {
-      DownloadEnqueued(:final info) => () {
-        onStarted?.call();
-
-        return info;
-      }(),
-      DownloadCompleted(:final info) => () {
-        onStarted?.call();
-        return info;
-      }(),
-      DownloadSkipped(:final info) => () {
-        onStarted?.call();
-        return info;
-      }(),
-      final DownloadFailure e => () {
-        final cause = switch (e.error) {
-          HttpDownloadError(:final exception) => exception,
-          FileSystemDownloadError(:final error) => error,
-          final error => error,
-        };
-        logger.handledError(
-          'Single Download',
-          'save_media',
-          error: cause,
-          outcome: switch (e.error) {
-            FileSystemDownloadError(:final type) => type.name,
-            _ => 'download_failed',
+      final result = await service.download(
+        DownloadOptions.fromSettings(
+          params.settings,
+          config: downloadConfig,
+          sidecar: params.settings.downloadSidecarFormat == SidecarFormat.off
+              ? null
+              : SidecarSnapshot.fromPost(
+                  downloadable,
+                  format: params.settings.downloadSidecarFormat,
+                  quality: urlData.resolvedQuality ?? 'custom',
+                  site: params.auth.url,
+                  postUrl:
+                      (prepared == null ? postUrl : null) ??
+                      ref
+                          .read(postLinkGeneratorProvider(params.auth))
+                          .getLink(downloadable),
+                ),
+          metadata: DownloaderMetadata(
+            admissionId: admissionId,
+            mediaHostOverridden: request.overridden,
+            thumbnailUrl: downloadable.thumbnailImageUrl,
+            fileSize:
+                urlData.resolvedQuality == 'original' &&
+                    downloadable.fileSize > 0
+                ? downloadable.fileSize
+                : null,
+            siteUrl: params.auth.url,
+            profileIconUrl: params.profileIconUrl,
+            group: group,
+            isVideo: downloadable.isVideo,
+          ),
+          url: request.url,
+          filename: fileName,
+          protectedTransfer: protectedTransfer,
+          headers: {
+            ...request.headers,
+            ...bypassHeaders,
+            if (prepared == null &&
+                !request.overridden &&
+                urlData.cookie != null)
+              AppHttpHeaders.cookieHeader: urlData.cookie!,
           },
+          customPath: downloadPath,
+          networkConstraint: resolvedNetworkConstraint,
+        ),
+      );
+
+      if (result is DownloadCompleted &&
+          completedTransfer != null &&
+          (isCurrent?.call() ?? true) &&
+          (protectedTransfer?.isCurrent() ?? true)) {
+        final target = OriginalMediaTarget.fromPost(
+          downloadable,
+          params.auth,
+          profileId: profileId,
         );
-      }(),
-    };
+        if (target != null && target.acceptsUrl(request.url)) {
+          unawaited(
+            ref
+                .read(originalMediaSizesProvider.notifier)
+                .remember(target, target.sizeFromTransfer(completedTransfer)),
+          );
+        }
+      }
+      if (result case DownloadEnqueued(:final info)) {
+        final updates = ref
+            .read(downloadTaskUpdatesProvider)
+            .tasks
+            .values
+            .expand((items) => items);
+        final finished = updates.any(
+          (item) =>
+              item.task.taskId == info.id && isTerminalDownloadUpdate(item),
+        );
+        if (!finished) claims.observe(admissionId, info.id, terminal: false);
+      }
+      ref
+          .read(immediateDownloadActivitiesProvider.notifier)
+          .recordImmediateOutcome(
+            result,
+            label: fileName,
+            thumbnailUrl: downloadable.thumbnailImageUrl,
+          );
+
+      return switch (result) {
+        DownloadEnqueued(:final info) || DownloadCompleted(:final info) => () {
+          onStarted?.call();
+          if (info.metadataSkipped && bulkMetadata == null) {
+            _showMetadataSkippedToast(ref);
+          }
+          return info;
+        }(),
+        DownloadSkipped(:final info) => () {
+          onStarted?.call();
+          return info;
+        }(),
+        final DownloadFailure e => () {
+          final cause = switch (e.error) {
+            HttpDownloadError(:final exception) => exception,
+            FileSystemDownloadError(:final error) => error,
+            final error => error,
+          };
+          logger.handledError(
+            'Download',
+            'save_media',
+            error: cause,
+            outcome: switch (e.error) {
+              FileSystemDownloadError(:final type) => type.name,
+              _ => 'download_failed',
+            },
+          );
+        }(),
+      };
+    } finally {
+      claims.release(admissionId);
+    }
   }
 
   // Platform doesn't require permissions, just download it right away
@@ -411,7 +519,7 @@ Future<DownloadTaskInfo?> _download(
   if (permission == PermissionStatus.granted) {
     return download();
   } else {
-    logger.info('Single Download', 'Permission not granted, requesting...');
+    logger.info('Download', 'Permission not granted, requesting...');
     DownloadTaskInfo? info;
 
     await deviceStoragePermissionNotifier.requestPermission(
@@ -420,7 +528,7 @@ Future<DownloadTaskInfo?> _download(
           info = await download();
         } else {
           logger.info(
-            'Single Download',
+            'Download',
             'Storage permission request denied, aborting...',
           );
         }
@@ -429,6 +537,47 @@ Future<DownloadTaskInfo?> _download(
 
     return info;
   }
+}
+
+void _showDownloadUnavailable(Ref ref, Logger logger, Post post) {
+  logger.error('Download', 'No download url found, aborting...');
+  final context = ref.read(appNavigationProvider).navigatorKey.currentContext;
+  final message =
+      (context?.t ?? Translations()).post.action.share_media_unavailable;
+  final label = post.sitePostId ?? post.id.toString();
+  ref
+      .read(immediateDownloadActivitiesProvider.notifier)
+      .recordImmediateOutcome(
+        DownloadFailure(
+          GenericDownloadError(
+            savedPath: const None(),
+            fileName: label,
+            message: message,
+          ),
+        ),
+        label: label,
+        thumbnailUrl: post.thumbnailImageUrl,
+      );
+  showDownloadErrorToast(context, message);
+}
+
+var _metadataSkippedToastShown = false;
+
+void _showMetadataSkippedToast(Ref ref) {
+  if (_metadataSkippedToastShown) return;
+  final context = ref
+      .read(appNavigationProvider)
+      .navigatorKey
+      .currentState
+      ?.context;
+  if (context == null || !context.mounted) return;
+  _metadataSkippedToastShown = true;
+
+  Kurumi.showErrorToast(
+    context,
+    duration: const Duration(seconds: 6),
+    context.t.settings.download.sidecar.skipped_for_folder,
+  );
 }
 
 void showDownloadErrorToast(
@@ -476,5 +625,95 @@ void showBulkDownloadUnsupportErrorToast(BuildContext? context) {
     context,
     duration: const Duration(seconds: 3),
     'This booru does not support downloading multiple files',
+  );
+}
+
+Future<ProtectedDownloadTransfer?> _galleryDownloadTransfer(
+  Ref ref,
+  Post post,
+  BooruConfigAuth auth,
+  String url,
+  DownloadNetworkConstraint constraint,
+  bool Function()? isCurrent, {
+  required void Function(CompletedMediaTransfer?) onTransfer,
+}) async {
+  final profileId = post.origin.profileIdHint;
+  if (profileId == null) return null;
+  final access = ref.read(contentProfileAccessProvider(profileId));
+  if (access == null ||
+      access.config?.auth != auth ||
+      ![
+        post.originalImageUrl,
+        post.sampleImageUrl,
+        post.thumbnailImageUrl,
+      ].contains(url)) {
+    return null;
+  }
+  if (constraint.requiresWiFi) {
+    await ref.read(currentConnectivityProvider.future);
+  }
+  bool current() =>
+      (isCurrent?.call() ?? true) &&
+      identical(ref.read(contentAccessContextProvider(access.key)), access) &&
+      (!constraint.requiresWiFi ||
+          (ref
+                  .read(currentConnectivityProvider)
+                  .valueOrNull
+                  ?.contains(ConnectivityResult.wifi) ??
+              false));
+  if (!current()) return null;
+  final dio = ref.read(dioForWidgetProvider(auth));
+  final fs = ref.read(appFileSystemProvider);
+  return (
+    isCurrent: current,
+    write: (path) async {
+      final token = CancelToken();
+      final response = await runWithApiRequestContext(
+        ApiRequestContext(
+          requestClass: ApiRequestClass.userInitiated,
+          replaySafety: ApiReplaySafety.safeRead,
+          cancelToken: token,
+          canStart: current,
+          canAdmit: current,
+          allowCooldownRetry: false,
+        ),
+        () => dio.get<ResponseBody>(
+          url,
+          cancelToken: token,
+          options: Options(
+            responseType: ResponseType.stream,
+            followRedirects: false,
+            extra: const {apiMediaRequestKey: true},
+          ),
+        ),
+      );
+      final body = response.data;
+      final type = response.headers.value('content-type');
+      if (body == null ||
+          !(type?.startsWith('image/') ?? false) ||
+          !current()) {
+        await body?.stream.listen(null).cancel();
+        throw StateError('Gallery image unavailable');
+      }
+      final output = await fs.openWrite(path);
+      try {
+        await output.addStream(
+          body.stream.map((chunk) {
+            if (!current()) throw StateError('Gallery download access changed');
+            return chunk;
+          }),
+        );
+      } finally {
+        await output.close();
+        token.cancel();
+      }
+      final byteLength = await fs.fileSize(path);
+      if (byteLength == 0) {
+        throw StateError('Gallery image is empty');
+      }
+      if (current()) {
+        onTransfer(CompletedMediaTransfer.fromResponse(response, byteLength));
+      }
+    },
   );
 }

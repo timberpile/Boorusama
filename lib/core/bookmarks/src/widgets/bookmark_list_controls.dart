@@ -16,6 +16,7 @@ class BookmarkListControls extends ConsumerWidget {
     required this.count,
     this.view = const BookmarkView.all(),
     this.gridConfig,
+    this.mediaFilter,
     this.unavailableIndicator,
     this.seenFilter,
     super.key,
@@ -24,6 +25,7 @@ class BookmarkListControls extends ConsumerWidget {
   final int count;
   final BookmarkView view;
   final Widget? gridConfig;
+  final Widget? mediaFilter;
   final Widget? unavailableIndicator;
   final Widget? seenFilter;
 
@@ -39,6 +41,7 @@ class BookmarkListControls extends ConsumerWidget {
         children: [BookmarkSortButton(), BookmarkShuffleButton()],
       ),
       BookmarkBooruSourceUrlSelector(view: view),
+      ?mediaFilter,
     ];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),

@@ -70,7 +70,7 @@ class PostDetailsPageViewController extends ChangeNotifier {
     }
   }
 
-  bool detailsAvailable = true;
+  var detailsAvailable = true;
   bool get detailsPreferred => sheetState.value.isExpanded;
   bool get isExpanded => detailsAvailable && detailsPreferred;
 
@@ -165,6 +165,18 @@ class PostDetailsPageViewController extends ChangeNotifier {
   final cooldown = ValueNotifier(false);
   final keyboardShortcutsEnabled = ValueNotifier(true);
   final presentationProgress = ValueNotifier(0.0);
+  final videoGeometry = ValueNotifier<Map<int, Size>>(const {});
+
+  void setVideoAspectRatio(int index, double ratio) {
+    if (_disposed || !ratio.isFinite || ratio <= 0) return;
+    final size = Size(ratio, 1);
+    if (videoGeometry.value[index] == size) return;
+    videoGeometry.value = {
+      for (final entry in videoGeometry.value.entries)
+        if (retainsStateFor(entry.key)) entry.key: entry.value,
+      index: size,
+    };
+  }
 
   var previouslyForcedShowUIByDrag = false;
 
@@ -663,6 +675,7 @@ class PostDetailsPageViewController extends ChangeNotifier {
     bottomObstruction.dispose();
     keyboardShortcutsEnabled.dispose();
     presentationProgress.dispose();
+    videoGeometry.dispose();
 
     super.dispose();
   }

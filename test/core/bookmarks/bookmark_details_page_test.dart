@@ -3,11 +3,10 @@ import 'package:boorusama/core/bookmarks/src/providers/bookmark_read_access.dart
 import 'package:boorusama/core/cache/misc_data_store.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_scroll_view.dart';
-import 'package:boorusama/core/bookmarks/src/services/bookmark_read_projection.dart';
+import 'package:boorusama/core/bookmarks/src/services/bookmark_seen_projection.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_seen_filter.dart';
-import 'package:boorusama/core/backups/mitemite/reading_state.dart';
+import 'package:boorusama/core/backups/mitemite/seen_state.dart';
 import 'package:boorusama/core/backups/mitemite/protocol.dart';
-import 'package:boorusama/core/posts/listing/src/widgets/default_image_grid_item.dart';
 import 'package:scroll_to_index/scroll_to_index.dart';
 import 'package:boorusama/core/blacklists/providers.dart';
 import 'package:boorusama/core/blacklists/src/types/blacklisted_tag.dart';
@@ -57,7 +56,6 @@ import 'dart:io';
 
 // Flutter imports:
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/rendering.dart';
 
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -115,6 +113,8 @@ import 'package:boorusama/core/widgets/booru_menu_button_row.dart';
 import 'package:boorusama/foundation/loggers.dart';
 import 'package:boorusama/core/themes/colors/src/colors.dart';
 
+import '../../support/legacy_material_test_scope.dart';
+
 void main() {
   testWidgets(
     'received read filter preserves raw Post identity and resets empty results',
@@ -132,7 +132,7 @@ void main() {
         bookmarkIds: records.map((r) => r.id).toSet(),
       );
       final reading =
-          SyncGroupReadingState.empty(
+          SyncGroupSeenState.empty(
             SyncCollectionId(
               publisher: publisher,
               kind: 'bookmarks',
@@ -142,7 +142,7 @@ void main() {
             revision: 1,
             members: records.map(syncBookmarkMemberKey).toSet(),
           );
-      BookmarkLibraryState snapshot(SyncGroupReadingState read) =>
+      BookmarkLibraryState snapshot(SyncGroupSeenState read) =>
           BookmarkLibraryState(
             bookmarks: records,
             groups: [group],
@@ -204,7 +204,7 @@ void main() {
         tester.getSize(find.byKey(const ValueKey('bookmark-unseen-dot')).first),
         const Size(14, 14),
       );
-      var mixed = reading.markRead({
+      var mixed = reading.markSeen({
         syncBookmarkMemberKey(records.first),
         syncBookmarkMemberKey(records.last),
       });
@@ -236,7 +236,7 @@ void main() {
         findsNothing,
         reason: 'Preview owns the top-right during selection',
       );
-      mixed = mixed.markRead({syncBookmarkMemberKey(records[1])});
+      mixed = mixed.markSeen({syncBookmarkMemberKey(records[1])});
       notifier.publish(snapshot(mixed));
       // The normal empty-state Lottie loops. Rebuild the provider, then drain
       // the selection reconciliation notification instead of waiting for it.
@@ -660,13 +660,13 @@ void main() {
         parentId: 'root',
       );
       final state = BookmarkLibraryState(
-        bookmarks: [],
-        folders: [root, child],
+        bookmarks: const [],
+        folders: const [root, child],
         groups: [
           BookmarkGroup(
             id: '550e8400-e29b-41d4-a716-446655440099',
             name: 'Leaf // literal',
-            bookmarkIds: {},
+            bookmarkIds: const {},
             folderId: 'child',
           ),
         ],
@@ -677,12 +677,12 @@ void main() {
         _BookmarkViewerHarness(
           controller: controller,
           bookmarkNotifier: _CacheBookmarkNotifier(state),
-          home: MediaQuery(
-            data: const MediaQueryData(
+          home: const MediaQuery(
+            data: MediaQueryData(
               size: Size(320, 700),
               textScaler: TextScaler.linear(2),
             ),
-            child: const BookmarkGroupBrowserPage(),
+            child: BookmarkGroupBrowserPage(),
           ),
         ),
       );
@@ -769,9 +769,10 @@ void main() {
         expect(titleRect.bottom, lessThanOrEqualTo(24 + kToolbarHeight));
         expect(searchRect.top, 24 + kToolbarHeight);
         expect(titleRect.overlaps(searchRect), isFalse);
-        final appBar = find.byType(KurumiAppBar);
-        expect(tester.getSize(appBar).height, 24 + kToolbarHeight);
-        expect(tester.getRect(appBar).bottom, searchRect.top);
+        final appBar = tester.getRect(find.byType(KurumiAppBar));
+        expect(appBar.top, 24);
+        expect(appBar.height, kToolbarHeight);
+        expect(appBar.bottom, searchRect.top);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());
       },
@@ -1857,7 +1858,7 @@ class _BookmarkViewerHarness extends StatelessWidget {
           data: KurumiThemeData.fromMaterial(
             Theme.of(context).withBoorusamaColors(),
           ),
-          child: MaterialUiCompatibilityBridge(child: child!),
+          child: LegacyMaterialTestScope(child: child!),
         ),
         home:
             home ??

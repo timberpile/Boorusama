@@ -9,13 +9,14 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test(
-    'preload and real foreground provider share pending transport/write',
+    'a foreground viewer joining a preload receives the same bytes and evidence',
     () async {
       final cache = _Cache();
       final dio = Dio();
       final requested = Completer<void>();
       final response = Completer<void>();
       var calls = 0;
+      CompletedMediaTransfer? observedTransfer;
       dio.interceptors.add(
         InterceptorsWrapper(
           onRequest: (options, handler) async {
@@ -23,7 +24,15 @@ void main() {
             if (!requested.isCompleted) requested.complete();
             await response.future;
             handler.resolve(
-              Response<List<int>>(requestOptions: options, data: [1, 2, 3]),
+              Response<List<int>>(
+                requestOptions: options,
+                data: [1, 2, 3],
+                statusCode: 200,
+                headers: Headers.fromMap({
+                  'content-type': ['image/png'],
+                }),
+                extra: {effectiveMediaUriKey: options.uri},
+              ),
             );
           },
         ),
@@ -38,6 +47,7 @@ void main() {
         dio: dio,
         cache: true,
         cacheManager: cache,
+        onBytes: (_, transfer) => observedTransfer = transfer,
       ).getNetworkImageData();
       await cache.foregroundRead.future;
       response.complete();
@@ -45,6 +55,7 @@ void main() {
       await preload;
       expect(calls, 1);
       expect(cache.writes, 1);
+      expect(observedTransfer?.byteLength, 3);
       dio.close(force: true);
     },
   );
@@ -52,10 +63,10 @@ void main() {
     final cache = _Cache();
     final dio = Dio();
     final firstToken = CancelToken();
-    final response = Completer<Uint8List?>();
+    final response = Completer<SharedImageResult>();
     CancelToken? transport;
     var calls = 0;
-    Future<Uint8List?> read(CancelToken? token) => SharedImageRead.run(
+    Future<SharedImageResult> read(CancelToken? token) => SharedImageRead.run(
       dio: dio,
       manager: cache,
       key: 'key',
@@ -73,8 +84,8 @@ void main() {
     firstToken.cancel();
     await cancelled;
     expect(transport!.isCancelled, isFalse);
-    response.complete(Uint8List.fromList([1]));
-    expect(await second, [1]);
+    response.complete((bytes: Uint8List.fromList([1]), transfer: null));
+    expect((await second).bytes, [1]);
     expect(calls, 1);
   });
 }

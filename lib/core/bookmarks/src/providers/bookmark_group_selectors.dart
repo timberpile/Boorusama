@@ -5,6 +5,7 @@ import 'package:collection/collection.dart';
 import 'package:equatable/equatable.dart';
 
 // Project imports:
+import '../../../local_media/local_media_reference.dart';
 import '../types/bookmark.dart';
 import '../types/bookmark_library_state.dart';
 import '../types/bookmark_record_fields.dart';
@@ -24,25 +25,39 @@ enum BookmarkSortType {
 }
 
 /// Transfer omits local-only sourceUrl, so imported records use portable origins.
-String? bookmarkSourceHost(PostBookmark bookmark) {
-  for (final source in [bookmark.sourceUrl, bookmark.post.origin.sourceHost]) {
-    final uri = Uri.tryParse(
-      source.contains('://') ? source : 'https://$source',
-    );
-    if (uri != null && uri.host.isNotEmpty) return uri.host.toLowerCase();
-  }
-  return null;
+String? bookmarkSourceHost(PostBookmark bookmark) =>
+    bookmark.post.booruData is LocalMediaPostData
+    ? LocalMediaReference.namespace
+    : _bookmarkSourceHostFromUrl(bookmark.sourceUrl) ??
+          _bookmarkSourceHostFromUrl(bookmark.post.origin.sourceHost);
+
+/// Pixiv artwork links use the web host and Pixiv profiles use the apex host.
+/// Group these hosts in the source filter without changing persisted identities.
+String canonicalBookmarkSourceHost(String host) => switch (host.toLowerCase()) {
+  'pixiv.net' || 'www.pixiv.net' => 'pixiv.net',
+  _ => host,
+};
+
+String? _bookmarkSourceHostFromUrl(String source) {
+  final host = Uri.tryParse(
+    source.contains('://') ? source : 'https://$source',
+  )?.host.toLowerCase();
+  return host == null || host.isEmpty
+      ? null
+      : canonicalBookmarkSourceHost(host);
 }
 
 /// The source picker supplies hosts, independent of URL paths and ports.
 bool bookmarkSourceMatchesHost(String source, String selectedHost) {
-  final uri = Uri.tryParse(source.contains('://') ? source : 'https://$source');
+  if (source == LocalMediaReference.namespace ||
+      selectedHost == LocalMediaReference.namespace) {
+    return source == selectedHost;
+  }
+  final host = _bookmarkSourceHostFromUrl(source);
   final target = selectedHost.contains('://')
-      ? Uri.tryParse(selectedHost)?.host
-      : selectedHost;
-  return uri != null &&
-      uri.host.isNotEmpty &&
-      uri.host.toLowerCase() == target?.toLowerCase();
+      ? _bookmarkSourceHostFromUrl(selectedHost)
+      : canonicalBookmarkSourceHost(selectedHost.toLowerCase());
+  return host != null && host == target;
 }
 
 /// Resolve dates once before sorting, rather than scanning groups in every
@@ -67,8 +82,10 @@ Map<int, DateTime>? bookmarkMembershipDates({
   }
   final dates = <int, DateTime>{};
   for (final group in state.groups) {
-    if (view.kind == BookmarkViewKind.all && state.mirrors.isReceived(group.id))
+    if (view.kind == BookmarkViewKind.all &&
+        state.mirrors.isReceived(group.id)) {
       continue;
+    }
     for (final id in group.bookmarkIds) {
       final date =
           group.addedAt[id] ??
@@ -267,8 +284,11 @@ List<PostBookmark> filterBookmarks({
   if (sortType != BookmarkSortType.random) return sorted;
   final activeShuffleState = shuffleState?.seed != null
       ? shuffleState!
-      : const BookmarkShuffleState().withNewShuffle();
-  return activeShuffleState.applyShuffleToList(sorted);
+      : BookmarkShuffleState.sessionDefault;
+  return activeShuffleState.applyShuffleToList(
+    sorted,
+    key: (item) => ('post', item.localId).toString(),
+  );
 }
 
 /// The same source/tag scope without sorting or shuffling, for summary counts.

@@ -66,6 +66,7 @@ class ImagePreloader {
             cacheKey,
           );
           try {
+            CompletedMediaTransfer? transfer;
             final bytes = await ImageFetcher.fetchImageBytes(
               url: url,
               dio: dio,
@@ -73,9 +74,12 @@ class ImagePreloader {
               fetchStrategy: fetchStrategy,
               cancelToken: sharedToken,
               printError: enableLogging,
+              onBytes: (_, value) => transfer = value,
             );
-            if (!sharedToken.isCancelled) await write.save(bytes);
-            return bytes;
+            if (!sharedToken.isCancelled) {
+              await write.save(bytes, transfer: transfer);
+            }
+            return (bytes: bytes, transfer: transfer);
           } finally {
             await write.abort();
           }

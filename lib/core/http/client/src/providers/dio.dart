@@ -87,6 +87,7 @@ Dio newDio({
     DioProtectionInterceptor(
       protectionHandler: options.ddosProtectionHandler,
       dio: dio,
+      protocolOverridden: options.networkProtocolInfo.customProtocol != null,
     ),
   );
 
@@ -109,6 +110,13 @@ HttpClientAdapter _createHttpClientAdapter({
     logger: logger,
     userAgent: userAgent,
     skipCertificateVerification: skipCertificateVerification,
+  );
+
+  logger?.info(
+    'Network',
+    'Adapter inputs protocol=${protocolInfo?.customProtocol?.name ?? 'auto'} '
+        'detected=${protocolInfo?.detectedProtocol?.name ?? 'unknown'} '
+        'cronetAvailable=${protocolInfo?.platform.cronetAvailable ?? false}',
   );
 
   return switch (config) {
@@ -161,12 +169,17 @@ HttpClientAdapter _createNativeAdapter(String? userAgent, Logger? logger) {
   try {
     logger?.info('Network', 'Using native adapter');
     return newNativeAdapter(userAgent: userAgent);
-  } catch (e) {
-    logger?.warn(
+  } catch (error, stackTrace) {
+    final fallback = _createDefaultAdapter(logger, false);
+    logger?.handledError(
       'Network',
-      'Native adapter failed, falling back to default: $e',
+      'create_native_adapter',
+      error: error,
+      stackTrace: stackTrace,
+      outcome: 'default_adapter_selected',
+      level: LogLevel.warning,
     );
-    return _createDefaultAdapter(logger, false);
+    return fallback;
   }
 }
 
@@ -174,12 +187,17 @@ HttpClientAdapter _createWinHttpAdapter(String? userAgent, Logger? logger) {
   try {
     logger?.info('Network', 'Using Windows WinHTTP adapter');
     return newWinHttpAdapter(userAgent: userAgent);
-  } catch (e) {
-    logger?.warn(
+  } catch (error, stackTrace) {
+    final fallback = _createDefaultAdapter(logger, false);
+    logger?.handledError(
       'Network',
-      'WinHTTP adapter failed, falling back to default: $e',
+      'create_winhttp_adapter',
+      error: error,
+      stackTrace: stackTrace,
+      outcome: 'default_adapter_selected',
+      level: LogLevel.warning,
     );
-    return _createDefaultAdapter(logger, false);
+    return fallback;
   }
 }
 

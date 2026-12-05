@@ -4,6 +4,8 @@ import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../../../core/configs/config/providers.dart';
+import '../../../../../core/configs/config/types.dart';
+import '../../../../../core/posts/details_parts/src/toolbars/viewer_toolbar_profile_actions.dart';
 import '../../../../../core/posts/details/types.dart';
 import '../../../../../core/posts/details_parts/widgets.dart';
 import '../../../../../core/posts/favorites/widgets.dart';
@@ -12,6 +14,21 @@ import '../../../../../core/posts/favorites/types.dart';
 import '../../../configs/providers.dart';
 import '../../../favorites/providers.dart';
 import '../../../moebooru.dart';
+
+ViewerToolbarProfileActions moebooruViewerToolbarActions(
+  Ref ref,
+  BooruConfig profile,
+) {
+  final auth = profile.auth;
+  return ref.watch(moebooruProvider).supportsFavorite(auth.url)
+      ? standardViewerToolbarActions(
+          ref,
+          auth,
+          favorite: ref.watch(moebooruLoginDetailsProvider(auth)).hasLogin(),
+          visibleCount: 4,
+        )
+      : standardViewerToolbarActions(ref, auth);
+}
 
 class MoebooruPostDetailsActionToolbar extends ConsumerWidget {
   const MoebooruPostDetailsActionToolbar({
@@ -55,8 +72,9 @@ class _Toolbar<T extends Post> extends ConsumerWidget {
     Future<void> addFavorite() =>
         repository.addToFavorites(post.id).then((value) {
           if (value == AddFavoriteStatus.success ||
-              value == AddFavoriteStatus.alreadyExists)
+              value == AddFavoriteStatus.alreadyExists) {
             notifier.clear();
+          }
         });
     Future<void> removeFavorite() =>
         repository.removeFromFavorites(post.id).then((value) {

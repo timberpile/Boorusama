@@ -12,7 +12,9 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:foundation/performance.dart';
 import 'package:kurumi/material.dart';
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../../../../foundation/data_mutation_coordinator.dart';
@@ -22,7 +24,14 @@ import '../../../../foundation/utils/file_utils.dart';
 import '../../../configs/config/types.dart';
 import '../../../configs/manage/providers.dart';
 import '../../../bookmarks/providers.dart';
+import '../../../bookmarks/src/data/hive/factory.dart';
+import '../../../bookmarks/src/data/hive/repository.dart';
 import '../../../bookmarks/types.dart';
+import '../../../boorus/engine/providers.dart';
+import '../../../content/providers.dart';
+import '../../../local_media/local_media_library.dart';
+import '../../../local_media/local_media_models.dart';
+import '../../../local_media/local_media_providers.dart';
 import '../../../posts/post/types.dart';
 import '../../../search/following_topics/providers.dart';
 import '../../preparation/version_checking.dart';
@@ -31,6 +40,8 @@ import '../../sources/bookmark_backup_schema.dart';
 import '../../utils/data_converter.dart';
 import '../../sources/bookmark_import_planner.dart';
 import '../../sources/bookmark_import_service.dart';
+import '../../sources/bookmark_transfer_database.dart';
+import '../../sources/bookmark_transfer_import.dart';
 import '../../sources/topic_feed_backup_data.dart';
 import '../../sources/topic_feed_import_service.dart';
 import '../../sources/following_topic_backup_data.dart';
@@ -44,7 +55,9 @@ import '../../utils/backup_utils.dart';
 import '../models/export_selection.dart';
 import '../models/import_action.dart';
 import '../package/staged_export_package.dart';
+import '../package/bookmark_transfer_format.dart';
 import '../sources/profile_export_sanitizer.dart';
+import '../sources/export_selection_ids.dart';
 import 'import_coordinator.dart';
 import 'collection_import_action.dart';
 import 'import_item_labels.dart';
@@ -54,9 +67,13 @@ import 'import_source_durability.dart';
 import 'import_journal.dart';
 import 'import_plan.dart';
 import 'import_planner.dart';
+import 'import_progress.dart';
+import '../../../bookmarks/src/services/bookmark_library_service.dart';
 import 'import_preflight.dart';
+import 'import_recovery_gate.dart';
 import 'import_transaction.dart';
 import 'legacy_import_stager.dart';
+import 'local_media_transaction_source.dart';
 import 'profile_import_projection.dart';
 import 'bookmark_profile_dependency.dart';
 import 'bookmark_profile_mapping.dart';
@@ -85,7 +102,10 @@ final class ImportFlowState {
     this.bookmarkRefreshFailed = false,
     this.planRefreshed = false,
     this.previewPending = false,
+    this.progress,
     this.error,
+    this.localMediaItems,
+    this.canCancelLocalMedia = false,
   });
 
   const ImportFlowState.initial() : this(status: ImportFlowStatus.idle);
@@ -105,7 +125,10 @@ final class ImportFlowState {
   final bool bookmarkRefreshFailed;
   final bool planRefreshed;
   final bool previewPending;
+  final ImportProgressValue? progress;
   final Object? error;
+  final int? localMediaItems;
+  final bool canCancelLocalMedia;
 
   ImportFlowState copyWith({
     ImportFlowStatus? status,
@@ -123,7 +146,10 @@ final class ImportFlowState {
     bool? bookmarkRefreshFailed,
     bool? planRefreshed,
     bool? previewPending,
+    ImportProgressValue? progress,
     Object? error,
+    int? localMediaItems,
+    bool? canCancelLocalMedia,
   }) => ImportFlowState(
     status: status ?? this.status,
     proposed: proposed ?? this.proposed,
@@ -141,13 +167,17 @@ final class ImportFlowState {
     bookmarkRefreshFailed: bookmarkRefreshFailed ?? this.bookmarkRefreshFailed,
     planRefreshed: planRefreshed ?? this.planRefreshed,
     previewPending: previewPending ?? this.previewPending,
+    progress: progress ?? this.progress,
     error: error,
+    localMediaItems: localMediaItems ?? this.localMediaItems,
+    canCancelLocalMedia: canCancelLocalMedia ?? this.canCancelLocalMedia,
   );
 }
 
 final importPackageStagerProvider = Provider<LegacyImportStager>((ref) {
   return LegacyImportStager(
     fs: ref.watch(appFileSystemProvider),
+    allowLocalMedia: ref.watch(localMediaAvailableProvider),
     sources: [
       for (final source in ref.watch(exportImportSourcesProvider))
         LegacyImportSourceDescriptor(
@@ -170,6 +200,8 @@ final importCoordinatorProvider = Provider<ImportCoordinator>(
 class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
   StagedExportPackage? _package;
   Map<String, PackageTransactionSource> _sources = const {};
+  LocalMediaPackagePreview? _localMedia;
+  LocalMediaCancellation? _localMediaCancellation;
   var _warningsAcknowledged = false;
   var _availableBytes = 1 << 62;
   var _stagingBytes = 0;
@@ -190,6 +222,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
   ImportFlowState build() {
     ref.onDispose(() {
       _disposed = true;
+      _localMediaCancellation?.cancel();
       _planningRevision++;
       final package = _package;
       if (package != null) unawaited(package.dispose());
@@ -197,13 +230,55 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
     return const ImportFlowState.initial();
   }
 
-  Future<void> load(String path) => _load(path);
+  Future<void> load(String path) =>
+      state.status == ImportFlowStatus.importing ? Future.value() : _load(path);
 
-  Future<void> _load(String? path) async {
+  Future<void> loadOwnedInput(
+    String path,
+    Future<void> Function() disposeInput,
+  ) async {
+    var retained = false;
+    try {
+      if (state.status != ImportFlowStatus.importing) {
+        await load(path);
+        final package = _package;
+        if (package?.localMedia?.archive.path == path) {
+          retained = package!.retainInput(disposeInput);
+        }
+      }
+    } finally {
+      if (!retained) await disposeInput();
+    }
+  }
+
+  void cancelLocalMediaRestore() {
+    if (state.canCancelLocalMedia) _localMediaCancellation?.cancel();
+  }
+
+  ImportProgress _progress(int revision) => ImportProgress(
+    (value) {
+      if (!_disposed && revision == _planningRevision) {
+        state = state.copyWith(progress: value);
+      }
+    },
+    cancelled: () => _disposed || revision != _planningRevision,
+  );
+
+  Future<void> _load(String? path) {
     final revision = ++_planningRevision;
     _completedPreflight = null;
     final previous = path == null ? state.resolved : null;
     state = const ImportFlowState(status: ImportFlowStatus.checking);
+    return _progress(revision)
+        .run(() => _loadPackage(path, previous, revision));
+  }
+
+  Future<void> _loadPackage(
+    String? path,
+    ResolvedImportPlan? previous,
+    int revision,
+  ) async {
+    ImportProgress.current?.show(ImportProgressPhase.opening);
     try {
       final StagedExportPackage package;
       if (path == null) {
@@ -218,6 +293,14 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         return;
       }
       _package = package;
+      if ((path, _sources['bookmarks']?.streamedBookmarks) case (
+        null,
+        final stale?,
+      )) {
+        final fs = ref.read(appFileSystemProvider);
+        await fs.deleteFileIfExists(stale.incoming.path);
+        await fs.deleteFileIfExists(stale.previous.path);
+      }
       _stagingBytes = package.manifest.sources.fold(
         0,
         (total, source) =>
@@ -242,6 +325,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         ))
           descriptor.id: descriptor,
       };
+      LocalMediaPackagePreview? localMedia;
       final wrappers = <String, PackageTransactionSource>{};
       final planning = <ImportSourcePlanningInput>[];
       final preflightSnapshots = <SourcePreflightSnapshot>[];
@@ -249,8 +333,10 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
       final itemPresentations = <String, ImportItemPresentationResult>{};
       var alreadyPresentSearches = 0;
       final unsupportedSourceIssues = <ImportPlanIssue>[];
+      final full = package.manifest.preset == ExportSelectionMode.full;
       var containsCredentials = package.manifest.containsCredentials ?? false;
       for (final manifest in package.manifest.sources) {
+        if (manifest.id == localMediaBackupSourceId) continue;
         final source = registry.getSource(manifest.id);
         if (source == null) {
           planning.add(
@@ -270,22 +356,63 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
           );
           continue;
         }
-        if (manifest.parts.length != 1) {
+        final streamedParts = bookmarkTransferParts(manifest);
+        if (streamedParts == null && manifest.parts.length != 1) {
           throw FormatException(
             'Source ${manifest.id} has an unsupported part layout',
           );
         }
-        final incomingPath = package.pathFor(manifest.parts.single.path);
+        final BookmarkTransferImport? streamed;
+        if (streamedParts != null) {
+          final serial = const Uuid().v4();
+          final incoming = BookmarkTransferDatabase(
+            p.join(package.directoryPath, 'bookmarks-$serial.sqlite'),
+          );
+          final codec =
+              ((source as JsonBackupSource).handler as BookmarkBackupCodec)
+                  .records;
+          await incoming.stage(
+            package: package,
+            parts: streamedParts,
+            codec: codec,
+            cancelled: () => _disposed || revision != _planningRevision,
+          );
+          if (_disposed || revision != _planningRevision) return;
+          final incomingBytes = await ref
+              .read(appFileSystemProvider)
+              .fileSize(incoming.path);
+          if (_disposed || revision != _planningRevision) return;
+          _stagingBytes += incomingBytes;
+          streamed = BookmarkTransferImport(
+            incoming: incoming,
+            previous: BookmarkTransferDatabase(
+              p.join(package.directoryPath, 'preimage-$serial.sqlite'),
+            ),
+            codec: codec,
+          );
+        } else {
+          streamed = null;
+        }
+        final incomingPath = streamed == null
+            ? package.pathFor(manifest.parts.single.path)
+            : null;
         final wrapper = PackageTransactionSource(
           source: source,
           incomingPath: incomingPath,
           fs: ref.read(appFileSystemProvider),
           ref: ref,
           credentialsIncluded: package.manifest.containsCredentials ?? false,
+          streamedBookmarks: streamed,
+          preparationCancelled: () =>
+              _disposed || revision != _planningRevision,
         );
-        await wrapper.prepare(null);
+        if (streamed == null) {
+          await wrapper.prepare(null);
+        } else {
+          await package.read(() => wrapper.prepare(null));
+        }
         if (_disposed || revision != _planningRevision) return;
-        if (manifest.id == 'bookmarks') {
+        if (manifest.id == 'bookmarks' && streamed == null) {
           // Provider initialization can run in a different zone and acquire
           // this same coordinator. Finish cold storage/library startup before
           // holding the lock while snapshot getters await those providers.
@@ -301,52 +428,64 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         containsCredentials = containsCredentials || actualCredentials;
         wrapper.credentialsIncluded =
             wrapper.credentialsIncluded || actualCredentials;
-        final capturedRevision = await _withDataLock(() async {
+        Future<String> capture() => _withDataLock(() async {
           await wrapper.captureLocalSnapshot();
           await wrapper.measureRollback();
           return wrapper.revisionToken();
-        }, bookmarks: manifest.id == 'bookmarks');
+        }, bookmarks: manifest.id == 'bookmarks' && streamed == null);
+        final capturedRevision = streamed == null
+            ? await capture()
+            : await package.read(capture);
         if (_disposed || revision != _planningRevision) return;
         final itemPresentation = importItemPresentation(
           manifest.id,
           wrapper.preparedData,
+          bookmarkHasUngrouped: wrapper.streamedHasUngrouped,
         );
         itemLabels.addAll(itemPresentation.labels);
         itemPresentations[manifest.id] = itemPresentation;
         final selection =
             manifest.selection ?? ExportNodeSelection.all(manifest.id);
-        final integrityIssues = const ImportSourceIntegrityValidator().validate(
-          sourceId: manifest.id,
-          packageSchemaVersion: manifest.schemaVersion,
-          // The export catalog omits legacy feeds when none exist locally.
-          // The registered import decoder still accepts those packages.
-          supportedSchemaVersion:
-              sourcesById[manifest.id]?.schemaVersion ??
-              switch (source) {
-                final JsonBackupSource json => json.version,
-                _ => throw StateError(
-                  'No schema version registered for ${source.id}',
-                ),
-              },
-          selection: selection,
-          itemRecommendations: manifest.itemRecommendedActions,
-          data: wrapper.preparedData,
-        );
-        if (actualCredentials &&
-            package.manifest.containsCredentials == false) {
-          integrityIssues.add(
+        final integrityIssues = [
+          ...const ImportSourceIntegrityValidator().validate(
+            sourceId: manifest.id,
+            packageSchemaVersion: manifest.schemaVersion,
+            // The export catalog omits legacy feeds when none exist locally.
+            // The registered import decoder still accepts those packages.
+            supportedSchemaVersion:
+                sourcesById[manifest.id]?.schemaVersion ??
+                switch (source) {
+                  final JsonBackupSource json => json.version,
+                  _ => throw StateError(
+                    'No schema version registered for ${source.id}',
+                  ),
+                },
+            selection: selection,
+            itemRecommendations: manifest.itemRecommendedActions,
+            data: wrapper.preparedData,
+            bookmarkMembershipCounts: wrapper.streamedMembershipCounts,
+            bookmarkHasUngrouped: wrapper.streamedHasUngrouped,
+          ),
+          if (actualCredentials &&
+              package.manifest.containsCredentials == false)
             ImportPlanIssue(
               code: 'credential_flag_mismatch',
               sourceId: manifest.id,
             ),
-          );
-        }
+        ];
         final descriptor = descriptors[manifest.id];
         final isCollection = switch (wrapper.preparedData) {
           BookmarkBackupData() || FollowingTopicBackupData() => true,
           TopicFeedBackupData() when descriptor == null => true,
+          List<BooruConfig>() when full => true,
           _ => descriptor?.isCollection ?? false,
         };
+        // Released full-package writers explicitly declare an all selection.
+        // A full preset alone cannot prove that an individual source is complete.
+        final selectionComplete =
+            selection.kind == ExportNodeSelectionKind.all &&
+            (!full || (manifest.selection != null && integrityIssues.isEmpty));
+        final skipIncompleteValue = full && !selectionComplete && !isCollection;
         final localIds = switch (wrapper._localSnapshot) {
           final BookmarkImportLocalSnapshot local => {
             for (final group in local.groups) 'group:${group.id}',
@@ -361,7 +500,28 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
           },
           _ => descriptor?.childIds ?? const <String>{},
         };
-        final incomingIds = _incomingItemIds(wrapper.preparedData, selection);
+        final data = wrapper.preparedData;
+        final partialBookmarkSelection =
+            data is BookmarkBackupData &&
+                selection.kind == ExportNodeSelectionKind.explicit &&
+                data.groups.every((group) => group.id != null)
+            ? ExportNodeSelection.explicit('bookmarks', {
+                for (final key in selection.childIds)
+                  if (data.legacyFolderGroupIds[ExportSelectionIds.bookmarkFolderId(
+                        key,
+                      )]
+                      case final id?)
+                    ExportSelectionIds.bookmarkGroup(id)
+                  else
+                    key,
+              })
+            : null;
+        final incomingIds = streamed != null || partialBookmarkSelection != null
+            ? importedItemIds(
+                data,
+                bookmarkHasUngrouped: wrapper.streamedHasUngrouped,
+              )
+            : _incomingItemIds(data, selection);
         final alreadyPresentSearchIds = <String>{};
         if ((wrapper.preparedData, wrapper._localSnapshot) case (
           final FollowingTopicBackupData data,
@@ -382,8 +542,6 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
               searches: local.searches,
               organization: local.organization,
               usedIds: usedIds,
-              folderActions: const {},
-              restoreHierarchy: false,
               importFolderName: Translations().folders.imported_searches,
             );
             if (match != null) {
@@ -393,10 +551,24 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
           }
           alreadyPresentSearches += alreadyPresentSearchIds.length;
         }
+        // A partial backup includes empty ancestor definitions for placement.
+        // Only explicitly exported memberships may replace a local group's members.
+        final selectionOnlyAncestors = partialBookmarkSelection == null
+            ? const <String>{}
+            : incomingIds.difference(
+                partialBookmarkSelection.resolve(itemPresentation.descriptor),
+              );
+        final mergeOnly = {
+          if (manifest.id == 'bookmarks') ...[
+            'group:$defaultBookmarkGroupId',
+            'ungrouped',
+            ...selectionOnlyAncestors.where(localIds.contains),
+          ],
+        };
         final items = switch (wrapper.preparedData) {
           final List<BooruConfig> profiles => _profilePlanningItems(
             profiles,
-            wrapper._localSnapshot as List<BooruConfig>,
+            wrapper._localSnapshot! as List<BooruConfig>,
             manifest.itemRecommendedActions,
           ),
           _ => [
@@ -408,25 +580,16 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
                   id: itemId,
                   matchingItemId: localIds.contains(itemId) ? itemId : null,
                   compatibleTargetIds: localIds.difference({itemId}),
-                  recommendedAction:
-                      manifest.id == 'bookmarks' &&
-                          (itemId == 'group:$defaultBookmarkGroupId' ||
-                              itemId == 'ungrouped')
+                  recommendedAction: mergeOnly.contains(itemId)
                       ? ImportAction.merge
                       : manifest.itemRecommendedActions[itemId],
-                  availableActions:
-                      manifest.id == 'bookmarks' &&
-                          (itemId == 'group:$defaultBookmarkGroupId' ||
-                              itemId == 'ungrouped')
+                  availableActions: mergeOnly.contains(itemId)
                       ? const {ImportAction.merge, ImportAction.skip}
                       : manifest.id == followingTopicsBackupSourceId &&
                             itemId.startsWith('search:')
                       ? const {ImportAction.copy, ImportAction.skip}
                       : null,
-                  fallbackAction:
-                      manifest.id == 'bookmarks' &&
-                          (itemId == 'group:$defaultBookmarkGroupId' ||
-                              itemId == 'ungrouped')
+                  fallbackAction: mergeOnly.contains(itemId)
                       ? ImportAction.merge
                       : manifest.id == followingTopicsBackupSourceId &&
                             itemId.startsWith('search:')
@@ -441,8 +604,14 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
             kind: isCollection
                 ? ImportSourceKind.collection
                 : ImportSourceKind.value,
-            selectionComplete: selection.kind == ExportNodeSelectionKind.all,
-            recommendedAction: manifest.recommendedAction,
+            selectionComplete: selectionComplete,
+            recommendedAction:
+                manifest.recommendedAction ??
+                (full && selectionComplete ? ImportAction.replace : null),
+            availableActions: skipIncompleteValue
+                ? const {ImportAction.skip}
+                : null,
+            fallbackAction: skipIncompleteValue ? ImportAction.skip : null,
             items: items,
           ),
         );
@@ -463,6 +632,35 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
                       itemId: profile.id,
                     ),
             ],
+          ),
+        );
+      }
+      if (package.localMedia case final media?) {
+        final library = await ref.read(localMediaLibraryProvider.future);
+        if (_disposed || revision != _planningRevision) return;
+        if (library == null) throw StateError('Local Media is unavailable');
+        final revisionToken = library.backupRevision;
+        final incomingDatabaseBytes = await media.database.length();
+        final preview = await library.previewBackupRestore(media.inventory);
+        if (_disposed || revision != _planningRevision) return;
+        localMedia = LocalMediaPackagePreview(
+          library: library,
+          package: media,
+          preview: preview,
+          revision: revisionToken,
+          localDatabaseBytes: library.backupDatabaseBytes,
+          incomingDatabaseBytes: incomingDatabaseBytes,
+        );
+        planning.add(
+          const ImportSourcePlanningInput(
+            id: localMediaBackupSourceId,
+            kind: ImportSourceKind.value,
+            recommendedAction: ImportAction.merge,
+            availableActions: {
+              ImportAction.merge,
+              ImportAction.replace,
+              ImportAction.skip,
+            },
           ),
         );
       }
@@ -495,6 +693,7 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         );
       }
       if (_disposed || revision != _planningRevision) return;
+      _localMedia = localMedia;
       _sources = wrappers;
       _preflightSnapshots = preflightSnapshots;
       final planned = const ImportPlanner().plan(planning);
@@ -517,7 +716,8 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
               errors: planned.errors,
             );
       final resolved = _retainImportChoices(proposed, previous);
-      final dependencies = _profileDependencies(resolved);
+      final dependencies = await _profileDependencies(resolved);
+      if (_disposed || revision != _planningRevision) return;
       final completed = await _preflightWithDependencies(
         proposed,
         resolved,
@@ -542,8 +742,13 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
         createdAt: package.manifest.createdAt,
         exporterVersion: package.manifest.appVersion,
         containsCredentials: containsCredentials,
+        localMediaItems: _localMedia?.package.inventory.entries.length,
       );
     } catch (error, stackTrace) {
+      if (_disposed || revision != _planningRevision) return;
+      final failedPackage = _package;
+      _package = null;
+      await failedPackage?.dispose();
       if (_disposed || revision != _planningRevision) return;
       ref
           .read(loggerProvider)
@@ -559,15 +764,18 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
   }
 
   void replaceSource(ResolvedImportSource source) {
+    if (state.status != ImportFlowStatus.review) return;
     final resolved = state.resolved?.replaceSource(source);
     if (state.proposed == null ||
         resolved == null ||
-        resolved == state.resolved)
+        resolved == state.resolved) {
       return;
+    }
     _schedulePreview(resolved);
   }
 
   void chooseProfileMapping(ProfileSiteKey key, String profileId) {
+    if (state.status != ImportFlowStatus.review) return;
     if (_profileChoices[key] == profileId) return;
     _profileChoices[key] = profileId;
     final resolved = state.resolved;
@@ -590,8 +798,20 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
 
   Future<void> _replan(ResolvedImportPlan resolved, int revision) async {
     if (_disposed || revision != _planningRevision) return;
+    final package = _package!;
+    await package.read(
+      () => _progress(revision).run(() => _refreshPreview(resolved, revision)),
+    );
+  }
+
+  Future<void> _refreshPreview(
+    ResolvedImportPlan resolved,
+    int revision,
+  ) async {
+    ImportProgress.current?.show(ImportProgressPhase.preparing);
     try {
-      final dependencies = _profileDependencies(resolved);
+      final dependencies = await _profileDependencies(resolved);
+      if (_disposed || revision != _planningRevision) return;
       final completed = await _preflightWithDependencies(
         state.proposed!,
         resolved,
@@ -665,22 +885,73 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
       ? ref.read(bookmarkProvider.notifier).runWithLibrary(operation)
       : ref.read(dataMutationCoordinatorProvider).runExclusive(operation);
 
-  Future<void> apply(BuildContext? context) async {
-    if (state.previewPending) return;
+  Future<void> apply(
+    BuildContext? context, {
+    ValidatedImportPlan? confirmedLocalMediaReplace,
+  }) => _progress(_planningRevision).run(
+    () => _apply(context, confirmedLocalMediaReplace),
+  );
+
+  Future<void> _apply(
+    BuildContext? context,
+    ValidatedImportPlan? confirmedLocalMediaReplace,
+  ) async {
+    if (state.status != ImportFlowStatus.review || state.previewPending) return;
     final validated = state.preflight?.validatedPlan;
     if (validated == null) return;
-    state = state.copyWith(status: ImportFlowStatus.importing);
+    final streamed = _sources['bookmarks']?.streamedBookmarks != null;
+    final appliesBookmarks = validated.plan.sources.any(
+      (source) =>
+          source.id == 'bookmarks' && source.action != ImportAction.skip,
+    );
+    final mediaChoice = validated.plan.sources
+        .where(
+          (source) => source.id == localMediaBackupSourceId,
+        )
+        .firstOrNull
+        ?.action;
+    if (mediaChoice == ImportAction.replace &&
+        validated != confirmedLocalMediaReplace) {
+      return;
+    }
+    final keepAlive = ref.keepAlive();
+    final appliesMedia =
+        mediaChoice == ImportAction.merge ||
+        mediaChoice == ImportAction.replace;
+    final media = appliesMedia ? _localMedia! : null;
+    final cancellation = appliesMedia ? LocalMediaCancellation() : null;
+    _localMediaCancellation = cancellation;
+    state = state.copyWith(
+      status: ImportFlowStatus.importing,
+      canCancelLocalMedia: appliesMedia,
+    );
+    ImportProgress.current?.show(ImportProgressPhase.checkpoint);
     try {
       await _withDataLock(
         () async {
           for (final sourcePlan in validated.plan.sources) {
             if (sourcePlan.action != ImportAction.skip) {
-              await _sources[sourcePlan.id]!.prepare(context);
+              await _sources[sourcePlan.id]?.prepare(context);
             }
           }
           final fs = ref.read(appFileSystemProvider);
           final root = await fs.getAppStoragePath();
-          await ref
+          final transactions = <String, ImportTransactionSource>{..._sources};
+          if (media != null) {
+            transactions[localMediaBackupSourceId] =
+                LocalMediaTransactionSource(
+                  library: media.library,
+                  package: media.package,
+                  mode: mediaChoice == ImportAction.replace
+                      ? LocalMediaRestoreMode.replace
+                      : LocalMediaRestoreMode.merge,
+                  cancellation: cancellation!,
+                  onPrepared: () {
+                    state = state.copyWith(canCancelLocalMedia: false);
+                  },
+                );
+          }
+          Future<void> commit() => ref
               .read(importCoordinatorProvider)
               .apply(
                 plan: validated,
@@ -691,19 +962,53 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
                   ),
                   fs: fs,
                 ),
-                sources: Map.unmodifiable(_sources),
+                sources: Map.unmodifiable(transactions),
               );
+          Future<void> applyPackage() async {
+            if (media == null) {
+              await commit();
+              return;
+            }
+            await media.library.withBackupLock(() async {
+              if (media.library.backupRevision != media.revision) {
+                throw const StaleImportPlanException({
+                  localMediaBackupSourceId,
+                });
+              }
+              await commit();
+              media.library.notifyBackupRestore(
+                replaced: mediaChoice == ImportAction.replace,
+              );
+            });
+          }
+
+          if (streamed && appliesBookmarks) {
+            await performanceRecorder.measureAsync(
+              PerfOperation.bookmarkTransferApply,
+              applyPackage,
+            );
+          } else {
+            await applyPackage();
+          }
           for (final sourcePlan in validated.plan.sources) {
-            if (sourcePlan.action != ImportAction.skip) {
-              await _sources[sourcePlan.id]!.restart();
+            if (sourcePlan.action != ImportAction.skip &&
+                !(streamed && sourcePlan.id == 'bookmarks')) {
+              await _sources[sourcePlan.id]?.restart();
             }
           }
         },
-        bookmarks: validated.plan.sources.any(
-          (source) =>
-              source.id == 'bookmarks' && source.action != ImportAction.skip,
-        ),
+        bookmarks: appliesBookmarks && !streamed,
       );
+      if (appliesBookmarks && streamed) {
+        await performanceRecorder.measureAsync(
+          PerfOperation.bookmarkTransferRefresh,
+          _sources['bookmarks']!.restart,
+        );
+      }
+      if (streamed || _package?.localMedia != null) {
+        await _package?.dispose();
+        _package = null;
+      }
       state = state.copyWith(
         status: ImportFlowStatus.complete,
         bookmarkRefreshFailed:
@@ -734,7 +1039,29 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
           );
         }
       }
-      state = state.copyWith(status: ImportFlowStatus.error, error: error);
+      if (error is LocalMediaCancelled) {
+        state = state.copyWith(
+          status: ImportFlowStatus.review,
+          canCancelLocalMedia: false,
+        );
+        await _load(null);
+        return;
+      }
+      state = state.copyWith(
+        status: ImportFlowStatus.error,
+        error: error,
+        canCancelLocalMedia: false,
+      );
+      if (streamed || _package?.localMedia != null) {
+        await _package?.dispose();
+        _package = null;
+        if (error is ImportRollbackException) {
+          ref.invalidate(importRecoveryProvider);
+        }
+      }
+    } finally {
+      _localMediaCancellation = null;
+      keepAlive.close();
     }
   }
 
@@ -767,16 +1094,22 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
     final resolvedById = {
       for (final source in resolved.sources) source.id: source,
     };
+    final sources = _sources;
+    final package = _package!;
+    Future<PlannedChangeSummary?> project(ResolvedImportSource resolution) {
+      final source = sources[resolution.id]!;
+      return source.streamedBookmarks == null
+          ? source.plannedChanges(resolution)
+          : package.read(() => source.plannedChanges(resolution));
+    }
+
     final snapshots = [
       for (final snapshot in _preflightSnapshots)
         SourcePreflightSnapshot(
           sourceId: snapshot.sourceId,
           revisionToken: snapshot.revisionToken,
           summary: switch (resolvedById[snapshot.sourceId]) {
-            final resolution? =>
-              await _sources[snapshot.sourceId]!.plannedChanges(
-                resolution,
-              ),
+            final resolution? => await project(resolution),
             null => snapshot.summary,
           },
           warnings: snapshot.warnings,
@@ -789,6 +1122,8 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
       resolved: resolved,
       sources: [
         ...snapshots,
+        if (_localMedia case final media?)
+          media.project(resolvedById[localMediaBackupSourceId]!.action),
         if (dependencies.errors.isNotEmpty)
           SourcePreflightSnapshot(
             sourceId: 'profile_dependencies',
@@ -802,7 +1137,10 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
     );
   }
 
-  ProfileDependencyPlan _profileDependencies(ResolvedImportPlan resolved) {
+  Future<ProfileDependencyPlan> _profileDependencies(
+    ResolvedImportPlan resolved,
+  ) async {
+    ImportProgress.current?.show(ImportProgressPhase.preparing);
     dependencyPlanningRuns++;
     final resolvedById = {
       for (final source in resolved.sources) source.id: source,
@@ -821,10 +1159,19 @@ class ImportFlowNotifier extends AutoDisposeNotifier<ImportFlowState> {
           .add(sourceId);
     }
 
-    if ((_sources['bookmarks']?.preparedData, resolvedById['bookmarks']) case (
-      final BookmarkBackupData data,
-      final resolution?,
-    )) {
+    if ((_sources['bookmarks']?.streamedBookmarks, resolvedById['bookmarks'])
+        case (final streamed?, final resolution?)) {
+      optionalReferences.addAll(
+        await _package!.read(() => streamed.profileReferences(resolution)),
+      );
+      if (ImportProgress.current?.cancelled ?? false) {
+        throw const FormatException('Import preview was superseded');
+      }
+    } else if ((_sources['bookmarks']?.preparedData, resolvedById['bookmarks'])
+        case (
+          final BookmarkBackupData data,
+          final resolution?,
+        )) {
       for (final record in selectedProfileRecords(data, resolution)) {
         optionalReferences.add(bookmarkRecordProfileReference(record));
       }
@@ -1004,14 +1351,17 @@ ResolvedImportPlan _retainImportChoices(
                 final old = oldSources[source.id]?.items
                     .where((old) => old.id == item.id)
                     .firstOrNull;
-                if (old == null || !item.availableActions.contains(old.action))
+                if (old == null ||
+                    !item.availableActions.contains(old.action)) {
                   return defaults.sources[index].items[itemIndex];
+                }
                 final targetRequired =
                     old.action == ImportAction.mergeIntoTarget ||
                     item.targetRequiredActions.contains(old.action);
                 if (targetRequired &&
-                    !item.compatibleTargetIds.contains(old.targetId))
+                    !item.compatibleTargetIds.contains(old.targetId)) {
                   return defaults.sources[index].items[itemIndex];
+                }
                 return old;
               })(),
           ],
@@ -1028,6 +1378,8 @@ final class PackageTransactionSource implements ImportTransactionSource {
     required this.ref,
     required this.credentialsIncluded,
     this.recoverReleasedBookmarks,
+    this.streamedBookmarks,
+    this.preparationCancelled,
   });
 
   final BackupDataSource source;
@@ -1035,7 +1387,10 @@ final class PackageTransactionSource implements ImportTransactionSource {
   final AppFileSystem fs;
   final Ref ref;
   final Future<bool> Function(BookmarkBackupData)? recoverReleasedBookmarks;
+  final BookmarkTransferImport? streamedBookmarks;
+  final bool Function()? preparationCancelled;
   var _restoredBeforeBookmarkActivation = false;
+  var _streamedRollbackSynced = false;
   bool credentialsIncluded;
   Map<ProfileReferenceKey, String> profileMappings = const {};
   Set<ProfileReferenceKey> explicitBookmarkProfileMappings = const {};
@@ -1046,13 +1401,36 @@ final class PackageTransactionSource implements ImportTransactionSource {
   SearchRuntimeSnapshot? _searchRuntimeSnapshot;
   var preflightRollbackBytes = 0;
   var bookmarkRefreshFailed = false;
+  BookmarkBackupData? _streamedMetadata;
+  bool? streamedHasUngrouped;
+  Map<String, int>? streamedMembershipCounts;
 
-  Object? get preparedData => _preparation?.preparedData;
+  Object? get preparedData => _streamedMetadata ?? _preparation?.preparedData;
+
+  Future<BookmarkHiveRepository> _transferStore() async {
+    final repository = await ref.read(bookmarkRepoProvider.future);
+    if (repository is! BookmarkHiveRepository) {
+      throw StateError('Streamed Bookmark imports require the Hive repository');
+    }
+    return repository;
+  }
 
   @override
   String get id => source.id;
 
   Future<void> prepare(BuildContext? context) async {
+    if (streamedBookmarks case final streamed?) {
+      if (_streamedMetadata != null) return;
+      // Initialize in this zone before the source-wide coordinator is taken.
+      await _transferStore();
+      final metadata = await runImportWorker(
+        streamed.incoming.readReviewMetadata,
+      );
+      _streamedMetadata = metadata.groups;
+      streamedHasUngrouped = metadata.hasUngrouped;
+      streamedMembershipCounts = metadata.counts;
+      return;
+    }
     final capability = source.capabilities.file;
     if (capability == null) {
       throw StateError('Source $id cannot import files');
@@ -1068,6 +1446,23 @@ final class PackageTransactionSource implements ImportTransactionSource {
   Future<void> captureLocalSnapshot() async {
     _projectionKey = null;
     _projection = null;
+    if (streamedBookmarks case final streamed?) {
+      final store = await _transferStore();
+      await streamed.previous.capture(
+        store,
+        streamed.codec,
+        cancelled: preparationCancelled ?? () => false,
+      );
+      final db = streamed.previous.open(preimage: true);
+      try {
+        _localSnapshot = BookmarkImportLocalSnapshot(
+          groups: BookmarkTransferDatabase.groupDefinitions(db),
+        );
+      } finally {
+        db.close();
+      }
+      return;
+    }
     switch (id) {
       case 'profiles':
         _localSnapshot = (await ref.read(booruConfigRepoProvider).getAll())
@@ -1150,11 +1545,23 @@ final class PackageTransactionSource implements ImportTransactionSource {
     final copies = Map<String, String>.unmodifiable(copyProfileIds);
     final key = [resolution, mappings, explicit, copies];
     if (const DeepCollectionEquality().equals(_projectionKey, key) &&
-        _projection != null)
+        _projection != null) {
       return _projection!;
+    }
     _projectionKey = key;
     _projection = null;
     projectionRuns++;
+    if (streamedBookmarks case final streamed?) {
+      return _projection = () async {
+        final store = await _transferStore();
+        return streamed.plan(
+          resolution: resolution,
+          mappings: mappings,
+          explicitMappings: explicit,
+          receivedGroupIds: (await store.readMirrorState()).owners.keys.toSet(),
+        );
+      }();
+    }
     final task = _ImportProjectionTask(
       id: id,
       local: _localSnapshot,
@@ -1177,6 +1584,9 @@ final class PackageTransactionSource implements ImportTransactionSource {
 
   @override
   Future<String> revisionToken() async {
+    if (streamedBookmarks != null) {
+      return (await (await _transferStore()).readRevision()).toString();
+    }
     final digest = switch (source) {
       final JsonBackupSource jsonSource => sha256.convert(
         utf8.encode(await jsonSource.encodeRevisionSnapshot()),
@@ -1195,6 +1605,10 @@ final class PackageTransactionSource implements ImportTransactionSource {
   }
 
   Future<void> measureRollback() async {
+    if (streamedBookmarks case final streamed?) {
+      preflightRollbackBytes = await fs.fileSize(streamed.previous.path);
+      return;
+    }
     if (_isSearchRuntimeSource) {
       final snapshot = await _captureSearchRuntimeSnapshot();
       preflightRollbackBytes = utf8
@@ -1218,6 +1632,34 @@ final class PackageTransactionSource implements ImportTransactionSource {
 
   @override
   Future<void> captureRollback(String outputPath) async {
+    if (streamedBookmarks case final streamed?) {
+      final progress = ImportProgress.current;
+      final input = streamed.previous.path;
+      if (progress == null) {
+        await fs.copyFile(input, outputPath);
+        return;
+      }
+      final total = await fs.fileSize(input);
+      var copied = 0;
+      progress.show(ImportProgressPhase.checkpoint, total: total);
+      final sink = await fs.openWrite(outputPath);
+      try {
+        await sink.addStream(
+          fs.openRead(input).map((bytes) {
+            copied += bytes.length;
+            progress.show(
+              ImportProgressPhase.checkpoint,
+              completed: copied,
+              total: total,
+            );
+            return bytes;
+          }),
+        );
+      } finally {
+        await sink.close();
+      }
+      return;
+    }
     if (_isSearchRuntimeSource) {
       final repository = await ref.read(
         followingTopicRepositoryProvider.future,
@@ -1250,6 +1692,11 @@ final class PackageTransactionSource implements ImportTransactionSource {
 
   @override
   Future<void> durableSync() async {
+    if (_streamedRollbackSynced) return;
+    if (streamedBookmarks != null) {
+      await (await _transferStore()).durableSync();
+      return;
+    }
     if (id == 'bookmarks' && !_restoredBeforeBookmarkActivation) {
       await unifiedBookmarkStorage(
         await ref.read(bookmarkProvider.notifier).bookmarkRepository,
@@ -1268,6 +1715,17 @@ final class PackageTransactionSource implements ImportTransactionSource {
 
   @override
   Future<void> apply(ResolvedImportSource plan) async {
+    if (streamedBookmarks case final streamed?) {
+      final store = await _transferStore();
+      await streamed.plan(
+        resolution: plan,
+        mappings: profileMappings,
+        explicitMappings: explicitBookmarkProfileMappings,
+        receivedGroupIds: (await store.readMirrorState()).owners.keys.toSet(),
+        applyTo: store,
+      );
+      return;
+    }
     final preparedData = _preparation?.preparedData;
     if (id == 'profiles' && preparedData is List<BooruConfig>) {
       await _applyProfiles(preparedData, plan);
@@ -1484,7 +1942,7 @@ final class PackageTransactionSource implements ImportTransactionSource {
         groupRepository: groupRepository,
         imageUrlResolver: resolver,
       );
-      if (rollbackBookmarkVersion == kBookmarksBackupVersion) {
+      if (isNestedBookmarkBackup(rollbackBookmarkVersion)) {
         await service.restoreLocalSnapshot(data);
       } else {
         await service.replace(data);
@@ -1570,8 +2028,7 @@ final class PackageTransactionSource implements ImportTransactionSource {
     if (store != null && groupRepository is UnifiedBookmarkOrganization) return;
     final mappedByIdentity = {
       for (final bookmark in selected.bookmarks)
-        if (bookmark.post.origin.profileIdHint case final hint?)
-          bookmark.transferIdentity: hint,
+        bookmark.transferIdentity: ?bookmark.post.origin.profileIdHint,
     };
     for (final bookmark in await bookmarkRepository.getAllBookmarksOrThrow(
       imageUrlResolver: resolver,
@@ -1611,6 +2068,35 @@ final class PackageTransactionSource implements ImportTransactionSource {
 
   @override
   Future<void> restore(String rollbackPath) async {
+    if (id == 'bookmarks' && await _isStreamedRollback(rollbackPath)) {
+      final previous = BookmarkTransferDatabase(rollbackPath);
+      final codec =
+          ((source as JsonBackupSource).handler as BookmarkBackupCodec).records;
+      if (streamedBookmarks != null) {
+        await BookmarkTransferImport.restore(
+          previous,
+          codec,
+          await _transferStore(),
+        );
+      } else {
+        final factory = ref.read(bookmarkRepositoryFactoryProvider);
+        if (factory is! HiveBookmarkRepositoryFactory) {
+          throw StateError('Streamed Bookmark recovery requires Hive');
+        }
+        final registry = ref.read(booruEngineRegistryProvider);
+        await factory.recoverTransfer(
+          postDataCodec: (type) => registry.getPostCapability(type)?.codec,
+          storage: BookmarkStorageContext(
+            coordinator: ref.read(dataMutationCoordinatorProvider),
+            groupMetadataCodec: ref.read(groupMetadataCodecProvider),
+          ),
+          restore: (store) =>
+              BookmarkTransferImport.restore(previous, codec, store),
+        );
+        _streamedRollbackSynced = true;
+      }
+      return;
+    }
     if (_isSearchRuntimeSource) {
       final snapshot = const SearchRuntimeSnapshotCodec().decode(
         await fs.readString(rollbackPath),
@@ -1681,12 +2167,43 @@ final class PackageTransactionSource implements ImportTransactionSource {
   bool get _isSearchRuntimeSource =>
       id == followingTopicsBackupSourceId || id == topicFeedsBackupSourceId;
 
+  Future<bool> _isStreamedRollback(String path) async {
+    final header = await fs
+        .openRead(path, end: 16)
+        .expand((bytes) => bytes)
+        .toList();
+    return ascii.decode(header, allowInvalid: true) == 'SQLite format 3\x00';
+  }
+
   Future<void> restart() async {
     await _preparation?.restartApp?.call();
     if (id != 'bookmarks') return;
     bookmarkRefreshFailed = false;
     try {
-      await ref.read(bookmarkProvider.notifier).refresh();
+      final progress = ImportProgress.current;
+      final notifier = ref.read(bookmarkProvider.notifier);
+      if (progress != null) {
+        await notifier.refreshWithProgress((phase, completed, total) {
+          progress.show(
+            switch (phase) {
+              BookmarkLibraryLoadPhase.reading =>
+                ImportProgressPhase.loadingLibrary,
+              BookmarkLibraryLoadPhase.preparing =>
+                ImportProgressPhase.preparingLibrary,
+              BookmarkLibraryLoadPhase.indexing =>
+                ImportProgressPhase.indexingLibrary,
+              BookmarkLibraryLoadPhase.publishing =>
+                ImportProgressPhase.publishingLibrary,
+            },
+            completed: completed,
+            total: total,
+          );
+        });
+      } else if (streamedBookmarks != null) {
+        await notifier.refreshWithProgress();
+      } else {
+        await notifier.refresh();
+      }
     } catch (_) {
       bookmarkRefreshFailed = true;
     }

@@ -67,7 +67,11 @@ void main() {
       expect(fs.writes.keys, [
         p.join('/synthetic-diagnostics', 'boorusama_crash.txt'),
       ]);
-      expect(fs.writes.values.single, contains('controlled bootstrap failure'));
+      expect(fs.writes.values.single, contains('error=StateError'));
+      expect(
+        fs.writes.values.single,
+        isNot(contains('controlled bootstrap failure')),
+      );
       expect(fs.writes.values.single, contains('synthetic boot log'));
       expect(fs.flushed, isTrue);
       expect(find.text('Crash report saved'), findsOneWidget);
@@ -157,7 +161,7 @@ class _RecordingFileSystem extends IoFileSystem {
   _RecordingFileSystem({this.fail = false});
   final bool fail;
   final writes = <String, String>{};
-  bool flushed = false;
+  var flushed = false;
   @override
   Future<void> writeString(
     String path,

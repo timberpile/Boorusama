@@ -11,14 +11,13 @@ import '../types/write_log_status.dart';
 
 Future<WriteLogStatus> writeLogs(
   AppFileSystem fs,
-  List<LogData> logs, {
-  Map<String, String> context = const {},
-}) async => switch (await tryGetDownloadDirectory(fs)) {
+  String Function() buildReport,
+) async => switch (await tryGetDownloadDirectory(fs)) {
   DownloadDirectoryFailure(:final message) => WriteLogFailure(
     message ?? 'Failed to get download directory',
   ),
   DownloadDirectorySuccess(:final path) => WriteLogSuccess(
-    await writeDebugLogsToFilePath(fs, path, logs, context: context),
+    await _writeReport(fs, path, buildReport()),
   ),
 };
 
@@ -27,9 +26,19 @@ Future<String> writeDebugLogsToFilePath(
   String directoryPath,
   List<LogData> logs, {
   Map<String, String> context = const {},
-}) async {
-  final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-  final filePath = p.join(directoryPath, 'boorusama_logs_$timestamp.txt');
-  await fs.writeString(filePath, formatLogs(logs, context: context));
+}) => _writeReport(fs, directoryPath, formatLogs(logs, context: context));
+
+Future<String> _writeReport(
+  AppFileSystem fs,
+  String directoryPath,
+  String report,
+) async {
+  final now = DateTime.now();
+  final timestamp = DateFormat('yyyyMMdd_HHmmss_SSS').format(now);
+  final filePath = p.join(
+    directoryPath,
+    'boorusama_logs_${timestamp}_${now.microsecond}.txt',
+  );
+  await fs.writeString(filePath, report);
   return filePath;
 }

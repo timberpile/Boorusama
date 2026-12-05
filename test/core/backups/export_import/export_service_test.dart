@@ -64,6 +64,7 @@ void main() {
       expect(staged.manifest.containsCredentials, isTrue);
       for (final source in staged.manifest.sources) {
         expect(source.selection, ExportNodeSelection.all(source.id));
+        expect(source.recommendedAction, ImportAction.replace);
       }
       for (final source in sources.cast<_FakeSource>()) {
         expect(source.lastRequest!.includeCredentials, isTrue);

@@ -1,14 +1,16 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../../../../foundation/clipboard.dart';
 import '../../../../foundation/filesystem.dart';
 
-const kExportClipboardPrefix = 'BOORUSAMA-EXPORT:1\n';
+const _exportClipboardHeader = 'BOORUSAMA-EXPORT:1';
+const kExportClipboardPrefix = '$_exportClipboardHeader\n';
+const _exportClipboardCrLfPrefix = '$_exportClipboardHeader\r\n';
 const kExportClipboardMaxEncodedBytes = 1024 * 1024;
 
 abstract interface class ExportClipboardPort {
-  Future<void> write(String value);
-  Future<bool> containsExport();
+  Future<void> write(String value, {required bool sensitive});
   Future<String?> read();
 }
 
@@ -16,14 +18,14 @@ final class AppExportClipboardPort implements ExportClipboardPort {
   const AppExportClipboardPort();
 
   @override
-  Future<bool> containsExport() => AppClipboard.containsExport();
-
-  @override
   Future<String?> read() => AppClipboard.pasteExport();
 
   @override
-  Future<void> write(String value) => AppClipboard.copyExport(value);
+  Future<void> write(String value, {required bool sensitive}) =>
+      AppClipboard.copyExport(value, sensitive: sensitive);
 }
+
+enum ExportClipboardCopyResult { copied, cancelled, tooLarge, failed }
 
 final class ExportClipboardService {
   const ExportClipboardService({required this.fs, required this.clipboard});
@@ -31,49 +33,97 @@ final class ExportClipboardService {
   final AppFileSystem fs;
   final ExportClipboardPort clipboard;
 
-  Future<bool> canCopy(
+  Future<bool> canCopy(String packagePath) async =>
+      _fitsClipboard(await fs.fileSize(packagePath));
+
+  Future<ExportClipboardCopyResult> copy(
     String packagePath, {
     required bool containsCredentials,
+    required Future<bool> Function() confirmSensitiveCopy,
+    bool Function()? canWrite,
   }) async {
-    if (containsCredentials) return false;
-    final bytes = await fs.fileSize(packagePath);
+    try {
+      if (!await canCopy(packagePath)) {
+        return ExportClipboardCopyResult.tooLarge;
+      }
+      if (containsCredentials && !await confirmSensitiveCopy()) {
+        return ExportClipboardCopyResult.cancelled;
+      }
+      final bytes = await fs.readBytes(packagePath);
+      if (!_fitsClipboard(bytes.length)) {
+        return ExportClipboardCopyResult.tooLarge;
+      }
+      if (canWrite?.call() == false) {
+        return ExportClipboardCopyResult.cancelled;
+      }
+      await clipboard.write(
+        '$kExportClipboardPrefix${base64Encode(bytes)}',
+        sensitive: containsCredentials,
+      );
+      return ExportClipboardCopyResult.copied;
+    } catch (_) {
+      // Clipboard exceptions can contain the attempted payload.
+      return ExportClipboardCopyResult.failed;
+    }
+  }
+
+  bool _fitsClipboard(int bytes) =>
+      ((bytes + 2) ~/ 3) * 4 + kExportClipboardPrefix.length <=
+      kExportClipboardMaxEncodedBytes;
+
+  Future<String?> readText() => clipboard.read();
+
+  Future<ClipboardExportFile> importTextToTemporaryFile(String text) async {
+    final trimmed = text.trimLeft();
+    final prefixLength = switch (trimmed) {
+      _ when trimmed.startsWith(kExportClipboardPrefix) =>
+        kExportClipboardPrefix.length,
+      _ when trimmed.startsWith(_exportClipboardCrLfPrefix) =>
+        _exportClipboardCrLfPrefix.length,
+      _ => 0,
+    };
+    if (prefixLength == 0 && trimmed.startsWith('BOORUSAMA-EXPORT')) {
+      throw ExportTextError.unsupportedVersion;
+    }
+    final encoded = trimmed.substring(prefixLength).trim();
     final encodedLength =
-        ((bytes + 2) ~/ 3) * 4 + kExportClipboardPrefix.length;
-    return encodedLength <= kExportClipboardMaxEncodedBytes;
-  }
-
-  Future<void> copy(
-    String packagePath, {
-    required bool containsCredentials,
-  }) async {
-    if (!await canCopy(
-      packagePath,
-      containsCredentials: containsCredentials,
-    )) {
-      throw StateError('Export cannot be copied to the clipboard');
+        encoded.length +
+        (prefixLength == 0 ? 0 : kExportClipboardPrefix.length);
+    if (encodedLength > kExportClipboardMaxEncodedBytes) {
+      throw ExportTextError.tooLarge;
     }
-    final encoded = base64Encode(await fs.readBytes(packagePath));
-    await clipboard.write('$kExportClipboardPrefix$encoded');
-  }
+    if (encoded.isEmpty) throw ExportTextError.empty;
+    // Dart's decoder also accepts URI escapes, which are outside Base64.
+    if (encoded.contains('%')) throw ExportTextError.invalidBase64;
 
-  Future<bool> detect() => clipboard.containsExport();
-
-  Future<ClipboardExportFile> importToTemporaryFile() async {
-    final value = await clipboard.read();
-    if (value == null || !value.startsWith(kExportClipboardPrefix)) {
-      throw const FormatException('Clipboard does not contain an export');
+    final Uint8List bytes;
+    try {
+      bytes = base64Decode(encoded);
+    } on FormatException {
+      throw ExportTextError.invalidBase64;
     }
-    final encoded = value.substring(kExportClipboardPrefix.length).trim();
-    if (encoded.length + kExportClipboardPrefix.length >
-        kExportClipboardMaxEncodedBytes) {
-      throw const FormatException('Clipboard export is too large');
-    }
-    final bytes = base64Decode(encoded);
     final directory = await fs.createTempDirectory('boorusama_clipboard_');
     final path = '$directory/clipboard.bsexport';
-    await fs.writeBytes(path, bytes);
-    return ClipboardExportFile(path: path, directoryPath: directory, fs: fs);
+    final package = ClipboardExportFile(
+      path: path,
+      directoryPath: directory,
+      fs: fs,
+    );
+    try {
+      await fs.writeBytes(path, bytes);
+      return package;
+    } catch (_) {
+      await package.dispose();
+      rethrow;
+    }
   }
+}
+
+enum ExportTextError implements Exception {
+  empty,
+  tooLarge,
+  unsupportedVersion,
+  invalidBase64,
 }
 
 final class ClipboardExportFile {

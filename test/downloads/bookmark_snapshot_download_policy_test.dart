@@ -1,3 +1,7 @@
+import 'package:background_downloader/background_downloader.dart' as bg;
+
+import '../application/support/download_event_driver.dart';
+
 import 'package:boorusama/core/blacklists/providers.dart';
 import 'package:boorusama/core/posts/post/providers.dart';
 import 'package:boorusama/core/app_scope.dart';
@@ -39,7 +43,9 @@ void main() {
       final initial = runtime.initialState;
       final container = ProviderContainer(
         overrides: [
-          blacklistTagsProvider.overrideWith((_, _) async => <String>{}),
+          blacklistTagsProvider.overrideWith(
+            (_, _) => Future.sync(() => <String>{}),
+          ),
           ...buildBoorusamaOverrides(
             runtime,
             RebootData(
@@ -137,7 +143,9 @@ void main() {
               settings: initial.settings,
             ),
           ),
-          blacklistTagsProvider.overrideWith((_, _) async => <String>{}),
+          blacklistTagsProvider.overrideWith(
+            (_, _) => Future.sync(() => <String>{}),
+          ),
           downloadFileUrlExtractorProvider.overrideWith((_, _) {
             extractorReads++;
             return const UrlInsidePostExtractor();
@@ -217,7 +225,9 @@ void main() {
         final initial = runtime.initialState;
         final container = ProviderContainer(
           overrides: [
-            blacklistTagsProvider.overrideWith((_, _) async => <String>{}),
+            blacklistTagsProvider.overrideWith(
+              (_, _) => Future.sync(() => <String>{}),
+            ),
             ...buildBoorusamaOverrides(
               runtime,
               RebootData(
@@ -347,7 +357,9 @@ void main() {
             final initial = runtime.initialState;
             final container = ProviderContainer(
               overrides: [
-                blacklistTagsProvider.overrideWith((_, _) async => <String>{}),
+                blacklistTagsProvider.overrideWith(
+                  (_, _) => Future.sync(() => <String>{}),
+                ),
                 ...buildBoorusamaOverrides(
                   runtime,
                   RebootData(
@@ -426,6 +438,28 @@ void main() {
                   ? '$stem.png'
                   : '${stem}_${quality.name}.jpg',
             );
+            await notifier.downloadBookmarks(
+              backend.configB.auth,
+              backend.configB.download,
+              selection,
+            );
+            expect(
+              downloads.requests,
+              hasLength(bulk ? 2 : 1),
+              reason: 'active duplicates are suppressed',
+            );
+            final events = DownloadEventDriver(container);
+            for (final active in downloads.requests) {
+              events.status(
+                bg.DownloadTask(
+                  taskId: active.filename,
+                  url: active.url,
+                  filename: active.filename,
+                  metaData: active.metadata!.toJsonString(),
+                ),
+                bg.TaskStatus.complete,
+              );
+            }
             await notifier.downloadBookmarks(
               backend.configB.auth,
               backend.configB.download,

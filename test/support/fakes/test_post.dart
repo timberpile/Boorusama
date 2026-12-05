@@ -8,7 +8,7 @@ final class TestPost extends Post {
   TestPost({
     required int id,
     PostOrigin? origin,
-    BooruPostData booruData = const EmptyPostData(typeKey: 'test'),
+    super.booruData = const EmptyPostData(typeKey: 'test'),
     Set<String> tags = const {},
     PostSource? source,
     String thumbnailImageUrl = '',
@@ -19,9 +19,9 @@ final class TestPost extends Post {
     double height = 100,
     int fileSize = 1024,
     String format = '.jpg',
+    double duration = kNoduration,
   }) : super(
          origin: origin ?? PostOrigin.forBooruType(BooruType.unknown),
-         booruData: booruData,
          core: PostCoreData(
            id: id,
            tags: tags,
@@ -39,8 +39,7 @@ final class TestPost extends Post {
            hasParentOrChildren: false,
            source: source ?? PostSource.none(),
            score: 10,
-           duration: kNoduration,
-           hasSound: null,
+           duration: duration,
            videoThumbnailUrl: '',
            videoUrl: '',
          ),

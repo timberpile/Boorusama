@@ -66,7 +66,7 @@ public final class ExportDocumentTransfer {
         }
     }
 
-    private static boolean isValidExportName(String name) {
+    static boolean isValidExportName(String name) {
         final String extension = ".bsexport";
         if (name.length() <= extension.length() || !name.endsWith(extension)) return false;
         String stem = name.substring(0, name.length() - extension.length());

@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/errors/types.dart';
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
 import 'package:boorusama/core/navigation/destination_activity.dart';
 import 'package:boorusama/core/posts/listing/src/types/page_mode.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_duplicate_checker.dart';
@@ -14,6 +16,33 @@ import 'package:foundation/foundation.dart';
 import '../../../support/fakes/test_post.dart';
 
 void main() {
+  testWidgets('scroll-only timelines leave a short page to manual load more', (
+    tester,
+  ) async {
+    final h = _Harness(scrollOnly: true);
+    await h.mount(tester);
+    await h.reply(tester, count: 1, more: true);
+    await tester.drag(find.byType(ListView), const Offset(0, -100));
+    await h.advance(tester);
+    expect(h.pages, [1]);
+
+    final manual = h.controller.fetchMore();
+    await h.advance(tester);
+    expect(h.pages, [1, 2]);
+    await h.reply(tester, count: 8, more: true);
+    await manual;
+    h.scroll.jumpTo(100);
+    await h.advance(tester);
+    expect(h.pages, [1, 2]);
+
+    await tester.drag(find.byType(ListView), const Offset(0, -100));
+    await h.advance(tester);
+    expect(h.pages, [1, 2, 3]);
+    await h.reply(tester, count: 1, more: true);
+    await h.advance(tester);
+    expect(h.pages, [1, 2, 3]);
+  });
+
   testWidgets('starts at two remaining viewports and coalesces requests', (
     tester,
   ) async {
@@ -71,6 +100,33 @@ void main() {
       expect(h.controller.hasMore, isFalse);
     });
   }
+
+  testWidgets('a local filter restarts fill after short pages use the budget', (
+    tester,
+  ) async {
+    final h = _Harness();
+    await h.mount(tester);
+    for (var page = 1; page <= 4; page++) {
+      await h.reply(tester, count: 1, more: true, originalFormat: 'jpg');
+      await h.advance(tester);
+    }
+    expect(h.pages, [1, 2, 3, 4]);
+    h.filter.value = const PostMediaFilter(minimumSeconds: 2);
+    h.controller.setMediaFilter(h.filter.value);
+    await h.advance(tester);
+    expect(h.controller.visibleCount, 0);
+    expect(h.pages, [1, 2, 3, 4, 5]);
+    await h.reply(
+      tester,
+      count: 1,
+      more: false,
+      originalFormat: 'mp4',
+      duration: 3,
+    );
+    await h.advance(tester);
+    expect(h.controller.visibleCount, 1);
+    expect(h.controller.hasMore, isFalse);
+  });
 
   testWidgets('programmatic scrolling renews an exhausted fill cycle', (
     tester,
@@ -186,11 +242,9 @@ void main() {
     await h.reply(tester, count: 1, more: true);
     expect(h.controller.loadingMore, isTrue);
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
-    unawaited(
-      navigator.push<void>(
-        MaterialPageRoute(
-          builder: (_) => const Scaffold(body: Text('Covered')),
-        ),
+    navigator.push<void>(
+      MaterialPageRoute(
+        builder: (_) => const Scaffold(body: Text('Covered')),
       ),
     );
     await h.advance(tester);
@@ -382,7 +436,7 @@ PostGridController<Post> _controller(
 );
 
 class _Harness {
-  _Harness({PageMode pageMode = PageMode.infinite}) {
+  _Harness({PageMode pageMode = PageMode.infinite, this.scrollOnly = false}) {
     controller = _controller((page) {
       pages.add(page);
       final response = Completer<PostResult<Post>>();
@@ -392,10 +446,12 @@ class _Harness {
   }
 
   late final PostGridController<Post> controller;
+  final bool scrollOnly;
   final scroll = ScrollController();
   final active = ValueNotifier(true);
   final automatic = ValueNotifier(true);
-  final height = ValueNotifier(400.0);
+  final height = ValueNotifier<double>(400);
+  final filter = ValueNotifier(const PostMediaFilter());
   final pages = <int>[];
   final responses = <Completer<PostResult<Post>>>[];
   var _nextId = 1;
@@ -411,6 +467,7 @@ class _Harness {
       active.dispose();
       automatic.dispose();
       height.dispose();
+      filter.dispose();
       tester.view.reset();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     });
@@ -431,13 +488,18 @@ class _Harness {
                   active: enabled,
                   child: ValueListenableBuilder<bool>(
                     valueListenable: automatic,
-                    builder: (_, allowed, inner) => PostGridPrefetch(
-                      enabled: allowed,
-                      controller: controller,
-                      scrollController: scroll,
-                      child: inner!,
+                    builder: (_, allowed, inner) => ValueListenableBuilder(
+                      valueListenable: filter,
+                      builder: (_, selection, _) => PostGridPrefetch(
+                        enabled: allowed,
+                        scrollOnly: scrollOnly,
+                        filterIdentity: selection,
+                        controller: controller,
+                        scrollController: scroll,
+                        child: inner!,
+                      ),
                     ),
-                    child: child!,
+                    child: child,
                   ),
                 ),
                 child: ListenableBuilder(
@@ -470,6 +532,8 @@ class _Harness {
     WidgetTester tester, {
     required int count,
     required bool more,
+    String? originalFormat,
+    double duration = kNoduration,
   }) async {
     var completed = false;
     void observeCompletion() {
@@ -479,7 +543,14 @@ class _Harness {
     controller.addListener(observeCompletion);
     responses.last.complete(
       PostResult<Post>(
-        posts: [for (var i = 0; i < count; i++) TestPost(id: _nextId++)],
+        posts: [
+          for (var i = 0; i < count; i++)
+            TestPost(
+              id: _nextId++,
+              origin: PostOrigin.forBooruType(BooruType.danbooru),
+              duration: duration,
+            ).withDetailFacts(PostDetailFacts(originalFormat: originalFormat)),
+        ],
         total: null,
         hasMore: more,
       ),

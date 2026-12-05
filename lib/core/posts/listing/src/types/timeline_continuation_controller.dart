@@ -14,5 +14,8 @@ abstract interface class TimelineContinuationController implements Listenable {
   int get continuationDispatchRevision;
   ValueListenable<Object?> get errors;
   PageMode get pageMode;
-  Future<void> fetchMore({bool Function()? canStart});
+  Future<void> fetchMore({
+    bool Function()? canStart,
+    bool Function()? canAdmit,
+  });
 }

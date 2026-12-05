@@ -11,6 +11,30 @@ import 'package:foundation/foundation.dart';
 import '../../../support/fakes/test_post.dart';
 
 void main() {
+  test(
+    'a failed continuation retains cards and retries the same page',
+    () async {
+      final pages = <int>[];
+      final controller = _controller((page) async {
+        pages.add(page);
+        if (pages.length == 2) throw StateError('Malformed or denied page');
+        return _page(page, more: page == 1);
+      }, retainItemsOnContinuationError: true);
+      await controller.refresh();
+      await controller.fetchMore();
+      expect(controller.items.map((post) => post.id), [1]);
+      expect(controller.errors.value, isNull);
+      expect(controller.continuationError.value, isNotNull);
+      expect(controller.page, 1);
+
+      await controller.fetchMore();
+      expect(pages, [1, 2, 2]);
+      expect(controller.items.map((post) => post.id), [1, 2]);
+      expect(controller.continuationError.value, isNull);
+      expect(controller.hasMore, isFalse);
+    },
+  );
+
   for (final failOld in [false, true]) {
     test('obsolete load completion cannot change a refreshed list: $failOld', () async {
       final oldStarted = Completer<void>();
@@ -93,26 +117,116 @@ void main() {
     },
   );
 
-  test('next-page navigation cannot skip a failed paginated page', () async {
+  for (final retain in [false, true]) {
+    test(
+      'next-page navigation cannot skip a failed page (retain: $retain)',
+      () async {
+        final pages = <int>[];
+        var fail = true;
+        final controller = _controller(
+          (page) async {
+            pages.add(page);
+            if (page == 2 && fail) throw StateError('offline');
+            return _page(page);
+          },
+          pageMode: PageMode.paginated,
+          retainItemsOnRefresh: retain,
+        );
+        await controller.refresh();
+        await controller.goToNextPage();
+        expect(controller.page, 2);
+        expect(controller.items, isEmpty);
+        expect(controller.errors.value, isNotNull);
+        expect(controller.hasNextPage(), isFalse);
+        await controller.goToNextPage();
+        expect(pages, [1, 2]);
+        fail = false;
+        await controller.fetchMore();
+        expect(pages, [1, 2, 2]);
+        expect(controller.items.single.id, 2);
+        expect(controller.hasNextPage(), isTrue);
+      },
+    );
+  }
+
+  test('failed refresh does not skip an interrupted continuation', () async {
     final pages = <int>[];
-    var fail = true;
-    final controller = _controller((page) async {
-      pages.add(page);
-      if (page == 2 && fail) throw StateError('offline');
-      return _page(page);
-    }, pageMode: PageMode.paginated);
+    final continuationStarted = Completer<void>();
+    final continuation = Completer<PostResult<Post>>();
+    final controller = _controller(
+      (page) async {
+        pages.add(page);
+        if (pages.length == 2) {
+          continuationStarted.complete();
+          return continuation.future;
+        }
+        if (pages.length == 3) throw StateError('offline');
+        return _page(page);
+      },
+      retainItemsOnContinuationError: true,
+      retainItemsOnRefresh: true,
+    );
     await controller.refresh();
-    await controller.goToNextPage();
-    expect(controller.page, 2);
-    expect(controller.errors.value, isNotNull);
-    expect(controller.hasNextPage(), isFalse);
-    await controller.goToNextPage();
-    expect(pages, [1, 2]);
-    fail = false;
+    final interrupted = controller.fetchMore();
+    await continuationStarted.future;
+    await controller.refresh();
+    await interrupted;
+    expect(controller.items.single.id, 1);
+    expect(controller.page, 1);
     await controller.fetchMore();
-    expect(pages, [1, 2, 2]);
+    expect(pages, [1, 2, 1, 2]);
+    continuation.complete(_page(2));
+  });
+
+  test(
+    'superseded refreshes retain the last loaded continuation page',
+    () async {
+      final refreshStarted = Completer<void>();
+      final response = Completer<PostResult<Post>>();
+      var firstPageReads = 0;
+      final controller = _controller((page) async {
+        if (page != 1) return _page(page);
+        switch (++firstPageReads) {
+          case 1:
+            return _page(1);
+          case 2:
+            refreshStarted.complete();
+            return response.future;
+          default:
+            throw StateError('offline');
+        }
+      }, retainItemsOnRefresh: true);
+      await controller.refresh();
+      await controller.fetchMore();
+      final obsolete = controller.refresh();
+      await refreshStarted.future;
+      final current = controller.refresh();
+      response.complete(_page(10));
+      await Future.wait([obsolete, current]);
+      expect(controller.items.map((post) => post.id), [1, 2]);
+      expect(controller.page, 2);
+      await controller.fetchMore();
+      expect(controller.items.map((post) => post.id), [1, 2, 3]);
+    },
+  );
+
+  test('switching to pages discards the accumulated infinite list', () async {
+    final controller = _controller(
+      (page) async => _page(page),
+      retainItemsOnRefresh: true,
+    );
+    await controller.refresh();
+    await controller.fetchMore();
+    expect(controller.items.map((post) => post.id), [1, 2]);
+
+    final loaded = controller.events.firstWhere(
+      (event) => event is PostControllerRefreshCompleted,
+    );
+    controller.setPageMode(PageMode.paginated);
+    expect(controller.items, isEmpty);
+    await loaded;
+    expect(controller.page, 2);
     expect(controller.items.single.id, 2);
-    expect(controller.hasNextPage(), isTrue);
   });
 
   test(
@@ -218,6 +332,8 @@ PostGridController<Post> _controller(
   Duration debounce = Duration.zero,
   Future<Set<String>> Function()? urls,
   PageMode pageMode = PageMode.infinite,
+  bool retainItemsOnContinuationError = false,
+  bool retainItemsOnRefresh = false,
 }) {
   final controller = PostGridController<Post>(
     fetcher: (page) => TaskEither.tryCatch(
@@ -231,6 +347,8 @@ PostGridController<Post> _controller(
     onError: (_) {},
     debounceDuration: debounce,
     pageMode: pageMode,
+    retainItemsOnContinuationError: retainItemsOnContinuationError,
+    retainItemsOnRefresh: retainItemsOnRefresh,
   );
   addTearDown(controller.dispose);
   return controller;

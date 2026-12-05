@@ -1,11 +1,18 @@
+import 'package:boorusama/core/backups/export_import/package/export_package_exception.dart';
+
+import 'dart:math';
+
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_pool_card.dart';
-import 'package:boorusama/core/bookmarks/src/widgets/bookmark_group_viewer_entry.dart';
 import 'package:boorusama/core/posts/details/src/types/viewer_entry.dart';
+import 'package:boorusama/core/posts/details/src/widgets/mixed_post_details_page.dart';
+import 'package:boorusama/core/posts/details/src/widgets/post_details_item.dart';
+import 'package:boorusama/boorus/danbooru/client_provider.dart';
 import 'package:boorusama/core/images/booru_image.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/default_multi_selection_actions.dart';
 import 'package:boorusama/core/widgets/multi_select_button.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:clock/clock.dart';
+import 'package:dio/dio.dart';
 import 'package:boorusama/core/backups/mitemite/relative_date.dart';
 
 import 'package:boorusama/core/search/following_topics/src/providers/following_topics_notifier.dart';
@@ -14,12 +21,13 @@ import 'package:boorusama/core/navigation/navigation_controller.dart';
 import 'package:boorusama/core/backups/mitemite/notification_outbox.dart';
 import 'package:boorusama/core/backups/mitemite/notification_intent.dart';
 import 'package:boorusama/core/search/following_topics/src/pages/following_topics_page.dart';
-import 'package:boorusama/core/settings/src/pages/backup_and_restore_page.dart';
 
 import '../../../application/support/headless_app_harness.dart';
+import '../../../support/navigation_notification_channel.dart';
 import '../../../application/support/fake_image_dio.dart';
 
 import 'package:boorusama/core/bookmarks/src/data/providers.dart';
+import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/settings/providers.dart';
 import 'package:boorusama/core/settings/types.dart';
@@ -41,11 +49,9 @@ import 'dart:io';
 
 import 'package:oktoast/oktoast.dart';
 
-import 'package:boorusama/core/backups/mitemite/actions.dart';
 import 'package:boorusama/core/backups/mitemite/local_change_detection.dart';
 
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -59,11 +65,12 @@ import 'package:boorusama/boorus/pixiv/works/bookmark_targets.dart';
 import 'package:boorusama/boorus/pixiv/works/work_mapper.dart';
 import 'package:boorusama/core/backups/mitemite/bookmark_mirror_engine.dart';
 import 'package:boorusama/core/backups/mitemite/bookmark_package.dart';
+import 'package:boorusama/core/backups/sources/bookmark_backup_schema.dart';
 import 'package:boorusama/core/backups/mitemite/catalog.dart';
 import 'package:boorusama/core/backups/mitemite/catalog_gate.dart';
 import 'package:boorusama/core/backups/mitemite/protocol.dart';
 import 'package:boorusama/core/backups/mitemite/publication.dart';
-import 'package:boorusama/core/backups/mitemite/reading_state.dart';
+import 'package:boorusama/core/backups/mitemite/seen_state.dart';
 import 'package:boorusama/core/backups/mitemite/receive_preparation.dart';
 import 'package:boorusama/core/backups/mitemite/storage.dart';
 import 'package:boorusama/core/backups/sources/bookmark_backup_codec.dart';
@@ -81,7 +88,7 @@ import 'package:boorusama/core/bookmarks/src/widgets/bookmark_local_group_card.d
 import 'package:boorusama/core/backups/mitemite/service.dart';
 import 'package:boorusama/core/backups/mitemite/local_events.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_view.dart';
-import 'package:boorusama/core/bookmarks/src/services/bookmark_read_projection.dart';
+import 'package:boorusama/core/bookmarks/src/services/bookmark_seen_projection.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_grid_entry.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_record_fields.dart';
 import 'package:boorusama/core/bookmarks/src/providers/local_providers.dart';
@@ -98,7 +105,8 @@ import 'package:kurumi/material.dart';
 import 'package:i18n/i18n.dart';
 import 'package:boorusama/core/backups/mitemite/page.dart';
 import 'package:boorusama/core/backups/mitemite/providers.dart';
-import 'package:boorusama/core/backups/mitemite/notifications.dart';
+import 'package:boorusama/core/navigation/android_notification_effects.dart';
+import 'package:boorusama/core/bookmarks/src/providers/bookmark_profile_availability.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_provider.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_library_state.dart';
 import 'package:hive_ce/hive.dart';
@@ -199,10 +207,12 @@ void main() {
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('sync_engine_');
     Hive.init('${directory.path}/local');
-    if (!Hive.isAdapterRegistered(4))
+    if (!Hive.isAdapterRegistered(4)) {
       Hive.registerAdapter(BookmarkHiveObjectAdapter());
-    if (!Hive.isAdapterRegistered(5))
+    }
+    if (!Hive.isAdapterRegistered(5)) {
       Hive.registerAdapter(BookmarkGroupHiveObjectAdapter());
+    }
     final coordinator = DataMutationCoordinator();
     final posts = await Hive.openBox<BookmarkHiveObject>('posts');
     final metadata = await Hive.openBox<dynamic>('metadata');
@@ -271,24 +281,25 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  ProviderContainer realContainer(MiscDataStore preferences) =>
-      ProviderContainer(
-        overrides: [
-          bookmarkRepoProvider.overrideWith((_) async => repository),
-          bookmarkGroupRepoProvider.overrideWith((_) async => groups),
-          dataMutationCoordinatorProvider.overrideWithValue(
-            repository.coordinator,
-          ),
-          miscDataStoreProvider.overrideWithValue(preferences),
-          booruConfigProvider.overrideWith(
-            () => BooruConfigNotifier(initialConfigs: []),
-          ),
-          settingsNotifierProvider.overrideWith(() => _SyncTestSettings()),
-          bookmarkUrlResolverProvider.overrideWith(
-            (_, _) => const DefaultImageUrlResolver(),
-          ),
-        ],
-      );
+  ProviderContainer realContainer(
+    MiscDataStore preferences,
+  ) => ProviderContainer(
+    overrides: [
+      bookmarkRepoProvider.overrideWith((_) => Future.sync(() => repository)),
+      bookmarkGroupRepoProvider.overrideWith((_) => Future.sync(() => groups)),
+      dataMutationCoordinatorProvider.overrideWithValue(
+        repository.coordinator,
+      ),
+      miscDataStoreProvider.overrideWithValue(preferences),
+      booruConfigProvider.overrideWith(
+        () => BooruConfigNotifier(initialConfigs: []),
+      ),
+      settingsNotifierProvider.overrideWith(() => _SyncTestSettings()),
+      bookmarkUrlResolverProvider.overrideWith(
+        (_, _) => const DefaultImageUrlResolver(),
+      ),
+    ],
+  );
 
   Future<void> pumpIO(
     WidgetTester tester,
@@ -298,7 +309,9 @@ void main() {
     final guard = Stopwatch()..start();
     while (guard.elapsed < const Duration(seconds: 30)) {
       await tester.runAsync(() => Future<void>(() {}));
-      await tester.pump();
+      // A busy host can trigger cooperative yields even for this small library.
+      // Advance the widget clock so its queued timers can finish the reload.
+      await tester.pump(const Duration(milliseconds: 1));
       if (done()) {
         if (settle) await tester.pumpAndSettle();
         return;
@@ -335,7 +348,7 @@ void main() {
     container: container,
     child: ProviderScope(
       overrides: [
-        miteMiteServiceProvider.overrideWith((_) async => service),
+        miteMiteServiceProvider.overrideWith((_) => Future.sync(() => service)),
       ],
       child: BooruLocalization(
         child: MaterialApp(
@@ -363,14 +376,18 @@ void main() {
   Future<HeadlessAppHarness> bookmarkHome(
     WidgetTester tester,
     MiteMiteService service,
-    MiscDataStore preferences,
-  ) async {
+    MiscDataStore preferences, {
+    List<Override> additionalOverrides = const [],
+    List<BooruConfig>? profiles,
+  }) async {
     final harness = await HeadlessAppHarness.mount(
       tester,
       viewportSize: const Size(320, 900),
       additionalOverrides: [
         booruConfigProvider.overrideWith(
-          () => BooruConfigNotifier(initialConfigs: [workAccess().config!]),
+          () => BooruConfigNotifier(
+            initialConfigs: profiles ?? [workAccess().config!],
+          ),
         ),
         booruGroupCapabilityProvider.overrideWith(
           (ref, type) => switch (type) {
@@ -382,8 +399,10 @@ void main() {
         automaticMediaLoadingEnabledProvider.overrideWithValue(false),
         deterministicImageDioOverride(),
         deterministicFaviconDioOverride(),
-        bookmarkRepoProvider.overrideWith((_) async => repository),
-        bookmarkGroupRepoProvider.overrideWith((_) async => groups),
+        bookmarkRepoProvider.overrideWith((_) => Future.sync(() => repository)),
+        bookmarkGroupRepoProvider.overrideWith(
+          (_) => Future.sync(() => groups),
+        ),
         dataMutationCoordinatorProvider.overrideWithValue(
           repository.coordinator,
         ),
@@ -391,7 +410,8 @@ void main() {
         bookmarkUrlResolverProvider.overrideWith(
           (_, _) => const DefaultImageUrlResolver(),
         ),
-        miteMiteServiceProvider.overrideWith((_) async => service),
+        miteMiteServiceProvider.overrideWith((_) => Future.sync(() => service)),
+        ...additionalOverrides,
       ],
     );
     await harness.settle(tester);
@@ -407,7 +427,7 @@ void main() {
   }
 
   testManagementWidgets(
-    'signed Series receive displays its cover and opens through a public reader without the publisher profile',
+    'received SafeBooru Series opens at its saved site on a Danbooru receiver',
     (tester) async {
       final preferences = _Store();
       late MiteMiteService service;
@@ -419,7 +439,7 @@ void main() {
             summary: ContentGroupSummary(
               reference: const ContentReferenceCodec().parse(
                 engine: BooruType.danbooru,
-                site: Uri.parse('https://danbooru.donmai.us'),
+                site: Uri.parse('https://safebooru.donmai.us'),
                 kind: ContentKind.group,
                 sourceKey: 'pool:42',
               ),
@@ -429,7 +449,7 @@ void main() {
               cover: GroupCover(
                 thumbnail: Uri.parse('https://cdn.donmai.us/series.jpg'),
                 visibility: GroupCoverVisibility(
-                  tags: {'cat'},
+                  tags: const {'cat'},
                   rating: 'general',
                   deleted: false,
                   banned: false,
@@ -465,7 +485,79 @@ void main() {
         );
       });
       addTearDown(service.dispose);
-      final harness = await bookmarkHome(tester, service, preferences);
+      final requests = <Uri>[];
+      final dio =
+          Dio(
+              BaseOptions(baseUrl: 'https://safebooru.donmai.us'),
+            )
+            ..interceptors.add(
+              InterceptorsWrapper(
+                onRequest: (options, handler) {
+                  requests.add(options.uri);
+                  expect(options.uri.host, 'safebooru.donmai.us');
+                  if (options.path == '/posts.json') {
+                    expect(options.queryParameters['tags'], 'id:101,102');
+                  }
+                  final data = switch (options.path) {
+                    '/pools/42.json' => {
+                      'id': 42,
+                      'name': 'Received Series',
+                      'category': 'series',
+                      'post_count': 2,
+                      'post_ids': [101, 102],
+                    },
+                    '/posts.json' => [
+                      for (final id in [101, 102])
+                        {
+                          'id': id,
+                          'rating': 'g',
+                          'is_deleted': false,
+                          'is_banned': false,
+                          'tag_string': 'cat',
+                          'file_ext': 'jpg',
+                          'image_width': 100,
+                          'image_height': 100,
+                          'file_url': 'https://cdn.donmai.us/original/$id.jpg',
+                          'large_file_url':
+                              'https://cdn.donmai.us/sample/$id.jpg',
+                          'preview_file_url':
+                              'https://cdn.donmai.us/preview/$id.jpg',
+                        },
+                    ],
+                    _ => null,
+                  };
+                  handler.resolve(
+                    Response<dynamic>(
+                      requestOptions: options,
+                      statusCode: data == null ? 404 : 200,
+                      data: data,
+                    ),
+                  );
+                },
+              ),
+            );
+      addTearDown(() => dio.close(force: true));
+      final harness = await bookmarkHome(
+        tester,
+        service,
+        preferences,
+        profiles: [
+          BooruConfig.fromJson({
+            ...BooruConfig.empty.toJson(),
+            'id': '22222222-2222-4222-8222-222222222222',
+            'booruId': BooruType.danbooru.id,
+            'booruIdHint': BooruType.danbooru.id,
+            'url': 'https://danbooru.donmai.us',
+          }),
+        ],
+        additionalOverrides: [
+          danbooruDioProvider.overrideWith((_, auth) {
+            expect(auth.anonymousReadScope, isNotNull);
+            expect(Uri.parse(auth.url).host, 'safebooru.donmai.us');
+            return dio;
+          }),
+        ],
+      );
       final card = find.byKey(ValueKey(('bookmark-card', root)));
       await tester.ensureVisible(card);
       await tester.tap(card);
@@ -487,27 +579,40 @@ void main() {
         tester.widget<BooruImage>(imageFinder).config.anonymousReadScope,
         isNotNull,
       );
-      ViewerEntry? entry;
-      final probe = OverlayEntry(
-        builder: (_) => Consumer(
-          builder: (_, ref, _) {
-            entry = groupViewerEntryForBookmark(
-              ref,
-              pool,
-              occurrenceId: pool.localId,
-            );
-            return const SizedBox();
-          },
-        ),
+      await tester.tap(find.byType(BookmarkPoolCard).first);
+      await harness.settle(tester);
+      final viewer = tester.widget<MixedPostDetailsPage>(
+        find.byType(MixedPostDetailsPage),
       );
-      Overlay.of(tester.element(find.byType(BookmarkPoolCard).first))
-          .insert(probe);
-      await tester.pump();
-      expect(entry, isA<GroupViewerEntry>());
-      expect(entry!.contentReference?.sourceKey, 'pool:42');
-      expect(entry!.source?.publicOrigin, isNotNull);
-      probe.remove();
-      probe.dispose();
+      final entry = viewer.entries![viewer.initialIndex] as GroupViewerEntry;
+      expect(entry.contentReference.sourceKey, 'pool:42');
+      expect(entry.contentReference.site.host, 'safebooru.donmai.us');
+      expect(entry.source?.publicOrigin, isNotNull);
+      final member = find.byWidgetPredicate(
+        (widget) => widget is PostDetailsItem<Post> && widget.post?.id == 101,
+      );
+      final unavailable = find.text('Page unavailable');
+      await pumpIO(
+        tester,
+        () => member.evaluate().isNotEmpty || unavailable.evaluate().isNotEmpty,
+      );
+      expect(unavailable, findsNothing, reason: 'API requests: $requests');
+      expect(member, findsWidgets);
+      expect(
+        tester
+            .widgetList<PostDetailsItem<Post>>(member)
+            .map(
+              (item) => item.post?.origin.sourceHost,
+            ),
+        everyElement('safebooru.donmai.us'),
+      );
+      expect(
+        requests.map((uri) => (uri.host, uri.path)),
+        containsAllInOrder([
+          ('safebooru.donmai.us', '/pools/42.json'),
+          ('safebooru.donmai.us', '/posts.json'),
+        ]),
+      );
     },
   );
 
@@ -573,10 +678,11 @@ void main() {
                 final state = await repository.readMirrorState();
                 root = state.localIdFor(identity.id, parent)!;
                 leaf = state.localIdFor(identity.id, child)!;
-                if (kind == 'Works' && !nested)
-                  await engine.markRead(root, {
+                if (kind == 'Works' && !nested) {
+                  await engine.markSeen(root, {
                     syncBookmarkMemberKey(records.first),
                   });
+                }
               } else {
                 root = (await library.createGroup('Local root')).id;
                 leaf = (await library.createGroup(
@@ -638,9 +744,9 @@ void main() {
               await tester.runAsync(() async {
                 final owner =
                     (await repository.readMirrorState()).owners[root]!;
-                await engine.markRead(
+                await engine.markSeen(
                   root,
-                  SyncGroupReadingState.fromJson(owner.reading).members,
+                  SyncGroupSeenState.fromJson(owner.reading).members,
                 );
               });
               var reloaded = false;
@@ -772,13 +878,13 @@ void main() {
               final actions = tester.widget<DefaultMultiSelectionActions>(
                 find.byType(DefaultMultiSelectionActions),
               );
-              final markRead = actions.extraActions!(const <Post>[])
+              final markSeen = actions.extraActions!(const <Post>[])
                   .whereType<MultiSelectButton>()
                   .singleWhere(
                     (button) =>
-                        button.name == Translations().mitemite.mark_read,
+                        button.name == Translations().mitemite.mark_seen,
                   );
-              markRead.onPressed!();
+              markSeen.onPressed!();
               await pumpIO(tester, () => !selection.isActive);
               expect(selection.isActive, isFalse);
               expect(selection.selection, isEmpty);
@@ -934,7 +1040,8 @@ void main() {
       tester.platformDispatcher.textScaleFactorTestValue = 2;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       late MiteMiteService service;
-      late String localParent, localChild;
+      late String localParent;
+      late String localChild;
       late BookmarkMirrorState original;
       final parentId = SyncCollectionId(
         publisher: identity.id,
@@ -1036,7 +1143,7 @@ void main() {
         () => !service.collectionAliases.containsKey(childId),
       );
       expect(find.text('B'), findsOneWidget);
-      expect((await tester.runAsync(repository.readMirrorState)), original);
+      expect(await tester.runAsync(repository.readMirrorState), original);
       expect(
         (await tester.runAsync(library.load))!.groupsById[localChild]!.name,
         'B',
@@ -1044,6 +1151,92 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  test('receives overlapping legacy snapshots beyond the former aggregate memory budget', () async {
+    final random = Random(192);
+    final records = [
+      for (var id = 1; id <= 192; id++)
+        PostBookmark(
+          id: id,
+          booruId: BooruType.danbooru.id,
+          createdAt: at,
+          updatedAt: at,
+          thumbnailUrl: 'https://media.example/$id.jpg',
+          sampleUrl: 'https://media.example/$id.jpg',
+          originalUrl: 'https://media.example/$id.jpg',
+          sourceUrl: 'https://site.example',
+          width: 100,
+          height: 100,
+          md5: '',
+          tags: {
+            for (var tag = 0; tag < 112; tag++)
+              random.nextInt(1 << 32).toRadixString(16).padLeft(8, '0') * 52,
+          },
+          realSourceUrl: null,
+          format: 'jpg',
+          imageUrlResolver: const DefaultImageUrlResolver(),
+          postId: id,
+          metadata: const {},
+        ),
+    ];
+    final revisions = [
+      for (final id in [
+        parent,
+        child,
+        '33333333-2222-4333-8444-555555555555',
+        '44444444-2222-4333-8444-555555555555',
+      ])
+        await publish(id, records),
+    ];
+    final root = revisions.first.collection;
+    final archive = (await shared.read(revisions.first.payloadPath))!;
+    await expectLater(
+      SyncBookmarkPackageValidator(
+        fs: const IoFileSystem(),
+        codec: codec,
+      ).validate(
+        collection: root,
+        bytes: archive,
+        maxPreparedBytes: 64 * 1024 * 1024,
+      ),
+      throwsA(isA<ExportPackageLimitException>()),
+    );
+    final catalog = await writer.publishCatalog(
+      name: 'Publisher',
+      publicationRoots: {root},
+      entries: [
+        for (final revision in revisions)
+          SyncCatalogEntry(
+            id: revision.collection,
+            name: revision.collection.source,
+            parent: revision.collection == root ? null : parent,
+            state: SyncPublicationState.active,
+            revision: revision,
+          ),
+      ],
+    );
+    final ticket = await gate.verifyAndCheckpoint(
+      publisher: identity.id,
+      expectedSequence: catalog.sequence,
+      bytes: (await shared.read(catalog.path))!,
+    );
+    await engine.receive(
+      ticket: ticket,
+      publisherKey: identity.publicKey,
+      directRoots: {parent},
+    );
+    final state = await repository.readMirrorState();
+    final mirrors = (await groups.getGroups())
+        .where((group) => state.isReceived(group.id))
+        .toList();
+    expect(mirrors, hasLength(revisions.length));
+    expect(mirrors.first.bookmarkIds, hasLength(records.length));
+    for (final group in mirrors) {
+      expect(group.bookmarkIds, mirrors.first.bookmarkIds);
+      expect(group.addedAt.values, everyElement(at));
+    }
+    expect(await repository.readAll(), hasLength(records.length));
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('discovery notification preference persists independently of publication and relocation settings', () async {
     final preferences = _Store();
@@ -1176,6 +1369,138 @@ void main() {
   });
 
   testManagementWidgets(
+    'Bookmark Subscribe shares a cancellable placeholder across Settings and home',
+    (tester) async {
+      final preferences = _Store();
+      late MiteMiteService service;
+      late ProviderContainer container;
+      late _PausedImportStorage transport;
+      await tester.runAsync(() async {
+        final a = await publish(parent, [workRecord]);
+        final b = await publish(child, [pageRecord]);
+        await advertise(a, b, direct: {parent});
+        transport = _PausedImportStorage(shared, a.payloadPath, b.payloadPath);
+        final sharedContainer = realContainer(preferences);
+        addTearDown(sharedContainer.dispose);
+        container = ProviderContainer(
+          parent: sharedContainer,
+          overrides: [
+            bookmarkProfileAvailabilityProvider.overrideWithValue(null),
+          ],
+        );
+        final notifier = container.read(bookmarkProvider.notifier);
+        await container.read(bookmarkProvider.future);
+        service = MiteMiteService(
+          preferences: preferences,
+          store: repository,
+          groups: groups,
+          fs: const IoFileSystem(),
+          codec: codec,
+          identity: await SyncSigningIdentity.create(),
+          mutations: repository.coordinator,
+          storageFor: (_) async => transport,
+          onApplied: notifier.refreshWithProgress,
+        );
+        await service.configure('${directory.path}/shared');
+        await service.approve(
+          service.devices.singleWhere((device) => device.id == identity.id),
+        );
+      });
+      addTearDown(container.dispose);
+      addTearDown(service.dispose);
+      final home = ValueNotifier(false);
+      addTearDown(home.dispose);
+      await tester.pumpWidget(
+        managementApp(
+          container,
+          service,
+          ValueListenableBuilder<bool>(
+            valueListenable: home,
+            builder: (_, showHome, _) => showHome
+                ? const BookmarkGroupBrowserPage()
+                : const MiteMitePage(section: 'receive'),
+          ),
+        ),
+      );
+      await pumpIO(tester, () => find.text('Subscribe').evaluate().isNotEmpty);
+      await tester.tap(find.text('Subscribe'));
+      await pumpIO(tester, () => transport.entered.isCompleted, settle: false);
+      expect(find.text('Cancel'), findsOneWidget);
+      expect(find.text('0 of 2 groups checked'), findsOneWidget);
+      final operation = service.bookmarkImports.values.single;
+
+      home.value = true;
+      final placeholder = find.byKey(
+        ValueKey(('bookmark-import', operation.collection.key)),
+      );
+      await pumpIO(
+        tester,
+        () => placeholder.evaluate().isNotEmpty,
+        settle: false,
+      );
+      expect(
+        find.descendant(
+          of: placeholder,
+          matching: find.text('0 of 2 groups checked'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.descendant(of: placeholder, matching: find.text('Cancel')),
+      );
+      await tester.pump();
+      expect(operation.value.cancelling, isTrue);
+      transport.resume.complete();
+      await pumpIO(tester, () => service.bookmarkImports.isEmpty);
+      expect(placeholder, findsNothing);
+      expect(service.failure, isNull);
+      expect(service.receiverMirrors?.subscriptions, isEmpty);
+
+      home.value = false;
+      await pumpIO(tester, () => find.text('Subscribe').evaluate().isNotEmpty);
+      await tester.tap(find.text('Subscribe'));
+      var sawSaving = false;
+      final retry = service.bookmarkImports.values.single;
+      retry.addListener(() {
+        if (retry.value.saving) {
+          sawSaving = true;
+          expect(retry.value.groups, (checked: 2, total: 2));
+          retry.cancel();
+          expect(retry.value.cancelling, isFalse);
+        }
+      });
+      await pumpIO(
+        tester,
+        () => transport.childEntered.isCompleted,
+        settle: false,
+      );
+      try {
+        expect(find.text('1 of 2 groups checked'), findsOneWidget);
+        expect(
+          tester
+              .widgetList<LinearProgressIndicator>(
+                find.byType(LinearProgressIndicator),
+              )
+              .map((bar) => bar.value),
+          contains(0.5),
+        );
+      } finally {
+        transport.resumeChild.complete();
+      }
+      await pumpIO(tester, () => service.bookmarkImports.isEmpty);
+      expect(sawSaving, isTrue);
+      expect(service.receiverMirrors!.subscriptions[identity.id], {parent});
+      home.value = true;
+      await pumpIO(
+        tester,
+        () => find.byType(BookmarkGroupBrowserPage).evaluate().isNotEmpty,
+      );
+      expect(placeholder, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testManagementWidgets(
     'Subscriptions NEW stays through its first visit and late offers survive successful exit at 320dp enlarged text',
     (tester) async {
       tester.view.physicalSize = const Size(320, 900);
@@ -1284,6 +1609,8 @@ void main() {
             destination: destination,
             event: syncDigest(syncJsonBytes([destination.name, coldLaunch])),
           ).payload;
+          final ingress = NavigationNotificationChannel();
+          if (coldLaunch) ingress.enqueue(firstPayload);
           const channel = MethodChannel(
             'dexterous.com/flutter/local_notifications',
           );
@@ -1297,17 +1624,6 @@ void main() {
                 'initialize' ||
                 'areNotificationsEnabled' ||
                 'requestNotificationsPermission' => true,
-                'getNotificationAppLaunchDetails' =>
-                  coldLaunch
-                      ? {
-                          'notificationLaunchedApp': true,
-                          'notificationResponse': {
-                            'notificationId': 1,
-                            'notificationResponseType': 0,
-                            'payload': firstPayload,
-                          },
-                        }
-                      : null,
                 _ => null,
               };
             },
@@ -1341,12 +1657,13 @@ void main() {
             );
             await service.configure('${directory.path}/shared');
             await groups.createGroup('Notification Nested Caller', id: parent);
-            if (coldLaunch)
+            if (coldLaunch) {
               await service.acknowledgeDiscoveries(
                 service.events.pendingDiscoveries
                     .map((device) => device.key)
                     .toSet(),
               );
+            }
           });
           addTearDown(service.dispose);
           tester.binding.handleAppLifecycleStateChanged(
@@ -1354,10 +1671,14 @@ void main() {
           );
           final harness = await HeadlessAppHarness.mount(
             tester,
-            appWrapper: (child) => MiteMiteNotifications(child: child),
+            appWrapper: (child) => AndroidNotificationEffects(child: child),
             additionalOverrides: [
-              bookmarkRepoProvider.overrideWith((_) async => repository),
-              bookmarkGroupRepoProvider.overrideWith((_) async => groups),
+              bookmarkRepoProvider.overrideWith(
+                (_) => Future.sync(() => repository),
+              ),
+              bookmarkGroupRepoProvider.overrideWith(
+                (_) => Future.sync(() => groups),
+              ),
               dataMutationCoordinatorProvider.overrideWithValue(
                 repository.coordinator,
               ),
@@ -1365,7 +1686,9 @@ void main() {
               deterministicFaviconDioOverride(),
               miscDataStoreProvider.overrideWithValue(preferences),
               miteMiteActivationProvider.overrideWith((_) => true),
-              miteMiteServiceProvider.overrideWith((_) async => service),
+              miteMiteServiceProvider.overrideWith(
+                (_) => Future.sync(() => service),
+              ),
               downloadNotificationsProvider.overrideWithValue(native),
               appPlatformProvider.overrideWithValue(AppPlatform.android),
               deviceStoragePermissionProvider.overrideWith(_GrantedStorage.new),
@@ -1407,17 +1730,7 @@ void main() {
               findsNothing,
               reason: 'Discovery is not a foreground toast',
             );
-            await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-              channel.name,
-              const StandardMethodCodec().encodeMethodCall(
-                MethodCall('didReceiveNotificationResponse', {
-                  'notificationId': 1,
-                  'notificationResponseType': 0,
-                  'payload': firstPayload,
-                }),
-              ),
-              (_) {},
-            );
+            await ingress.tap(firstPayload);
           }
           await pumpIO(
             tester,
@@ -1482,17 +1795,7 @@ void main() {
             );
           }
 
-          await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-            channel.name,
-            const StandardMethodCodec().encodeMethodCall(
-              const MethodCall('didReceiveNotificationResponse', {
-                'notificationId': 0x14400000,
-                'notificationResponseType': 0,
-                'payload': 'mitemite:bookmarks',
-              }),
-            ),
-            (_) {},
-          );
+          await ingress.tap('mitemite:bookmarks', id: 0x14400000);
           await pumpIO(
             tester,
             () => find.text('Bookmark Groups').evaluate().isNotEmpty,
@@ -1526,15 +1829,15 @@ void main() {
     final nested = state.mirrors.localIdFor(identity.id, child)!;
     expect(syncBookmarkUnseenMembers(state, root), hasLength(5));
     expect(syncBookmarkUnseenMembers(state, nested), hasLength(2));
-    await engine.markRead(root, {syncBookmarkMemberKey(records.first)});
+    await engine.markSeen(root, {syncBookmarkMemberKey(records.first)});
     state = await library.load();
     expect(
       syncBookmarkUnseenMembers(state, root),
       hasLength(5),
       reason: 'The child still considers that identity Unseen.',
     );
-    await engine.markRead(nested, {syncBookmarkMemberKey(records.first)});
-    await engine.markRead(root, {
+    await engine.markSeen(nested, {syncBookmarkMemberKey(records.first)});
+    await engine.markSeen(root, {
       syncBookmarkMemberKey(records[1]),
       syncBookmarkMemberKey(records[2]),
     });
@@ -1553,8 +1856,8 @@ void main() {
       publisherKey: identity.publicKey,
     );
     expect(syncBookmarkUnseenMembers(await library.load(), root), hasLength(2));
-    await engine.markRead(root, records.map(syncBookmarkMemberKey).toSet());
-    await engine.markRead(nested, records.map(syncBookmarkMemberKey).toSet());
+    await engine.markSeen(root, records.map(syncBookmarkMemberKey).toSet());
+    await engine.markSeen(nested, records.map(syncBookmarkMemberKey).toSet());
     expect(syncBookmarkUnseenMembers(await library.load(), root), isEmpty);
     expect(
       syncBookmarkUnseenMembers(await library.load(), 'unowned-local'),
@@ -1637,7 +1940,7 @@ void main() {
 
     final root = state.mirrors.localIdFor(identity.id, parent)!;
     final nested = state.mirrors.localIdFor(identity.id, child)!;
-    var projection = BookmarkReadProjection(state, BookmarkView.group(root));
+    var projection = BookmarkSeenProjection(state, BookmarkView.group(root));
     expect(projection.showFilter(BookmarkSeenFilter.all), isFalse);
     final entries = selectBookmarkGridEntries(
       state: state,
@@ -1647,12 +1950,12 @@ void main() {
     );
     expect(entries.whereType<BookmarkNativeGroupEntry>(), hasLength(1));
     expect(entries.every(projection.isUnseen), isTrue);
-    await engine.markRead(root, {
+    await engine.markSeen(root, {
       syncBookmarkMemberKey(records.first),
       syncBookmarkMemberKey(workRecord),
     });
     state = await library.load();
-    projection = BookmarkReadProjection(state, BookmarkView.group(root));
+    projection = BookmarkSeenProjection(state, BookmarkView.group(root));
     expect(projection.showFilter(BookmarkSeenFilter.all), isTrue);
     final visible = visibleBookmarkGridEntries(
       entries,
@@ -1680,13 +1983,13 @@ void main() {
     );
     final firstEntry = BookmarkPostEntry(firstLocal);
     expect(
-      BookmarkReadProjection(
+      BookmarkSeenProjection(
         state,
         BookmarkView.group(nested),
       ).isUnseen(firstEntry),
       isTrue,
     );
-    final collapsed = BookmarkReadProjection(state, BookmarkView.subtree(root));
+    final collapsed = BookmarkSeenProjection(state, BookmarkView.subtree(root));
     expect(
       collapsed.isUnseen(firstEntry),
       isTrue,
@@ -1702,7 +2005,7 @@ void main() {
     expect(collapsed.includes(firstEntry, BookmarkSeenFilter.unseen), isTrue);
     expect(captured.allTargets.map((t) => t.groupId).toSet(), {root, nested});
     final beforeReadEpoch = state.mirrors.epoch;
-    await engine.markReadTargets([captured]);
+    await engine.markSeenTargets([captured]);
     state = await library.load();
     expect(
       state.mirrors.owners[foreignId],
@@ -1717,13 +2020,13 @@ void main() {
     );
     for (final id in [root, nested]) {
       expect(
-        SyncGroupReadingState.fromJson(state.mirrors.owners[id]!.reading)
-            .unreadMembers,
+        SyncGroupSeenState.fromJson(state.mirrors.owners[id]!.reading)
+            .unseenMembers,
         isNot(contains(captured.member)),
       );
     }
     expect(
-      BookmarkReadProjection(
+      BookmarkSeenProjection(
         state,
         BookmarkView.subtree(root),
       ).isUnseen(firstEntry),
@@ -1731,7 +2034,7 @@ void main() {
     );
 
     expect(
-      BookmarkReadProjection(state, const BookmarkView.all()).targets,
+      BookmarkSeenProjection(state, const BookmarkView.all()).targets,
       isEmpty,
     );
     final search = selectBookmarkGridEntries(
@@ -1753,7 +2056,7 @@ void main() {
       mirrors: BookmarkMirrorState.fromJson(state.mirrors.toJson()),
     );
     expect(
-      BookmarkReadProjection(restored, BookmarkView.group(root)).unseenIds,
+      BookmarkSeenProjection(restored, BookmarkView.group(root)).unseenIds,
       projection.unseenIds,
     );
     await engine.unsubscribe(identity.id, child);
@@ -1776,22 +2079,22 @@ void main() {
       final root = state.mirrors.localIdFor(identity.id, parent)!;
       final nested = state.mirrors.localIdFor(identity.id, child)!;
       final key = syncBookmarkMemberKey(pageRecord);
-      await engine.markRead(root, {key});
+      await engine.markSeen(root, {key});
       state = await library.load();
       final entry = BookmarkPostEntry(state.items.single);
-      final captured = BookmarkReadProjection(
+      final captured = BookmarkSeenProjection(
         state,
         BookmarkView.subtree(root),
       ).target(entry)!;
       expect(
-        BookmarkReadProjection(
+        BookmarkSeenProjection(
           state,
           BookmarkView.subtree(root),
         ).isUnseen(entry),
         isTrue,
       );
       expect(
-        BookmarkReadProjection(state, BookmarkView.group(root)).isUnseen(entry),
+        BookmarkSeenProjection(state, BookmarkView.group(root)).isUnseen(entry),
         isFalse,
       );
       await engine.receive(
@@ -1799,15 +2102,15 @@ void main() {
         publisherKey: identity.publicKey,
       );
       final before = await repository.readMirrorState();
-      await engine.markReadTargets([
+      await engine.markSeenTargets([
         captured,
-        BookmarkReadTarget(
+        BookmarkSeenTarget(
           groupId: nested,
           publisher: parent,
           source: child,
           member: key,
         ),
-        BookmarkReadTarget(
+        BookmarkSeenTarget(
           groupId: nested,
           publisher: identity.id,
           source: parent,
@@ -1816,8 +2119,8 @@ void main() {
       ]);
       expect(await repository.readMirrorState(), before);
       expect(
-        SyncGroupReadingState.fromJson(before.owners[nested]!.reading)
-            .unreadMembers,
+        SyncGroupSeenState.fromJson(before.owners[nested]!.reading)
+            .unseenMembers,
         contains(key),
       );
     },
@@ -1862,8 +2165,12 @@ void main() {
         additionalOverrides: [
           deterministicImageDioOverride(),
           deterministicFaviconDioOverride(),
-          bookmarkRepoProvider.overrideWith((_) async => repository),
-          bookmarkGroupRepoProvider.overrideWith((_) async => groups),
+          bookmarkRepoProvider.overrideWith(
+            (_) => Future.sync(() => repository),
+          ),
+          bookmarkGroupRepoProvider.overrideWith(
+            (_) => Future.sync(() => groups),
+          ),
           dataMutationCoordinatorProvider.overrideWithValue(
             repository.coordinator,
           ),
@@ -1871,7 +2178,9 @@ void main() {
           bookmarkUrlResolverProvider.overrideWith(
             (_, _) => const DefaultImageUrlResolver(),
           ),
-          miteMiteServiceProvider.overrideWith((_) async => service),
+          miteMiteServiceProvider.overrideWith(
+            (_) => Future.sync(() => service),
+          ),
         ],
       );
       await harness.settle(tester);
@@ -1908,7 +2217,7 @@ void main() {
       expect(tester.widget<BookmarkLocalGroupCard>(card).unseenCount, 5);
       var seen = false;
       final marking = service
-          .markRead(root, {syncBookmarkMemberKey(fivePosts().first)})
+          .markSeen(root, {syncBookmarkMemberKey(fivePosts().first)})
           .whenComplete(() => seen = true);
       await pumpIO(tester, () => seen);
       await marking;
@@ -2166,10 +2475,9 @@ void main() {
     final before = await library.load();
     await engine.setAlias(identity.id, 'My sender');
     final root = before.mirrors.localIdFor(identity.id, parent)!;
-    await engine.markRead(
+    await engine.markSeen(
       root,
-      SyncGroupReadingState.fromJson(before.mirrors.owners[root]!.reading)
-          .members,
+      SyncGroupSeenState.fromJson(before.mirrors.owners[root]!.reading).members,
     );
     final after = await library.load();
     expect(after.mirrors.aliases[identity.id], 'My sender');
@@ -2201,7 +2509,9 @@ void main() {
           tester,
           viewportSize: Size(width, 844),
           additionalOverrides: [
-            miteMiteServiceProvider.overrideWith((_) async => service),
+            miteMiteServiceProvider.overrideWith(
+              (_) => Future.sync(() => service),
+            ),
           ],
         );
         await harness.settle(tester);
@@ -2212,11 +2522,8 @@ void main() {
         }
         await tester.tap(find.text('Settings').last);
         await harness.settle(tester);
-        await tester.ensureVisible(find.text('Export and Import').first);
-        await tester.tap(find.text('Export and Import').first);
-        await harness.settle(tester);
-        await tester.ensureVisible(find.text('MiteMite'));
-        await tester.tap(find.text('MiteMite'));
+        await tester.ensureVisible(find.text('MiteMite').first);
+        await tester.tap(find.text('MiteMite').first);
         await harness.settle(tester);
         for (final section in [
           'Published',
@@ -2250,7 +2557,6 @@ void main() {
         await tester.binding.handlePopRoute();
         await harness.settle(tester);
         expect(find.byType(MiteMitePage), findsNothing);
-        expect(find.byType(BackupAndRestorePage), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );
@@ -2356,17 +2662,19 @@ void main() {
           fs: const IoFileSystem(),
           codec: codec,
           storageFor: (path) async {
-            if (offline)
+            if (offline) {
               throw StateError(
                 'Shared folder must not be used for display retry',
               );
+            }
             return DirectoryMiteMiteStorage(path);
           },
           identity: await SyncSigningIdentity.create(),
           mutations: repository.coordinator,
           onApplied: () async {
-            if (failReload)
+            if (failReload) {
               throw StateError('Injected consumer reload failure');
+            }
             await container.read(bookmarkProvider.notifier).refresh();
           },
         );
@@ -2445,8 +2753,10 @@ void main() {
     await advertise(a, b);
     final container = ProviderContainer(
       overrides: [
-        bookmarkRepoProvider.overrideWith((_) async => repository),
-        bookmarkGroupRepoProvider.overrideWith((_) async => groups),
+        bookmarkRepoProvider.overrideWith((_) => Future.sync(() => repository)),
+        bookmarkGroupRepoProvider.overrideWith(
+          (_) => Future.sync(() => groups),
+        ),
         dataMutationCoordinatorProvider.overrideWithValue(
           repository.coordinator,
         ),
@@ -2548,10 +2858,13 @@ void main() {
         const [],
         drafts: [pageRecord],
       )).group;
+      var seenProjections = 0;
+      var fullProjections = 0;
       Future<MiteMiteService> device(
         BookmarkHiveRepository store,
-        UnifiedBookmarkGroupRepository organization,
-      ) async => MiteMiteService(
+        UnifiedBookmarkGroupRepository organization, {
+        bool measureSeen = false,
+      }) async => MiteMiteService(
         preferences: _Store(),
         store: store,
         groups: organization,
@@ -2560,9 +2873,18 @@ void main() {
         storageFor: (location) async => DirectoryMiteMiteStorage(location),
         identity: await SyncSigningIdentity.create(),
         mutations: store.coordinator,
+        onApplied: measureSeen ? () async => fullProjections++ : null,
+        onBookmarkSeenApplied: measureSeen
+            ? (source, before, revision, snapshot) async {
+                expect(source, same(store));
+                expect(revision, before + 1);
+                expect(snapshot, await store.readMirrorState());
+                seenProjections++;
+              }
+            : null,
       );
       final a = await device(repository, groups);
-      final b = await device(other, otherGroups);
+      final b = await device(other, otherGroups, measureSeen: true);
       addTearDown(a.dispose);
       addTearDown(b.dispose);
       final path = '${directory.path}/two_devices';
@@ -2593,20 +2915,65 @@ void main() {
       expect(await storage.list('devices/${a.identity.id}/catalog'), ca);
       expect(await storage.list('devices/${b.identity.id}/catalog'), cb);
       final received = sb.mirrors.localIdFor(a.identity.id, ga.id)!;
-      final reading = SyncGroupReadingState.fromJson(
+      final reading = SyncGroupSeenState.fromJson(
         sb.mirrors.owners[received]!.reading,
       );
-      await b.markRead(received, reading.members);
+      final owner = sb.mirrors.owners[received]!;
+      expect(owner.bookmarkBucketManifest, isNotNull);
+      fullProjections = 0;
+      final targets = [
+        for (final key in reading.members)
+          BookmarkSeenTarget(
+            groupId: received,
+            publisher: a.identity.id,
+            source: ga.id,
+            member: key,
+          ),
+      ];
+      await b.markSeenTargets(targets);
+      await b.markSeenTargets(targets);
+      final seen = (await other.readMirrorState()).owners[received]!;
+      expect(seen.bookmarkBucketManifest, owner.bookmarkBucketManifest);
+      expect(seen.descriptorDigest, owner.descriptorDigest);
+      expect(seenProjections, 1);
+      expect(fullProjections, 0);
+      await b.synchronize();
+      expect(fullProjections, 0);
       await groups.renameGroup(ga.id, 'A renamed');
       await a.synchronize(trigger: SyncTrigger.localChange);
       await b.synchronize();
       sb = await otherLibrary.load();
       expect(sb.groupsById[received]!.name, 'A renamed');
       expect(
-        SyncGroupReadingState.fromJson(sb.mirrors.owners[received]!.reading)
-            .readMembers,
+        SyncGroupSeenState.fromJson(sb.mirrors.owners[received]!.reading)
+            .seenMembers,
         reading.members,
       );
+      final extra = (await library.createGroupWithSavedRecords(
+        'Second root',
+        const [],
+        drafts: [workRecord],
+      )).group;
+      await repository.commitOrganization(
+        groups: [
+          (await groups.getGroup(ga.id))!.copyWith(parentGroupId: extra.id),
+        ],
+      );
+      await a.publishRoots({ga.id, extra.id});
+      await b.synchronize();
+      await b.subscribe(a.identity.id, {extra.id});
+      expect((await otherGroups.getGroup(received))!.parentGroupId, isNotNull);
+      await b.unsubscribe(a.identity.id, extra.id);
+      expect((await otherGroups.getGroup(received))!.parentGroupId, isNull);
+      final retained = (await other.readMirrorState()).owners[received]!;
+      expect(retained.bookmarkBucketManifest, owner.bookmarkBucketManifest);
+      final cache = Directory(
+        '${other.bookmarkPublicationIndexPath}.received/${a.identity.id}',
+      );
+      expect(Directory('${cache.path}/${extra.id}').existsSync(), isFalse);
+      expect(Directory('${cache.path}/${ga.id}').existsSync(), isTrue);
+      await b.forget(a.identity.id);
+      expect(cache.existsSync(), isFalse);
     },
   );
 
@@ -2739,7 +3106,9 @@ void main() {
         ProviderScope(
           overrides: [
             miteMiteActivationProvider.overrideWith((_) => true),
-            miteMiteServiceProvider.overrideWith((_) async => service),
+            miteMiteServiceProvider.overrideWith(
+              (_) => Future.sync(() => service),
+            ),
             bookmarkProvider.overrideWith(() => _SnapshotLibrary(snapshot)),
             followingTopicsProvider.overrideWith(_EmptyFollowing.new),
             booruConfigProvider.overrideWith(
@@ -2919,7 +3288,9 @@ void main() {
       service.failure = const SyncConflict();
       final app = ProviderScope(
         overrides: [
-          miteMiteServiceProvider.overrideWith((_) async => service),
+          miteMiteServiceProvider.overrideWith(
+            (_) => Future.sync(() => service),
+          ),
           bookmarkProvider.overrideWith(() => _SnapshotLibrary(snapshot)),
         ],
         child: BooruLocalization(
@@ -3013,7 +3384,9 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
-              miteMiteServiceProvider.overrideWith((_) async => service),
+              miteMiteServiceProvider.overrideWith(
+                (_) => Future.sync(() => service),
+              ),
               bookmarkProvider.overrideWith(() => _SnapshotLibrary(snapshot)),
             ],
             child: BooruLocalization(
@@ -3083,7 +3456,7 @@ void main() {
     await service.setCollectionAlias(childId, '  My child  ');
     expect(opens, opened);
     expect(service.events.history, history);
-    expect((await repository.readMirrorState()), before.mirrors);
+    expect(await repository.readMirrorState(), before.mirrors);
     expect((await library.load()).groupsById[localChild]!.name, 'B');
     expect(service.hasUnpublishedChanges, isFalse);
     await advertise(a, b, childName: 'Latest source name', siblings: true);
@@ -3192,11 +3565,11 @@ void main() {
         await pumpIO(tester, () => button(parent).evaluate().isNotEmpty);
         await tester.ensureVisible(button(parent));
         await tester.tap(button(parent));
-        await pumpIO(tester, () => entered[0].isCompleted);
-        expect(tester.widget<TextButton>(button(parent)).onPressed, isNull);
+        await pumpIO(tester, () => entered[0].isCompleted, settle: false);
+        expect(tester.widget<TextButton>(button(parent)).onPressed, isNotNull);
         expect(
           tester.widget<TextButton>(button(parent)).child,
-          isA<Text>().having((t) => t.data, 'label', 'Updating…'),
+          isA<Text>().having((t) => t.data, 'label', 'Cancel'),
         );
         expect(tester.widget<TextButton>(button(child)).onPressed, isNotNull);
         expect(
@@ -3206,16 +3579,16 @@ void main() {
         await tester.ensureVisible(button(child));
         await tester.tap(button(child));
         await tester.pump();
-        expect(tester.widget<TextButton>(button(child)).onPressed, isNull);
+        expect(tester.widget<TextButton>(button(child)).onPressed, isNotNull);
         expect(
           entered[1].isCompleted,
           isFalse,
           reason: 'The second click queues behind the existing write lock',
         );
         resume[0].complete();
-        await pumpIO(tester, () => entered[1].isCompleted);
+        await pumpIO(tester, () => entered[1].isCompleted, settle: false);
         expect(tester.widget<TextButton>(button(parent)).onPressed, isNotNull);
-        expect(tester.widget<TextButton>(button(child)).onPressed, isNull);
+        expect(tester.widget<TextButton>(button(child)).onPressed, isNotNull);
         resume[1].complete();
         await pumpIO(tester, () => !service.hasPendingActions);
         final state = (await tester.runAsync(repository.readMirrorState))!;
@@ -3263,7 +3636,9 @@ void main() {
       });
       Widget app(String? section) => ProviderScope(
         overrides: [
-          miteMiteServiceProvider.overrideWith((_) async => service),
+          miteMiteServiceProvider.overrideWith(
+            (_) => Future.sync(() => service),
+          ),
           bookmarkProvider.overrideWith(() => _SnapshotLibrary(snapshot)),
         ],
         child: BooruLocalization(
@@ -3363,14 +3738,16 @@ void main() {
       addTearDown(service.dispose);
       Widget app(String? section) => ProviderScope(
         overrides: [
-          miteMiteServiceProvider.overrideWith((_) async => service),
+          miteMiteServiceProvider.overrideWith(
+            (_) => Future.sync(() => service),
+          ),
           bookmarkProvider.overrideWith(() => _SnapshotLibrary(state)),
         ],
         child: BooruLocalization(
           child: MaterialApp(
             builder: (context, child) => MediaQuery(
               data: MediaQuery.of(context)
-                  .copyWith(textScaler: TextScaler.linear(1.7)),
+                  .copyWith(textScaler: const TextScaler.linear(1.7)),
               child: KurumiTheme(
                 data: KurumiThemeData.fromMaterial(Theme.of(context)),
                 child: child!,
@@ -3406,8 +3783,9 @@ void main() {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
         (call) async {
-          if (call.method == 'Clipboard.setData')
+          if (call.method == 'Clipboard.setData') {
             copied = (call.arguments as Map)['text'] as String;
+          }
           return null;
         },
       );
@@ -3443,8 +3821,9 @@ void main() {
       void changed() {
         if (service.name == 'My local device' &&
             !service.busy &&
-            !renamed.isCompleted)
+            !renamed.isCompleted) {
           renamed.complete();
+        }
       }
 
       service.addListener(changed);
@@ -3619,24 +3998,24 @@ void main() {
     expect(state.records, hasLength(2));
     expect(state.groupsById[bId]!.parentGroupId, aId);
     expect(state.mirrors.subscriptions[identity.id], {parent, child});
-    final before = SyncGroupReadingState.fromJson(
+    final before = SyncGroupSeenState.fromJson(
       state.mirrors.owners[bId]!.reading,
     );
     await engine.acknowledgeArrival(bId, before.revision);
-    var reading = SyncGroupReadingState.fromJson(
+    var reading = SyncGroupSeenState.fromJson(
       (await repository.readMirrorState()).owners[bId]!.reading,
     );
     expect(reading.arrivals, isEmpty);
-    expect(reading.unreadMembers, hasLength(2));
-    await engine.markRead(bId, {reading.members.first});
-    reading = SyncGroupReadingState.fromJson(
+    expect(reading.unseenMembers, hasLength(2));
+    await engine.markSeen(bId, {reading.members.first});
+    reading = SyncGroupSeenState.fromJson(
       (await repository.readMirrorState()).owners[bId]!.reading,
     );
-    expect(reading.unreadMembers, hasLength(1));
+    expect(reading.unseenMembers, hasLength(1));
     expect(
-      SyncGroupReadingState.fromJson(
+      SyncGroupSeenState.fromJson(
         (await repository.readMirrorState()).owners[aId]!.reading,
-      ).unreadMembers,
+      ).unseenMembers,
       hasLength(1),
     );
     await engine.unsubscribe(identity.id, child);
@@ -3700,7 +4079,12 @@ void main() {
     );
   });
 
-  for (final schema in [6, 7]) {
+  const unsupportedBookmarkSchema = kBookmarksBackupVersion + 1;
+  for (final schema in [
+    kRemoteBookmarksBackupVersion,
+    kBookmarksBackupVersion,
+    unsupportedBookmarkSchema,
+  ]) {
     test(
       'same applied bytes cannot bypass schema or descriptor checks: $schema',
       () async {
@@ -3747,7 +4131,9 @@ void main() {
         await expectLater(
           engine.receive(ticket: ticket, publisherKey: identity.publicKey),
           throwsA(
-            schema == 7 ? isA<SyncUpdateRequired>() : isA<SyncReplayRejected>(),
+            schema == unsupportedBookmarkSchema
+                ? isA<SyncUpdateRequired>()
+                : isA<SyncReplayRejected>(),
           ),
         );
         expect(await repository.readMirrorState(), before);
@@ -3948,7 +4334,7 @@ void main() {
       );
       // The corrupt immutable winner is superseded at a fresh sequence before
       // retention removes it as an obsolete incomplete catalog.
-      expect(await catalogFile.exists(), isFalse);
+      expect(catalogFile.existsSync(), isFalse);
       await service.forget(identity.id);
       expect((await library.load()).groupsById.containsKey(copy.id), isTrue);
     },
@@ -4027,6 +4413,35 @@ class _PausedStorage implements MiteMiteStorage {
   @override
   Future<void> deleteOwnedRevision(String path, {required String owner}) =>
       delegate.deleteOwnedRevision(path, owner: owner);
+  @override
+  Future<void> deleteOwnedDirectory(String path, {required String owner}) =>
+      delegate.deleteOwnedDirectory(path, owner: owner);
+}
+
+class _PausedImportStorage extends _PausedStorage {
+  _PausedImportStorage(super.delegate, this.payload, this.childPayload);
+  final String payload;
+  final String childPayload;
+  final childEntered = Completer<void>();
+  final resumeChild = Completer<void>();
+
+  @override
+  Future<List<String>> list(String path) => delegate.list(path);
+
+  @override
+  Future<Uint8List?> read(
+    String path, {
+    int maxBytes = miteMiteMaxBytes,
+  }) async {
+    if (path == payload && !entered.isCompleted) {
+      entered.complete();
+      await resume.future;
+    } else if (path == childPayload && !childEntered.isCompleted) {
+      childEntered.complete();
+      await resumeChild.future;
+    }
+    return delegate.read(path, maxBytes: maxBytes);
+  }
 }
 
 class _SnapshotLibrary extends BookmarkLibraryNotifier {
@@ -4043,8 +4458,8 @@ class _SyncTestSettings extends SettingsNotifier {
 class _EmptyFollowing extends FollowingTopicsNotifier {
   @override
   Future<FollowingTopicsState> build() async => FollowingTopicsState(
-    topics: [],
-    refreshingIds: {},
+    topics: const [],
+    refreshingIds: const {},
     batchCompleted: 0,
     batchTotal: 0,
     organization: TopicOrganization(folders: const []),
@@ -4070,4 +4485,7 @@ class _PollStorage implements MiteMiteStorage {
   @override
   Future<void> deleteOwnedRevision(String path, {required String owner}) =>
       delegate.deleteOwnedRevision(path, owner: owner);
+  @override
+  Future<void> deleteOwnedDirectory(String path, {required String owner}) =>
+      delegate.deleteOwnedDirectory(path, owner: owner);
 }

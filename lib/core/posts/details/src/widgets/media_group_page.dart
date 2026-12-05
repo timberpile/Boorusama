@@ -1,9 +1,11 @@
 import '../../../../boorus/booru/types.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../../../foundation/networking.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../images/booru_image.dart';
 import '../../../../configs/manage/widgets.dart';
@@ -72,7 +74,7 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
   var _preloadScheduled = false;
   Object? _currentCoverKey;
   Object? _sequenceKey;
-  Object _pagerIdentity = Object();
+  var _pagerIdentity = Object();
   ({GroupLoadKey key, int generation})? _reindex;
   Object? _completedCoverKey;
 
@@ -118,7 +120,7 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
     setState(() => _completedCoverKey = key);
   }
 
-  void _preload(MediaGroupState state, int index) {
+  void _preload(ContentPreloadRequest source) {
     if (_preloadScheduled) return;
     _preloadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -126,13 +128,22 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
       if (!mounted ||
           !NavigationActivity.of(context) ||
           PostDetailsPageViewScope.of(context).page != widget.index ||
+          !ref.read(automaticMediaLoadingEnabledProvider)) {
+        return;
+      }
+      final state = ref.read(mediaGroupProvider(widget.entry));
+      final access = state.access;
+      if (access?.key != source.access ||
           !identical(
-            ref.read(contentAccessContextProvider(state.access!.key)),
-            state.access,
+            ref.read(contentAccessContextProvider(source.access)),
+            access,
           )) {
         return;
       }
-      final config = state.access!.config!;
+      final members = state.members?.members;
+      final index = members == null ? null : widget.checkpoint.indexIn(members);
+      if (members == null || index == null || state.failed) return;
+      final config = access!.config!;
       final resolver = ref.read(mediaUrlResolverProvider(config.auth));
       _preloader?.preloadWithStrategy(
         strategy: DirectionBasedPreloadStrategy(
@@ -145,16 +156,27 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
           ),
         ),
         currentPage: index,
-        itemCount: state.members!.members.length,
+        itemCount: members.length,
         mediaBuilder: (page) {
           final post = state.postAt(page);
-          return post == null
-              ? null
-              : thumbnailOnlyViewerPreloadMedia(
-                  post,
-                  thumbnailUrl: post.sampleImageUrl,
-                  displayUrl: resolver.resolveMediaUrl(post, config.viewer),
-                );
+          if (post == null ||
+              ref
+                      .read(
+                        contentPostVisibilityProvider((
+                          access: access.key,
+                          post: post,
+                        )),
+                      )
+                      .asData
+                      ?.value !=
+                  true) {
+            return null;
+          }
+          return viewerPreloadMedia(
+            post,
+            thumbnailUrl: post.sampleImageUrl,
+            displayUrl: resolver.resolveMediaUrl(post, config.viewer),
+          );
         },
       );
     });
@@ -200,8 +222,9 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
     ref.read(groupReadingProvider(widget.entry).notifier).cancelOrder();
     final key = state.loadKey;
     if (key == null) {
-      if (state.access case final access?)
+      if (state.access case final access?) {
         ref.invalidate(contentGroupSourceProvider(access.key));
+      }
       return;
     }
     if (state.failed) {
@@ -231,9 +254,9 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
         final index = members == null
             ? null
             : widget.checkpoint.indexIn(members);
+        final loadFailed = state.failed || state.members?.nextPageError != null;
         final unavailable =
-            state.failed ||
-            state.members?.nextPageError != null ||
+            loadFailed ||
             (members != null && state.members?.next == null && index == null);
         // The first Work may already have a decoded timeline cover when its
         // Page manifest arrives. Keep that same cover element mounted over
@@ -242,16 +265,16 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
             widget.entry.summary.cover ?? state.details?.summary.cover;
         final coverUrl = cover?.sample?.toString();
         final access = state.access;
-        final firstPost = index == null ? null : state.postAt(index);
+        final selectedPost = index == null ? null : state.postAt(index);
         // Only a new manifest, media identity or access generation can reopen
         // the handoff; unrelated provider rebuilds preserve decoded pixels.
         final coverKey = (
           access?.key,
           state.members?.generation,
           index == null ? null : members?[index].memberKey,
-          firstPost == null ? null : postViewerIdentity(firstPost),
-          firstPost?.sampleImageUrl,
-          firstPost?.originalImageUrl,
+          selectedPost == null ? null : postViewerIdentity(selectedPost),
+          selectedPost?.sampleImageUrl,
+          selectedPost?.originalImageUrl,
         );
         _currentCoverKey = coverKey;
         final showCover =
@@ -260,7 +283,7 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
             autoLoad &&
             _completedCoverKey != coverKey &&
             !unavailable &&
-            (index == null || state.details == null || firstPost != null) &&
+            (index == null || state.details == null || selectedPost != null) &&
             widget.checkpoint.memberKey == null &&
             access?.config != null &&
             coverUrl != null;
@@ -295,7 +318,15 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
           ],
         );
         if (index == null || (state.details == null && !state.failed)) {
+          _preloader?.cancelAll();
           if (index == null && state.members?.next != null) _loadNext(state);
+          final connection = loadFailed
+              ? ref.watch(currentConnectivityProvider).asData?.value
+              : null;
+          final offline =
+              connection != null &&
+              (connection.isEmpty ||
+                  connection.contains(ConnectivityResult.none));
           return withCover(
             GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -306,9 +337,8 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(context.t.content_viewer.page_unavailable),
-                          if ((state.failed ||
-                                  state.members?.nextPageError != null) &&
-                              state.access != null)
+                          if (offline) Text(context.t.network.unavailable),
+                          if (loadFailed && state.access != null)
                             TextButton(
                               onPressed: () => _retry(state),
                               child: Text(context.t.generic.action.retry),
@@ -353,17 +383,27 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
         };
         if (index >= members!.length - 2) _loadNext(state);
         final config = state.access!.config!;
-        if (outerIndex == widget.index && NavigationActivity.of(context)) {
+        final active =
+            outerIndex == widget.index && NavigationActivity.of(context);
+        if (active && autoLoad && !state.failed) {
+          final source = (auth: config.auth, access: state.access!.key);
           _preloader = ref.watch(
             contentOccurrencePreloadManagerProvider((
-              source: (auth: config.auth, access: state.access!.key),
+              source: source,
               occurrence: this,
             )),
           );
-          _preload(state, index);
+          ref.watch(mediaUrlResolverProvider(config.auth));
+          _preload(source);
         } else {
           _preloader?.cancelAll();
         }
+        final selectedMember = members[index];
+        final position =
+            widget.entry.contentReference.sourceKey.startsWith('work:')
+            ? selectedMember.sourcePosition ?? index
+            : index;
+        final total = state.members?.sourceTotal ?? members.length;
         return withCover(
           Stack(
             fit: StackFit.expand,
@@ -432,15 +472,6 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
                         child: _MediaPage(
                           key: ValueKey((member.memberKey, state.access!.key)),
                           post: post,
-                          memberKey: member.memberKey,
-                          memberNumber:
-                              (widget.entry.contentReference.sourceKey
-                                      .startsWith('work:')
-                                  ? member.sourcePosition ?? pageIndex
-                                  : pageIndex) +
-                              1,
-                          memberCount:
-                              state.members?.sourceTotal ?? members.length,
                           controller: widget.controllerForPost(post),
                           onControllerReleased: widget.onControllerReleased,
                           onControllerAttached: widget.onControllerAttached,
@@ -453,16 +484,25 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
                           onImageUnavailable: pageIndex == index
                               ? () => _finishCoverHandoff(coverKey)
                               : null,
-                          active:
-                              outerIndex == widget.index &&
-                              pageIndex == index &&
-                              NavigationActivity.of(context),
+                          active: active && pageIndex == index,
                         ),
                       );
                     },
                   ),
                 ),
               ),
+              // The reading hint belongs to the media frame as pages slide.
+              if (active && selectedPost != null && total > 1)
+                Positioned.fill(
+                  child: MediaGroupPageIndicator(
+                    memberKey: selectedMember.memberKey,
+                    page: position + 1,
+                    total: total,
+                    disableAnimation: ref
+                        .watch(settingsProvider)
+                        .reduceAnimations,
+                  ),
+                ),
               if (state.members?.nextPageError != null &&
                   index == members.length - 1)
                 Align(
@@ -493,9 +533,6 @@ class _MediaPage extends ConsumerStatefulWidget {
     required this.config,
     required this.outerIndex,
     required this.active,
-    required this.memberKey,
-    required this.memberNumber,
-    required this.memberCount,
     this.onImageReady,
     this.onDisplayed,
     this.onImageUnavailable,
@@ -508,9 +545,6 @@ class _MediaPage extends ConsumerStatefulWidget {
   final BooruConfig config;
   final int outerIndex;
   final bool active;
-  final String memberKey;
-  final int memberNumber;
-  final int memberCount;
   final VoidCallback? onImageReady;
   final VoidCallback? onDisplayed;
   final VoidCallback? onImageUnavailable;
@@ -643,21 +677,7 @@ class _MediaPageState extends ConsumerState<_MediaPage> {
         ),
       ),
     );
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        ViewerMediaViewport.maybeOf(context)?.present(contentSize, media) ??
-            media,
-        if (widget.active && widget.memberCount > 1)
-          Positioned.fill(
-            child: MediaGroupPageIndicator(
-              memberKey: widget.memberKey,
-              page: widget.memberNumber,
-              total: widget.memberCount,
-              disableAnimation: ref.watch(settingsProvider).reduceAnimations,
-            ),
-          ),
-      ],
-    );
+    return ViewerMediaViewport.maybeOf(context)?.present(contentSize, media) ??
+        media;
   }
 }

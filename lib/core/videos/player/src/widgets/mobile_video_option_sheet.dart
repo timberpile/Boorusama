@@ -60,9 +60,6 @@ class MobileVideoOptionSheet extends ConsumerWidget {
             ],
           ),
         ),
-        SizedBox(
-          height: MediaQuery.viewPaddingOf(context).bottom,
-        ),
       ],
     );
   }

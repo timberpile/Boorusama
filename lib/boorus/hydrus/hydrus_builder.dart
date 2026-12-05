@@ -120,8 +120,7 @@ class HydrusSearchPage extends ConsumerWidget {
     final postRepo = ref.watch(originAwarePostRepoProvider(ref.watchConfig));
     return SearchPageScaffold(
       params: params,
-      fetcher: (page, controller) =>
-          postRepo.getPostsFromController(controller.tagSet, page),
+      fetcher: (page, tags) => postRepo.getPostsFromController(tags, page),
     );
   }
 }

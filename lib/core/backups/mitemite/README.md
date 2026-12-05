@@ -5,9 +5,8 @@ Bookmark Groups and Following Topics/folders/Feeds. Each device can publish its 
 collections and receive another device's collections through a user-selected shared
 directory. Received definitions are source-owned and read-only; this is **not**
 bidirectional editing. MiteMite naming applies to source paths, feature-specific
-symbols, localization, native channels and persisted identifiers. This feature
-has not shipped; the owner approved renaming all identifiers without a naming
-migration, compatibility aliases or fallback to the previous development state.
+symbols, localization, native channels and persisted identifiers. MiteMite
+first shipped in Boorusama Timber v4.6.1-timberpile.4.
 
 **Status:** Integrated into `develop` after owner approval for #144. See the
 [canonical v5 specification](../../../../docs/designs/2026-11-03-folder-based-collection-sync.md),
@@ -18,14 +17,42 @@ and [verification handoff](../../../../docs/handoffs/144-interrupted-web-remedia
 Those documents supersede historical implementation notes. This README describes
 the current integration, not an independent test or release approval.
 
+## Removing shares and recovering the folder
+
+Updated publishers advertise their complete current set in signed catalog
+scope version 2. Subscribers on updated apps remove uncovered mirrors after
+verifying a catalog that omits them. A saved direct subscription retains its
+source ID so a later publication of the same source can reconnect. Older
+catalogs retain their explicit withdrawal rules. Older apps need an update to
+interpret scope version 2.
+
+The publisher removes obsolete catalogs and retired collection directories only
+after committing the new signed catalog. Turning MiteMite off stops normal
+sync and deletes this device's directory. Pending deletion survives restart.
+Turning it back on reuses the saved configuration. A missing remote device
+preserves received copies and trust, and Forget Device clears those copies
+and subscriptions. Enabled devices rebuild all active missing revisions after
+a folder wipe when the selected location is accessible.
+
+Host tests exercise two independent libraries against a shared desktop folder.
+The Android SAF cleanup instrumentation suite builds. Live Android and
+file-replication acceptance are pending.
+
 ## Application and management flow
 
-- **Settings → Export & Import → MiteMite** opens the existing Kurumi-based
+- **Settings → MiteMite** opens the existing Kurumi-based
   management UI. Opening the page alone does not activate transport. Selecting a
   **Storage Location** enables startup/resume and foreground reconciliation,
   one-minute polling, and coalescing of local changes. A filesystem watcher is used
-  where supported; Android SAF relies on polling. A terminated app does not
-  perform ongoing discovery or send instant remote-change notifications.
+  where supported; Android SAF relies on polling. Android's optional **Daily
+  Check** schedules a signed update at a local **Check Time**, including when
+  the app is closed. It is off by default and starts with a target time of 08:00.
+  WorkManager and device conditions can delay execution. Background SAF listings and
+  buffered reads have a 30-second deadline. Android can ask a
+  DocumentsProvider to cancel a read, but a provider may retain its own
+  blocked operation. Streamed payload copies use the background reader and
+  finish verification or clean up staging before returning. Signed writes
+  already underway are left to finish and use normal journal recovery.
 - Android uses a persisted SAF document-tree grant; desktop uses an accessible
   local or mounted directory. Syncthing or SMB may propagate files externally;
   Boorusama does **not** implement either transport. Changing Storage Location
@@ -91,11 +118,22 @@ The repository and mutation boundaries enforce these rules beyond the UI.
   separate OBSERVED/APPLIED checkpoints, immutable content and bounded
   validation. The producer writes complete package data before the descriptor
   and signed catalog; no incomplete or absent file authorizes deletion.
-- `bookmark_package.dart` and `following_package.dart` build scoped,
-  credential-free `.bsexport` content. `receive_preparation.dart` and the mirror
-  engines validate hashes, schema versions, source identity, typed members,
-  resource bounds and ownership before journaled application. One
-  (publisher, kind, source) identity maps to one canonical receiver mirror.
+- Bookmark publications use complete manifests and reusable, immutable
+  credential-free chunks. A signed catalog authenticates each manifest, which
+  identifies the chunks needed for that revision. The private publication index
+  tracks affected buckets through the Bookmark journal. A receiver can jump
+  directly to the latest manifest and reuse locally verified buckets. Catalogs
+  with Bookmark manifests require an updated subscriber. Older signed JSON and
+  schema 7 `.bsexport` revisions remain readable. Following keeps its scoped
+  `.bsexport` payload. The 2 GiB compressed and 8 GiB expanded staging budgets
+  require available device storage.
+- Receive validates hashes, source scope, typed members and ownership before
+  applying. It stages incoming rows on disk and builds a deduplicated write
+  plan for the connected unit. Warm membership and reading changes update
+  indexed rows. Large commits keep payload rows beside the existing Bookmark
+  journal and replay them in bounded batches. The journal commits records,
+  membership dates, ownership and subscription state together.
+  One (publisher, kind, source) identity maps to one canonical receiver mirror.
 - `bookmark_mirror_engine.dart` and `following_mirror_engine.dart` preserve
   source hierarchy, memberships/definitions, subscriptions and independent
   receiver-local state. Repository write guards protect mirrors against ordinary
@@ -116,17 +154,17 @@ The repository and mutation boundaries enforce these rules beyond the UI.
   mounted-directory access and safe paths. `retention.dart` performs bounded,
   owned-history maintenance without deleting another publisher's content.
 
-## Bookmark reading and Timeline
+## Bookmark seen state and Timeline
 
 - A received Group card displays **`N` = number of still-Unseen saved members**,
   deduplicated by portable identity across its received subtree. It shows no
   `+N` arrival badge or removal dot. **Opening a Group does not mark any member
   Seen or clear the count.** Historic arrival fields may remain in receiver-local
   storage for compatibility but do not drive the visible badge.
-- Individual Group viewing and explicit Mark Read affect only that Group's
+- Individual Group viewing and explicit Mark Seen affect only that Group's
   receiver-local reading state. In a **combined/subtree** timeline a member is
   Unseen if **any** covered canonical Group considers it Unseen; actual full
-  Viewer display or explicit Mark Read from that combined view marks it Seen
+  Viewer display or explicit Mark Seen from that combined view marks it Seen
   in every corresponding covered Group in the same publisher subtree. Other
   publishers, source Groups outside the viewed subtree and local copies are
   unaffected. Captured ownership/source identities are revalidated before
@@ -149,7 +187,7 @@ The repository and mutation boundaries enforce these rules beyond the UI.
   Unsubscribe and other Group commands must never be added to Timeline
   options**. Standard Pixiv Work long-press selection saves selected Works,
   not arbitrary Pages. Following Post NEW and definition-change indicators
-  are separate from Bookmark read state.
+  are separate from Bookmark seen state.
 
 ## Notifications, activity and verification
 
@@ -172,8 +210,8 @@ The repository and mutation boundaries enforce these rules beyond the UI.
 - Before trust, notifications reveal no collection labels or media data.
   Permission denial or unavailable delivery leaves in-app discovery and Activity
   accessible. Warm/cold taps wait for navigation readiness, without granting trust,
-  subscribing or consuming Post/Topic read state. Discovery requires a running
-  application scan; there is no terminated-app push service.
+  subscribing or consuming Post/Topic read state. Android can deliver the same
+  notices after an enabled daily sync using existing notification permissions.
 - `local_events.dart` maintains bounded, durable Activity and delivery
   receipts; failures remain visible with retry paths. Notification reporting
   does not replace authoritative, committed source/mirror state.

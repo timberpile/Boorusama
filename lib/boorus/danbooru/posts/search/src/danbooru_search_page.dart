@@ -53,15 +53,13 @@ class _DanbooruSearchPageState extends ConsumerState<DanbooruSearchPage> {
         query: InheritedSearchPageController.of(context).tagString.value,
         itemBuilder: itemBuilder,
       ),
-      fetcher: (page, controller) => TaskEither(() async {
-        final query = controller.rawTagsString;
+      fetcher: (page, tags) => TaskEither(() async {
+        final query = tags.rawTagsString;
         final capability = ref.read(poolBookmarkCapabilityProvider(config));
-        final result = await postRepo
-            .getPostsFromController(controller.tagSet, page)
-            .run();
+        final result = await postRepo.getPostsFromController(tags, page).run();
         if (!isExplicitSeriesSearch(query) && capability != null) {
           await result.fold(
-            (_) async {},
+            (_) => Future.sync(() {}),
             (posts) => _series.loadPage(config, posts.posts, capability),
           );
         }

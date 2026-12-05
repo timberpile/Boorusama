@@ -2,6 +2,7 @@ import 'package:booru_clients/pixiv.dart';
 import 'package:boorusama/boorus/pixiv/posts/types.dart';
 import 'package:boorusama/boorus/pixiv/works/work_mapper.dart';
 import 'package:boorusama/core/content/types.dart';
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'work_test_fixtures.dart';
@@ -74,6 +75,50 @@ void main() {
       expect(result.hasMore, isTrue);
     },
   );
+
+  test('Work format facts include known originals from partial manifests', () {
+    final entries = pixivWorkListingEntries(
+      PixivIllustListResult(
+        illusts: [
+          work(
+            pageCount: 2,
+            pages: [
+              page(120, 0),
+              page(120, 1, original: 'https://i.pximg.net/original/120_p1.png'),
+            ],
+          ),
+          work(id: 121, pageCount: 2, pages: [page(121, 0)]),
+        ],
+      ),
+      access: workAccess(),
+    ).cast<GroupContentEntry>();
+    expect(
+      entries.first.loadedOriginalFormats,
+      {OriginalMediaFormat.jpg, OriginalMediaFormat.png},
+    );
+    expect(entries.last.loadedOriginalFormats, {OriginalMediaFormat.jpg});
+  });
+
+  test('extra Pixiv page slots cannot conceal a missing original', () {
+    final entries = pixivWorkListingEntries(
+      PixivIllustListResult(
+        illusts: [
+          work(
+            pageCount: 2,
+            pages: [
+              page(120, 0),
+              null,
+              page(120, 2, original: 'https://i.pximg.net/original/120_p2.png'),
+            ],
+          ),
+        ],
+      ),
+      access: workAccess(),
+    );
+    expect((entries.single as GroupContentEntry).loadedOriginalFormats, {
+      OriginalMediaFormat.jpg,
+    });
+  });
 
   test('list Summary needs no original media and preserves unknown count', () {
     final access = workAccess();

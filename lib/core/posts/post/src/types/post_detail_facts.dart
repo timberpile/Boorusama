@@ -8,6 +8,7 @@ final class PostDetailFacts extends Equatable {
     double? originalWidth,
     double? originalHeight,
     String? originalFormat,
+    this.originalAnimated,
     this.score,
     int? favoriteCount,
     int? commentCount,
@@ -20,10 +21,29 @@ final class PostDetailFacts extends Equatable {
        _commentCount = commentCount,
        _description = description;
 
+  factory PostDetailFacts.fromJson(Object? value) {
+    if (value == null) return const PostDetailFacts();
+    if (value is! Map || value.keys.any((k) => k is! String)) {
+      throw const FormatException('Invalid post detail facts');
+    }
+    return PostDetailFacts(
+      originalByteSize: value['originalByteSize'] as int?,
+      originalWidth: (value['originalWidth'] as num?)?.toDouble(),
+      originalHeight: (value['originalHeight'] as num?)?.toDouble(),
+      originalFormat: value['originalFormat'] as String?,
+      originalAnimated: value['originalAnimated'] as bool?,
+      score: value['score'] as int?,
+      favoriteCount: value['favoriteCount'] as int?,
+      commentCount: value['commentCount'] as int?,
+      description: value['description'] as String?,
+    );
+  }
+
   final int? _originalByteSize;
   final double? _originalWidth;
   final double? _originalHeight;
   final String? _originalFormat;
+  final bool? originalAnimated;
   final int? score;
   final int? _favoriteCount;
   final int? _commentCount;
@@ -50,28 +70,12 @@ final class PostDetailFacts extends Equatable {
     'originalWidth': ?originalWidth,
     'originalHeight': ?originalHeight,
     'originalFormat': ?originalFormat,
+    'originalAnimated': ?originalAnimated,
     'score': ?score,
     'favoriteCount': ?favoriteCount,
     'commentCount': ?commentCount,
     'description': ?description,
   };
-
-  factory PostDetailFacts.fromJson(Object? value) {
-    if (value == null) return const PostDetailFacts();
-    if (value is! Map || value.keys.any((k) => k is! String)) {
-      throw const FormatException('Invalid post detail facts');
-    }
-    return PostDetailFacts(
-      originalByteSize: value['originalByteSize'] as int?,
-      originalWidth: (value['originalWidth'] as num?)?.toDouble(),
-      originalHeight: (value['originalHeight'] as num?)?.toDouble(),
-      originalFormat: value['originalFormat'] as String?,
-      score: value['score'] as int?,
-      favoriteCount: value['favoriteCount'] as int?,
-      commentCount: value['commentCount'] as int?,
-      description: value['description'] as String?,
-    );
-  }
 
   @override
   List<Object?> get props => [
@@ -79,6 +83,7 @@ final class PostDetailFacts extends Equatable {
     originalWidth,
     originalHeight,
     originalFormat,
+    originalAnimated,
     score,
     favoriteCount,
     commentCount,
@@ -108,8 +113,9 @@ String? originalFormatFromMime(String? mime) {
   final parts = mime?.toLowerCase().split('/');
   if (parts == null ||
       parts.length != 2 ||
-      !{'image', 'video'}.contains(parts.first))
+      !{'image', 'video'}.contains(parts.first)) {
     return null;
+  }
   final subtype = parts.last.split(';').first.trim();
   return switch (subtype) {
     'jpeg' => 'jpg',

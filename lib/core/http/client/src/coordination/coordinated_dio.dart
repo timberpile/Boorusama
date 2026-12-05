@@ -2,8 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:cache_manager/cache_manager.dart';
 import 'package:coreutils/coreutils.dart';
 import 'package:dio/dio.dart';
+
+import '../data/client_io.dart'
+    if (dart.library.js_interop) '../data/client_web.dart'
+    show reportsDisabledRedirects;
 
 import 'api_quota_key.dart';
 import 'api_quota_policy.dart';
@@ -60,7 +65,21 @@ final class CoordinatedHttpClientAdapter implements HttpClientAdapter {
       );
     }
     if (options.extra[apiMediaRequestKey] == true) {
-      return delegate.fetch(options, requestStream, cancelFuture);
+      final response = await delegate.fetch(
+        options,
+        requestStream,
+        cancelFuture,
+      );
+      if (response.redirects case final redirects?) {
+        response.extra[effectiveMediaUriKey] = redirects.fold(
+          options.uri,
+          (uri, redirect) => uri.resolveUri(redirect.location),
+        );
+      } else if (!options.followRedirects &&
+          reportsDisabledRedirects(delegate)) {
+        response.extra[effectiveMediaUriKey] = options.uri;
+      }
+      return response;
     }
     final context =
         options.extra[apiRequestContextKey] as ApiRequestContext? ??

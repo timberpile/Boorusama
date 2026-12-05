@@ -31,8 +31,7 @@ class PixivWorkSearchPage extends ConsumerWidget {
     return SearchPageScaffold<Post>(
       params: params,
       textMatchers: [?ref.watch(queryMatcherProvider(config.auth))],
-      fetcher: (page, controller) =>
-          compatibility.getPostsFromController(controller.tagSet, page),
+      fetcher: (page, tags) => compatibility.getPostsFromController(tags, page),
       nativeResultBuilder:
           (
             context,
@@ -41,6 +40,8 @@ class PixivWorkSearchPage extends ConsumerWidget {
             initialScrollPosition,
             pageMode,
             header,
+            leadingSliver,
+            toolbarActions,
           ) {
             final composed = composer.compose(queryText.split(' '));
             final query = PixivQuery.parse(composed);
@@ -51,6 +52,9 @@ class PixivWorkSearchPage extends ConsumerWidget {
               initialScrollPosition: initialScrollPosition,
               pageMode: pageMode,
               header: header,
+              sliverHeaders: [?leadingSliver],
+              toolbarControls: [toolbarActions.follow],
+              toolbarMenuItems: [toolbarActions.share],
               fetchPage: (page) {
                 final client = ref.read(pixivClientProvider(config.auth));
                 return fetchPixivWorkPage(client, query, page);

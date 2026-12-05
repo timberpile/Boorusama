@@ -4,6 +4,7 @@ import 'package:kurumi/material.dart';
 import 'package:rich_text_controller/rich_text_controller.dart';
 
 // Project imports:
+import '../../../../tags/autocompletes/types.dart';
 import '../../../../tags/favorites/types.dart';
 import '../../../../tags/metatag/types.dart';
 import '../../../histories/types.dart';
@@ -18,6 +19,8 @@ class SearchPageController extends ChangeNotifier {
     required this.textMatchers,
     required this.metatagExtractor,
     this.onSearch,
+    this.resolveExactTag,
+    this.parseRawInput,
     this.optionKeys = const {},
     this.optionAliases = const {},
   }) {
@@ -37,6 +40,8 @@ class SearchPageController extends ChangeNotifier {
   final List<TextMatcher>? textMatchers;
   final MetatagExtractor? metatagExtractor;
   final void Function()? onSearch;
+  final AutocompleteData? Function(String)? resolveExactTag;
+  final List<TagSearchItem> Function(String)? parseRawInput;
   final Set<String> optionKeys;
   final Map<String, String> optionAliases;
   TextEditingValue? _draftBeforeEdit;
@@ -80,6 +85,12 @@ class SearchPageController extends ChangeNotifier {
       focus.unfocus();
       changeState(SearchState.options);
     }
+  }
+
+  void consumeMediaSuggestion(String draft) {
+    if (textController.text != draft) return;
+    _finishInput();
+    closeEditor();
   }
 
   void closeEditor() {
@@ -140,7 +151,42 @@ class SearchPageController extends ChangeNotifier {
         textController.text.trim().isEmpty) {
       return;
     }
-    _commitItem(TagSearchItem.raw(tag: textController.text));
+    _commitRawInput(textController.text);
+  }
+
+  void _commitRawInput(String input) {
+    final parsed = parseRawInput?.call(input);
+    if (parsed == null) {
+      _commitItem(TagSearchItem.raw(tag: input));
+      return;
+    }
+    final old = editingTag.value;
+    if (old == null) {
+      tagsController.addTags(parsed);
+    } else if (parsed.isNotEmpty && tagsController.tags.contains(old)) {
+      tagsController.updateTag(old, parsed.first);
+      tagsController.addTags(parsed.skip(1).toList());
+    }
+    _finishInput();
+    closeEditor();
+  }
+
+  void tapNativeSuggestion(
+    String tag, {
+    required String before,
+    String? category,
+  }) {
+    if (before.trim().isNotEmpty) {
+      _commitRawInput('$before$tag');
+      return;
+    }
+    _commitItem(
+      TagSearchItem.fromString(
+        tag,
+        extractor: metatagExtractor,
+        category: category,
+      ),
+    );
   }
 
   void tapTag(String tag, {String? category}) {
@@ -200,13 +246,13 @@ class SearchPageController extends ChangeNotifier {
         _isRaw(queryType) || (queryType == null && RegExp(r'\s').hasMatch(tag));
     tagString.value = tag;
     didSearchOnce.value = true;
-    tagsController
-      ..clear()
-      ..addTag(
-        raw
-            ? TagSearchItem.raw(tag: tag)
-            : TagSearchItem.fromString(tag, extractor: metatagExtractor),
-      );
+    tagsController.clear();
+    if (tag.isEmpty) return;
+    tagsController.addTag(
+      raw
+          ? TagSearchItem.raw(tag: tag)
+          : TagSearchItem.fromString(tag, extractor: metatagExtractor),
+    );
   }
 
   void skipToResultWithTags(SearchTagSet tags, {QueryType? queryType}) {
@@ -268,6 +314,10 @@ class SearchPageController extends ChangeNotifier {
       }
       return;
     }
+    if (parseRawInput != null) {
+      _commitRawInput(value);
+      return;
+    }
     final trimmed = value.trim();
     final unsigned = trimmed.replaceFirst(RegExp('^[-~]'), '');
     if (!inputIsRaw.value) {
@@ -284,10 +334,17 @@ class SearchPageController extends ChangeNotifier {
         return;
       }
     }
+    final exact = inputIsRaw.value ? null : resolveExactTag?.call(trimmed);
     _commitItem(
       inputIsRaw.value
           ? TagSearchItem.raw(tag: value)
-          : TagSearchItem.fromString(trimmed, extractor: metatagExtractor),
+          : TagSearchItem.fromString(
+              exact == null
+                  ? trimmed
+                  : '${getFilterOperator(trimmed)}${exact.value}',
+              extractor: metatagExtractor,
+              category: exact?.category,
+            ),
     );
   }
 

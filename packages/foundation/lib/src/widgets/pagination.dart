@@ -246,13 +246,14 @@ int? _effectiveTotalResults({
   required int? itemPerPage,
   required int? accessibleTotalPages,
 }) {
-  if (totalResults == null ||
-      itemPerPage == null ||
-      accessibleTotalPages == null) {
+  if (itemPerPage == null || accessibleTotalPages == null) {
     return totalResults;
   }
 
-  return math.min(totalResults, accessibleTotalPages * itemPerPage);
+  final cappedResults = accessibleTotalPages * itemPerPage;
+  return totalResults == null
+      ? cappedResults
+      : math.min(totalResults, cappedResults);
 }
 
 int? _visibleLastPage({

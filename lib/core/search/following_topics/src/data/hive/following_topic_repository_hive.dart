@@ -1,3 +1,5 @@
+import '../../../../../../boorus/rule34video/search/query.dart';
+
 import 'dart:developer' show Timeline;
 
 import '../../../../../backups/mitemite/activity_log.dart';
@@ -48,27 +50,36 @@ class HiveFollowingTopicRepository
         FollowingTopicRepository,
         FollowingRefreshPublicationStore,
         FollowingMirrorStore,
+        FollowingReceivedFolderFeedStore,
         FollowingDefinitionReceiptStore,
         FollowingNotificationReceiptStore,
         FollowingMirrorActivityReader {
   HiveFollowingTopicRepository({
     required Box<FollowingTopicHiveObject> box,
     Box<dynamic>? organizationBox,
+    bool Function(String profileId)? usesLiteralSearch,
     Uuid uuid = const Uuid(),
     Clock clock = const Clock(),
     AppFileSystem fs = const IoFileSystem(),
   }) : _organizationBox = organizationBox,
        _box = box,
+       _usesLiteralSearch = usesLiteralSearch,
        _uuid = uuid,
        _clock = clock,
        _fs = fs;
 
   final Box<FollowingTopicHiveObject> _box;
   final Uuid _uuid;
+  final bool Function(String)? _usesLiteralSearch;
+
+  bool _sameSearch(String profileId, String left, String right) =>
+      (_usesLiteralSearch?.call(profileId) ?? false)
+      ? sameRule34VideoFollowQuery(left, right)
+      : normalizeSearchIdentity(left) == normalizeSearchIdentity(right);
   final Clock _clock;
   final Box<dynamic>? _organizationBox;
   final AppFileSystem _fs;
-  bool _mirrorRecoveryComplete = false;
+  var _mirrorRecoveryComplete = false;
   Future<void> _mutationTail = Future.value();
 
   @override
@@ -87,6 +98,7 @@ class HiveFollowingTopicRepository
     required List<FollowingTopic> topics,
     required TopicOrganization organization,
     Set<String> removeTopicIds = const {},
+    Set<String> purgedSources = const {},
   }) => _serialize(
     () => _commitFollowingMirrors(
       expected: expected,
@@ -95,6 +107,7 @@ class HiveFollowingTopicRepository
       topics: topics,
       organization: organization,
       removeTopicIds: removeTopicIds,
+      purgedSources: purgedSources,
     ),
   );
 
@@ -144,8 +157,9 @@ class HiveFollowingTopicRepository
       if (owner == null ||
           !owner.hasDefinitionChange ||
           (topicsOnly && owner.kind != FollowingMirrorKind.topic) ||
-          (entry.value != null && owner.definitionDigest != entry.value))
+          (entry.value != null && owner.definitionDigest != entry.value)) {
         continue;
+      }
       owners[entry.key] = owner.copyWith(acknowledge: true);
       changed = true;
     }
@@ -203,15 +217,21 @@ class HiveFollowingTopicRepository
 
   TopicFeed _decodeFeed(Map json) => Timeline.timeSync(
     'Following decode stored feed',
-    () => TopicFeed.fromJson({
-      ...json,
-      'cacheGeneration': _feedGeneration(json['id'] as String),
-      if (json['sourceIds'] is! List)
-        'sourceIds': [
-          for (final search in _box.values)
-            if (search.feedId == json['id']) search.id,
-        ],
-    }),
+    () {
+      final feed = TopicFeed.fromJson({
+        ...json,
+        'cacheGeneration': _feedGeneration(json['id'] as String),
+        if (json['sourceIds'] is! List)
+          'sourceIds': [
+            for (final search in _box.values)
+              if (search.feedId == json['id']) search.id,
+          ],
+      });
+      final options = _storedReceivedFolderFeedOptions(feed.id);
+      return options == null
+          ? feed
+          : _withFolderFeedLimit(feed, options.maxPosts);
+    },
   );
 
   Iterable<TopicFeed> _decodeFeedRows(
@@ -373,6 +393,7 @@ class HiveFollowingTopicRepository
               lastAttemptAt: source.lastAttemptAt,
               lastSuccessfulCheckAt: source.lastSuccessfulCheckAt,
               highestSeenPostId: source.highestSeenPostId,
+              orderedPostWindow: source.orderedPostWindow,
               lastErrorKind: source.lastErrorKind,
               runtimeRevision: source.runtimeRevision,
               adaptiveState: source.adaptiveState,
@@ -469,15 +490,21 @@ class HiveFollowingTopicRepository
   Future<TopicFeed?> ensureFolderFeed(
     String folderId, {
     String? fallbackProfileId,
+    Set<String> excludedSourceIds = const {},
   }) => _serialize(() async {
     final storage = _organizationBox;
     if (storage == null) return null;
     final organization = _organization();
-    final folder = organization.folders
-        .where((f) => f.id == folderId && f.feedEnabled)
+    final storedFolder = organization.folders
+        .where((f) => f.id == folderId)
         .firstOrNull;
-    if (folder == null) return null;
-    final ids = organization.recursiveIds(folderId);
+    if (storedFolder == null) return null;
+    final folder = _visibleFolder(storedFolder, _followingMirrors());
+    if (!folder.feedEnabled) return null;
+    final ids = organization
+        .recursiveIds(folderId)
+        .where((id) => !excludedSourceIds.contains(id))
+        .toList();
     final first = ids.isEmpty ? null : _box.get(ids.first);
     if (ids.isNotEmpty && first == null) return null;
     final existing = _feeds().where((f) => f.id == folderId).firstOrNull;
@@ -583,14 +610,24 @@ class HiveFollowingTopicRepository
     if (id != null) _requireWritableFollowing(id);
     final storage = _organizationBox;
     if (storage == null) throw StateError('Feed storage unavailable');
-    final normalized = queries
-        .map(normalizeSearchIdentity)
-        .where((query) => query.isNotEmpty)
-        .toSet()
-        .toList();
-    if (name.trim().isEmpty ||
-        normalized.isEmpty ||
-        normalized.length > topicFeedSourceLimit) {
+    if (name.trim().isEmpty) {
+      throw const FormatException('Invalid feed definition');
+    }
+    final literal = _usesLiteralSearch?.call(profileId) ?? false;
+    final retainedQueries = <String>[];
+    for (final query in queries) {
+      final stored = literal ? query.trim() : normalizeSearchIdentity(query);
+      if (stored.isNotEmpty &&
+          !retainedQueries.any(
+            (prior) => _sameSearch(profileId, prior, stored),
+          )) {
+        retainedQueries.add(stored);
+        if (retainedQueries.length > topicFeedSourceLimit) {
+          throw const FormatException('Invalid feed definition');
+        }
+      }
+    }
+    if (retainedQueries.isEmpty) {
       throw const FormatException('Invalid feed definition');
     }
     final feeds = _feeds();
@@ -606,14 +643,15 @@ class HiveFollowingTopicRepository
     }
     final all = _topics().toList();
     final internalIds = _feedSourceIds();
-    final internalByQuery = <String, FollowingTopic>{
-      for (final search in all)
-        if (internalIds.contains(search.id) && search.profileId == profileId)
-          normalizeSearchIdentity(search.query): search,
-    };
+    final internal = all.where(
+      (search) =>
+          internalIds.contains(search.id) && search.profileId == profileId,
+    );
     final retained = <FollowingTopic>[];
-    for (final (position, query) in normalized.indexed) {
-      final existing = internalByQuery[query];
+    for (final (position, query) in retainedQueries.indexed) {
+      final existing = internal.firstWhereOrNull(
+        (search) => _sameSearch(profileId, search.query, query),
+      );
       retained.add(
         existing ??
             FollowingTopic.create(
@@ -705,9 +743,7 @@ class HiveFollowingTopicRepository
   @override
   Future<void> setFeedOrder(String profileId, List<String> orderedIds) =>
       _serialize(() async {
-        for (final id in orderedIds) {
-          _requireWritableFollowing(id);
-        }
+        orderedIds.forEach(_requireWritableFollowing);
         final storage = _organizationBox;
         if (storage == null) throw StateError('Feed storage unavailable');
         final mirrors = _followingMirrors();
@@ -878,13 +914,40 @@ class HiveFollowingTopicRepository
         when json['version'] != 2) {
       await _organizationBox?.put('search:organization', organization.toJson());
     }
-    return organization;
+    return _visibleOrganization(organization, _followingMirrors());
+  });
+
+  @override
+  Future<void> setReceivedFolderFeedOptions(
+    String folderId, {
+    required bool enabled,
+    int? maxPosts,
+  }) => _serialize(() async {
+    if (maxPosts != null && maxPosts < 1) {
+      throw ArgumentError.value(maxPosts, 'maxPosts', 'Must be positive');
+    }
+    if (_followingMirrors().owners[folderId]?.kind !=
+        FollowingMirrorKind.folder) {
+      throw const FollowingMirrorReadOnly();
+    }
+    final storage = _organizationBox!;
+    final limit =
+        maxPosts ??
+        _storedReceivedFolderFeedOptions(folderId)?.maxPosts ??
+        topicFeedRetention;
+    final rawFeed = storage.get('feed:$folderId');
+    final feed = rawFeed is Map ? _decodeFeed(rawFeed) : null;
+    await storage.putAll({
+      _receivedFolderFeedKey(folderId): {'enabled': enabled, 'maxPosts': limit},
+      if (feed != null && feed.maxPosts != limit)
+        'feed:$folderId': _withFolderFeedLimit(feed, limit).toJson(),
+    });
   });
 
   @override
   Future<void> replaceOrganization(TopicOrganization organization) =>
       _serialize(() async {
-        _requireWritableFollowingOrganization(organization);
+        final stored = _writableFollowingOrganization(organization);
         final storage = _organizationBox;
         if (storage == null) {
           throw StateError('Organization storage unavailable');
@@ -928,7 +991,7 @@ class HiveFollowingTopicRepository
               feed.id: storage.get('feed:${feed.id}'),
         };
         try {
-          await storage.put('search:organization', organization.toJson());
+          await storage.put('search:organization', stored.toJson());
           for (final feed in _feeds()) {
             final folder = organization.folders
                 .where((f) => f.id == feed.id)
@@ -1096,14 +1159,16 @@ class HiveFollowingTopicRepository
         !const DeepCollectionEquality().equals(
           value['queryStructure'],
           current.queryStructure,
-        ))
+        )) {
       return null;
+    }
     final oldest = value['oldest'];
     if (oldest != null && (oldest is! String || oldest.isEmpty)) return null;
     // New posts after an empty query invalidate its empty-history shortcut.
     if (oldest == null &&
-        value['emptyAtHighestSeen'] != current.highestSeenPostId)
+        value['emptyAtHighestSeen'] != current.highestSeenPostId) {
       return null;
+    }
     return FeedHistoryEnd(oldestPostIdentity: oldest as String?);
   }
 
@@ -1112,7 +1177,6 @@ class HiveFollowingTopicRepository
     String query, {
     String? excludingId,
   }) {
-    final normalizedQuery = normalizeSearchIdentity(query);
     final internalIds = _feedSourceIds();
     return _topics().firstWhereOrNull(
       (topic) =>
@@ -1120,7 +1184,7 @@ class HiveFollowingTopicRepository
           !_followingMirrors().isReceived(topic.id) &&
           topic.profileId == profileId &&
           !internalIds.contains(topic.id) &&
-          normalizeSearchIdentity(topic.query) == normalizedQuery,
+          _sameSearch(profileId, topic.query, query),
     );
   }
 
@@ -1250,7 +1314,7 @@ class HiveFollowingTopicRepository
           search.id != current.id &&
           !_followingMirrors().isReceived(search.id) &&
           search.profileId == profileId &&
-          normalizeSearchIdentity(search.query) == normalizedQuery &&
+          _sameSearch(profileId, search.query, trimmedQuery) &&
           organization.placements.any(
             (p) => p.itemId == search.id && p.folderId == currentFolderId,
           ),
@@ -1396,7 +1460,7 @@ class HiveFollowingTopicRepository
         : topics.firstWhereOrNull(
             (topic) =>
                 topic.id == existingTopicId &&
-                normalizeSearchIdentity(topic.query) == identity,
+                _sameSearch(profileId, topic.query, query),
           );
     if (existingTopicId != null && existing == null) {
       throw StateError('Independent followed topic not found');
@@ -1583,18 +1647,30 @@ class HiveFollowingTopicRepository
         }
       }
 
-      final previews = _mergePreviews(
-        commit.discoveredPosts,
-        commit.delta ? current.previews : const [],
-      );
-      final highestSeenPostId = commit.discoveredPosts.fold<int>(
+      final ordered = commit.orderedWindow;
+      final previews = ordered != null
+          ? commit.discoveredPosts
+                .where((post) => post.thumbnailUrl.isNotEmpty)
+                .take(4)
+                .toList()
+          : _mergePreviews(
+              commit.discoveredPosts,
+              commit.delta ? current.previews : const [],
+            );
+      final matchedIds =
+          commit.matchedGalleryIds ??
+          commit.discoveredPosts.map((post) => post.postId);
+      final highestSeenPostId = matchedIds.fold<int>(
         current.highestSeenPostId ?? -1,
-        (highest, post) => post.postId > highest ? post.postId : highest,
+        (highest, id) => id > highest ? id : highest,
       );
-      final foundHigherId = switch (current.highestSeenPostId) {
-        final previousId? => highestSeenPostId > previousId,
-        _ => false,
-      };
+      final oldHighest = current.highestSeenPostId;
+      final newCount =
+          ordered?.newCount ??
+          (!commit.baseline && oldHighest != null
+              ? matchedIds.where((id) => id > oldHighest).length
+              : 0);
+      final foundNew = newCount > 0;
       final recentPostIdentities =
           [
                 ...current.recentPostIdentities,
@@ -1623,8 +1699,10 @@ class HiveFollowingTopicRepository
         id: current.id,
         profileId: current.profileId,
         localSource: current.localSource,
-        query: current.query,
-        queryStructure: current.queryStructure,
+        query: commit.resolvedQuery ?? current.query,
+        queryStructure: commit.resolvedQuery == null
+            ? current.queryStructure
+            : null,
         name: current.name,
         position: current.position,
         createdAt: current.createdAt,
@@ -1633,16 +1711,22 @@ class HiveFollowingTopicRepository
         adaptiveState: current.adaptiveState.after(
           !commit.automatic || commit.baseline
               ? AdaptiveRefreshResult.baseline
-              : foundHigherId
+              : foundNew
               ? AdaptiveRefreshResult.newPostsAutomatic
               : AdaptiveRefreshResult.emptyAutomatic,
         ),
         previews: previews,
         recentPostIdentities: recentPostIdentities.take(50).toList(),
         highestSeenPostId: highestSeenPostId,
-        unreadCount: !commit.baseline && (current.hasNewPosts || foundHigherId)
+        orderedPostWindow: ordered?.ids ?? current.orderedPostWindow,
+        unreadCount:
+            (ordered != null || !commit.baseline) &&
+                (current.hasNewPosts || foundNew)
             ? 1
             : 0,
+        lastErrorKind: (ordered?.hasGap ?? false)
+            ? SearchRefreshErrorKind.pagination
+            : null,
         lastAttemptAt: commit.startedAt,
         lastSuccessfulCheckAt: commit.startedAt,
       );
@@ -1650,15 +1734,20 @@ class HiveFollowingTopicRepository
       final folderStates = <String, bool>{};
       final organization = _organizationBox?.get('search:organization');
       if (organization is Map && organization['folders'] is List) {
+        final mirrors = _followingMirrors();
         for (final row in organization['folders'] as List) {
           if (row case {'id': final String id}) {
-            folderStates[id] = row['feedEnabled'] == true;
+            folderStates[id] =
+                mirrors.owners[id]?.kind == FollowingMirrorKind.folder
+                ? _storedReceivedFolderFeedOptions(id)?.enabled ?? false
+                : row['feedEnabled'] == true;
           }
         }
       }
       final referencingFeeds = _decodeFeedRows(
         _feedMetadata().where(
           (feed) =>
+              commit.matchedGalleryIds == null &&
               feed.sourceIds.contains(current.id) &&
               (folderStates[feed.id] ?? true) &&
               (commit.expectedFeedGenerations == null ||
@@ -1676,11 +1765,6 @@ class HiveFollowingTopicRepository
           for (final entry in rawEstimates.entries)
             if (entry.key is String) entry.key as String: entry.value,
       };
-      final newCount = !commit.baseline && current.highestSeenPostId != null
-          ? commit.discoveredPosts
-                .where((post) => post.postId > current.highestSeenPostId!)
-                .length
-          : 0;
       final previousEstimate = estimates[current.id];
       final previousCount =
           current.hasNewPosts &&
@@ -1706,6 +1790,9 @@ class HiveFollowingTopicRepository
             () => feed.merge(
               commit.feedPosts,
               sourceId: current.id,
+              orderedNewCount: current.orderedPostWindow == null
+                  ? null
+                  : ordered?.newCount,
               seriesMemberships: commit.feedSeriesMemberships,
             ),
           );
@@ -1778,6 +1865,7 @@ class HiveFollowingTopicRepository
         lastAttemptAt: attemptedAt,
         lastSuccessfulCheckAt: topic.lastSuccessfulCheckAt,
         highestSeenPostId: topic.highestSeenPostId,
+        orderedPostWindow: topic.orderedPostWindow,
         lastErrorKind: kind,
       );
       final object = _toObject(updated);
@@ -2214,7 +2302,7 @@ class HiveFollowingTopicRepository
       id: object.id,
       profileId: object.profileId,
       localSource: object.localSource is Map
-          ? FollowingTopicSource.fromJson(object.localSource as Map)
+          ? FollowingTopicSource.fromJson(object.localSource! as Map)
           : null,
       query: object.query,
       queryStructure: SearchQueryStructure.tryParse(object.queryStructure),
@@ -2246,6 +2334,7 @@ class HiveFollowingTopicRepository
       lastAttemptAt: object.lastAttemptAt,
       lastSuccessfulCheckAt: object.lastSuccessfulCheckAt,
       highestSeenPostId: object.highestSeenPostId,
+      orderedPostWindow: object.orderedPostWindow,
       lastErrorKind: _toErrorKind(object.lastErrorKind),
     );
   }
@@ -2267,6 +2356,7 @@ class HiveFollowingTopicRepository
       lastAttemptAt: topic.lastAttemptAt,
       lastSuccessfulCheckAt: topic.lastSuccessfulCheckAt,
       highestSeenPostId: topic.highestSeenPostId,
+      orderedPostWindow: topic.orderedPostWindow,
       unreadCount: topic.unreadCount,
       lastErrorKind: topic.lastErrorKind?.name,
       previews: topic.previews.map(_toPreviewObject).toList(),
@@ -2339,6 +2429,7 @@ extension on FollowingTopic {
       lastAttemptAt: lastAttemptAt,
       lastSuccessfulCheckAt: lastSuccessfulCheckAt,
       highestSeenPostId: highestSeenPostId,
+      orderedPostWindow: orderedPostWindow,
       lastErrorKind: lastErrorKind,
     );
   }
@@ -2362,6 +2453,7 @@ extension on FollowingTopic {
       lastAttemptAt: lastAttemptAt,
       lastSuccessfulCheckAt: lastSuccessfulCheckAt,
       highestSeenPostId: highestSeenPostId,
+      orderedPostWindow: orderedPostWindow,
       lastErrorKind: lastErrorKind,
     );
   }
@@ -2385,6 +2477,7 @@ extension on FollowingTopic {
       lastAttemptAt: lastAttemptAt,
       lastSuccessfulCheckAt: lastSuccessfulCheckAt,
       highestSeenPostId: highestSeenPostId,
+      orderedPostWindow: orderedPostWindow,
       lastErrorKind: lastErrorKind,
     );
   }

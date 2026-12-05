@@ -8,6 +8,9 @@ import 'package:native_dio_adapter/native_dio_adapter.dart';
 // Project imports:
 import 'winhttp_dio_adapter.dart';
 
+bool reportsDisabledRedirects(HttpClientAdapter adapter) =>
+    adapter is NativeAdapter || adapter is WinHttpDioAdapter;
+
 HttpClientAdapter newNativeAdapter({String? userAgent}) {
   return NativeAdapter(
     createCronetEngine: () => CronetEngine.build(

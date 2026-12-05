@@ -65,40 +65,26 @@ void main() {
             SyncNoticeKind.offers || SyncNoticeKind.followingOffers =>
               SyncNotificationDestination.subscriptions,
           });
-          if (kind == SyncNoticeKind.topics)
+          if (kind == SyncNoticeKind.topics) {
             expect(copy.title, '$count new ${count == 1 ? 'topic' : 'topics'}');
-          if (kind == SyncNoticeKind.posts)
+          }
+          if (kind == SyncNoticeKind.posts) {
             expect(copy, (
               title: 'Mite mite!',
               body: 'New bookmarks are available! 👀',
             ));
-          if (kind == SyncNoticeKind.device)
+          }
+          if (kind == SyncNoticeKind.device) {
             expect(copy, (
               title: 'Someone new showed up!',
               body: 'A new device wants to join the fun! 👋',
             ));
+          }
         }
         expect(messages, hasLength(5));
       },
     );
   }
-
-  test('tap queue preserves blocked cold/warm intents and consumes each exact event once', () {
-    final queue = SyncNotificationTapQueue();
-    final posts = syncNotificationIntent(notice(SyncNoticeKind.posts, 1));
-    final offers = syncNotificationIntent(
-      notice(SyncNoticeKind.followingOffers, 1),
-    );
-    expect(queue.add(posts), isTrue);
-    expect(queue.add(SyncNotificationIntent.tryParse(posts.payload)!), isFalse);
-    expect(queue.first, posts); // No navigation acceptance yet.
-    expect(queue.add(offers), isTrue);
-    queue.accepted(posts);
-    expect(queue.first, offers);
-    expect(queue.add(posts), isFalse);
-    queue.accepted(offers);
-    expect(queue.isEmpty, isTrue);
-  });
 
   test(
     'unknown and malformed payloads cannot request arbitrary navigation',

@@ -42,6 +42,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('File size · 2.0 KB'), findsOneWidget);
 
     final editButton = find.byTooltip('Edit File Name');
     await tester.ensureVisible(editButton);
@@ -132,6 +133,53 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
   }
+
+  testWidgets('streamed export shows each phase and the published receipt', (
+    tester,
+  ) async {
+    final notifier = _StreamExport();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          exportSelectionPresentationProvider.overrideWithValue(
+            const ExportSelectionPresentation(items: {}),
+          ),
+          exportFlowProvider.overrideWith(() => notifier),
+        ],
+        child: TranslationProvider(
+          child: const MaterialApp(home: ExportFlowPage()),
+        ),
+      ),
+    );
+    final cancel = find.widgetWithText(TextButton, 'Cancel');
+    expect(find.textContaining('Preparing'), findsOneWidget);
+    expect(cancel, findsOneWidget);
+
+    notifier.writing();
+    await tester.pump();
+    expect(find.textContaining('Writing'), findsOneWidget);
+    expect(
+      tester
+          .widget<CircularProgressIndicator>(
+            find.byType(CircularProgressIndicator),
+          )
+          .value,
+      0.5,
+    );
+    expect(cancel, findsOneWidget);
+
+    notifier.finalizing();
+    await tester.pump();
+    expect(find.textContaining('Finalizing'), findsOneWidget);
+    expect(cancel, findsNothing);
+    expect(find.textContaining('File size'), findsNothing);
+
+    notifier.saved();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('library-2.bsexport'), findsOneWidget);
+    expect(find.text('File size · 4.0 KB'), findsOneWidget);
+    expect(find.text('Saved in Backups'), findsOneWidget);
+  });
 }
 
 class _ReadyExport extends ExportFlowNotifier {
@@ -142,6 +190,35 @@ class _ReadyExport extends ExportFlowNotifier {
     includeCredentials: true,
     status: ExportFlowStatus.ready,
     packagePath: '/cache/export.bsexport',
+    packageBytes: 2048,
+  );
+}
+
+class _StreamExport extends ExportFlowNotifier {
+  @override
+  ExportFlowState build() => const ExportFlowState(
+    isFull: false,
+    localMediaOnly: true,
+    nodes: {},
+    includeCredentials: false,
+    status: ExportFlowStatus.creating,
+  );
+
+  void writing() => state = state.copyWith(
+    mediaPhase: MediaExportPhase.writing,
+    progress: 0.5,
+  );
+
+  void finalizing() =>
+      state = state.copyWith(mediaPhase: MediaExportPhase.finalizing);
+
+  void saved() => state = state.copyWith(
+    status: ExportFlowStatus.saved,
+    savedExport: const SavedStreamExport(
+      fileName: 'library-2.bsexport',
+      byteLength: 4096,
+      folderName: 'Backups',
+    ),
   );
 }
 

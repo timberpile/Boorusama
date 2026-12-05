@@ -1,4 +1,6 @@
 // Package imports:
+import '../../../../../foundation/cooperative_work.dart';
+
 import 'package:hive_ce/hive.dart';
 import 'package:uuid/uuid.dart';
 
@@ -18,11 +20,12 @@ class BookmarkGroupRepositoryHive
         BookmarkHierarchyAliasRepository,
         PoolBookmarkRepository {
   BookmarkGroupRepositoryHive(
-    this._box, {
+    Box<BookmarkGroupHiveObject> box, {
     Uuid uuid = const Uuid(),
     Box<dynamic>? organizationBox,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now,
+  }) : _box = box,
+       _now = now ?? DateTime.now,
        _uuid = uuid,
        _organizationBox = organizationBox;
 
@@ -119,12 +122,37 @@ class BookmarkGroupRepositoryHive
 
   @override
   Future<List<BookmarkGroup>> getGroups() async {
-    final groups = _box.values.map(_toGroup).toList()
-      ..sort((a, b) {
-        return a.position != b.position
-            ? a.position.compareTo(b.position)
-            : a.id.compareTo(b.id);
-      });
+    final work = CooperativeWork();
+    final groups = <BookmarkGroup>[];
+    for (final object in _box.values.toList()) {
+      final cached = _groupSnapshots[object];
+      if (cached != null) {
+        groups.add(cached);
+        continue;
+      }
+      final ids = <int>{};
+      for (final id in object.bookmarkIds) {
+        ids.add(id);
+        if (work.checkpoint() case final pause?) await pause;
+      }
+      final dates = <int, DateTime>{};
+      for (final entry in (object.addedAt ?? const {}).entries) {
+        if (entry.key case final int id) {
+          if (_readMembershipDate(entry.value) case final date?) {
+            dates[id] = date;
+          }
+        }
+        if (work.checkpoint() case final pause?) await pause;
+      }
+      groups.add(
+        _groupSnapshots[object] ??= _createGroupSnapshot(object, ids, dates),
+      );
+    }
+    groups.sort(
+      (a, b) => a.position != b.position
+          ? a.position.compareTo(b.position)
+          : a.id.compareTo(b.id),
+    );
     return groups;
   }
 
@@ -154,7 +182,7 @@ class BookmarkGroupRepositoryHive
       bookmarkIds: [],
       position: _box.values.fold(
         0,
-        (int n, g) => g.position >= n ? g.position + 1 : n,
+        (n, g) => g.position >= n ? g.position + 1 : n,
       ),
     );
     await _box.put(normalizedId, object);
@@ -195,11 +223,11 @@ class BookmarkGroupRepositoryHive
   }
 
   @override
-  Future<BookmarkGroup> renameGroup(String id, String name) async {
+  Future<BookmarkGroup> renameGroup(String id, String name) => Future.sync(() {
     final group = _requireGroup(id);
     if (group.isDefault) throw StateError('Default cannot be renamed.');
-    return await _write(group.copyWith(name: _normalizeName(name)));
-  }
+    return _write(group.copyWith(name: _normalizeName(name)));
+  });
 
   @override
   Future<BookmarkGroup> replaceMemberships(
@@ -344,21 +372,30 @@ class BookmarkGroupRepositoryHive
   }
 
   BookmarkGroup _toGroup(BookmarkGroupHiveObject object) {
-    return _groupSnapshots[object] ??= BookmarkGroup(
-      id: _normalizeId(object.id),
-      name: _normalizeName(object.name),
-      bookmarkIds: object.bookmarkIds.toSet(),
-      folderId: object.folderId,
-      parentGroupId: object.parentGroupId,
-      position: object.position,
-      addedAt: {
+    return _groupSnapshots[object] ??= _createGroupSnapshot(
+      object,
+      object.bookmarkIds.toSet(),
+      {
         for (final entry in (object.addedAt ?? const {}).entries)
           if (entry.key is int)
-            if (_readMembershipDate(entry.value) case final date?)
-              entry.key as int: date,
+            entry.key as int: ?_readMembershipDate(entry.value),
       },
     );
   }
+
+  BookmarkGroup _createGroupSnapshot(
+    BookmarkGroupHiveObject object,
+    Set<int> ids,
+    Map<int, DateTime> dates,
+  ) => BookmarkGroup(
+    id: _normalizeId(object.id),
+    name: _normalizeName(object.name),
+    bookmarkIds: ids,
+    folderId: object.folderId,
+    parentGroupId: object.parentGroupId,
+    position: object.position,
+    addedAt: dates,
+  );
 
   Future<void> initializeFolders() async {
     final storage = _organizationBox;

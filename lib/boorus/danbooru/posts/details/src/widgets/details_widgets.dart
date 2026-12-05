@@ -9,6 +9,7 @@ import '../../../../../../core/artists/types.dart';
 import '../../../../../../core/configs/config/providers.dart';
 import '../../../../../../core/posts/details/types.dart';
 import '../../../../../../core/posts/details_parts/widgets.dart';
+import '../../../../../../core/posts/post/types.dart' show postViewerIdentity;
 import '../../../../../../core/posts/sources/types.dart';
 import '../../../../../../core/search/following_topics/src/widgets/topic_follow_control.dart';
 import '../../../../../../core/routers/utils.dart';
@@ -102,6 +103,7 @@ class DanbooruArtistInfoSection extends ConsumerWidget {
 
     return SliverToBoxAdapter(
       child: DanbooruArtistInfo(
+        key: ValueKey(postViewerIdentity(post)),
         commentary: ref
             .watch(danbooruArtistCommentaryProvider(params))
             .maybeWhen(
@@ -132,6 +134,7 @@ class DanbooruArtistInfo extends ConsumerWidget {
     final tags = artistTags.where((tag) => tag.trim().isNotEmpty).toSet();
     return ArtistSection(
       commentary: commentary,
+      collapseLongDescription: true,
       artistTags: tags,
       source: source,
       onArtistTap: (tag) => goToArtistPage(ref, tag),

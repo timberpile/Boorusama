@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../cache/misc_data_store.dart';
 import 'bookmark_mirror_engine.dart' show SyncRevisionUnavailable;
+import 'bookmark_buckets.dart';
 import 'catalog.dart';
 import 'protocol.dart';
 import 'revision_transport.dart';
@@ -36,8 +37,9 @@ final class SyncOwnedRetention {
   final Future<void> Function(Future<void> Function())? withDeletion;
 
   Future<SyncRetentionResult> prune(SyncCatalog current) async {
-    if (maxDeletes < 1 || maxCatalogChecks < 1)
+    if (maxDeletes < 1 || maxCatalogChecks < 1) {
       throw ArgumentError('Positive retention budgets required');
+    }
     ensureCurrent?.call();
     if (current.publisher != identity.id) throw const SyncConflict();
     final intentKey = 'mitemite.v1.outgoing.${identity.id}.catalog_intent';
@@ -46,8 +48,9 @@ final class SyncOwnedRetention {
         canonicalSyncJson(
               (jsonDecode(intent) as Map<String, dynamic>)['catalog'],
             ) !=
-            canonicalSyncJson(current.toJson()))
+            canonicalSyncJson(current.toJson())) {
       throw const SyncConflict();
+    }
     final catalogCounterKey = 'mitemite.v1.outgoing.${identity.id}.catalog';
     final catalogCounter = preferences.get(catalogCounterKey);
     final catalogHighWater = catalogCounter == null
@@ -55,8 +58,9 @@ final class SyncOwnedRetention {
         : jsonDecode(catalogCounter);
     if (catalogHighWater is! int ||
         catalogHighWater < current.sequence ||
-        catalogHighWater > miteMiteMaxSequence)
+        catalogHighWater > miteMiteMaxSequence) {
       throw const SyncConflict();
+    }
     final captured = <String, String?>{
       intentKey: intent,
       catalogCounterKey: catalogCounter,
@@ -65,8 +69,9 @@ final class SyncOwnedRetention {
       ensureCurrent?.call();
       if (captured.entries.any(
         (entry) => preferences.get(entry.key) != entry.value,
-      ))
+      )) {
         throw const SyncConflict();
+      }
     }
 
     final prefix = 'devices/${identity.id}';
@@ -75,8 +80,23 @@ final class SyncOwnedRetention {
         if (RegExp(r'^[1-9][0-9]{0,15}\.json$').hasMatch(name))
           int.parse(name.split('.').first),
     ]..sort((a, b) => b.compareTo(a));
-    if (numbers.isEmpty || numbers.first != current.sequence)
+    if (numbers.isEmpty || numbers.first != current.sequence) {
       throw const SyncConflict();
+    }
+    final active = current.entries.map((entry) => entry.id).toSet();
+    String? collectionReservation(SyncCollectionId collection) => preferences
+        .get('mitemite.v1.outgoing.${identity.id}.${collection.key}');
+    bool retiredParent(SyncCatalogEntry entry) {
+      final parent = entry.parent;
+      if (parent == null) return false;
+      final id = SyncCollectionId(
+        publisher: identity.id,
+        kind: entry.id.kind,
+        source: parent,
+      );
+      return !active.contains(id) && collectionReservation(id) != null;
+    }
+
     final kept = <int, SyncCatalog>{};
     final invalid = <int>[];
     final verified = <String>{};
@@ -97,17 +117,28 @@ final class SyncOwnedRetention {
             catalog.sequence != number ||
             (number == current.sequence &&
                 canonicalSyncJson(catalog.toJson()) !=
-                    canonicalSyncJson(current.toJson())))
+                    canonicalSyncJson(current.toJson()))) {
           throw const SyncConflict();
+        }
+        if (current.completeSnapshot &&
+            number != current.sequence &&
+            catalog.entries.any(
+              (entry) => !active.contains(entry.id) || retiredParent(entry),
+            )) {
+          invalid.add(number);
+          continue;
+        }
         for (final entry in catalog.entries) {
           if (entry.state != SyncPublicationState.active) continue;
           final revision = entry.revision!;
           final key = canonicalSyncJson(revision.toJson());
           if (verified.contains(key)) continue;
-          if (await SyncRevisionTransport(storage)
-                  .read(expected: revision, publisherKey: identity.publicKey) ==
-              null)
+          if (!await SyncRevisionTransport(storage).verify(
+            expected: revision,
+            publisherKey: identity.publicKey,
+          )) {
             throw const SyncRevisionUnavailable();
+          }
           verified.add(key);
         }
         kept[number] = catalog;
@@ -126,8 +157,9 @@ final class SyncOwnedRetention {
     var deleted = 0;
     Future<void> delete(String path) async {
       checkCurrent();
-      if (!isOwnedSyncRevisionPath(path, identity.id))
+      if (!isOwnedSyncRevisionPath(path, identity.id)) {
         throw const SyncConflict();
+      }
       await storage.deleteOwnedRevision(path, owner: identity.id);
       deleted++;
     }
@@ -138,8 +170,9 @@ final class SyncOwnedRetention {
     for (final number in obsolete.take(maxDeletes)) {
       await remove('$prefix/catalog/$number.json');
     }
-    if (incompleteScan || obsolete.length > deleted || deleted == maxDeletes)
+    if (incompleteScan || obsolete.length > deleted || deleted == maxDeletes) {
       return SyncRetentionResult(deleted, hasMore: true);
+    }
 
     final protected = <String>{
       for (final catalog in kept.values)
@@ -149,7 +182,25 @@ final class SyncOwnedRetention {
             revision.descriptorPath,
           ],
     };
+    Future<void> protectChunks(SyncRevision revision) async {
+      if (!revision.bookmarkManifest) return;
+      if (await SyncBookmarkManifest.read(storage, revision)
+          case final manifest?) {
+        protected.addAll(
+          manifest.chunks.map((chunk) => chunk.path(revision.collection)),
+        );
+      } else {
+        throw const SyncRevisionUnavailable();
+      }
+    }
+
+    for (final catalog in kept.values) {
+      for (final entry in catalog.entries) {
+        if (entry.revision case final revision?) await protectChunks(revision);
+      }
+    }
     final candidates = <String>[];
+    final retiredDirectories = <String>{};
     final remaining = maxDeletes - deleted;
     for (final kind in const ['bookmarks', 'following_topics']) {
       if (candidates.length > remaining) break;
@@ -168,14 +219,22 @@ final class SyncOwnedRetention {
         final counterKey =
             'mitemite.v1.outgoing.${identity.id}.${collection.key}';
         final counter = preferences.get(counterKey);
-        if (counter == null)
+        if (counter == null) {
           continue; // Never infer local ownership from files alone.
+        }
         captured[counterKey] = counter;
         final highWater = jsonDecode(counter);
         if (highWater is! int ||
             highWater < 1 ||
-            highWater > miteMiteMaxSequence)
+            highWater > miteMiteMaxSequence) {
           throw const FormatException('Invalid retention reservation');
+        }
+        final path = '$prefix/collections/$kind/$source';
+        if (current.completeSnapshot && !active.contains(collection)) {
+          candidates.add(path);
+          retiredDirectories.add(path);
+          continue;
+        }
         final cacheKey = 'mitemite.v1.outgoing.${collection.key}.published';
         final cache = preferences.get(cacheKey);
         captured[cacheKey] = cache;
@@ -184,11 +243,12 @@ final class SyncOwnedRetention {
             jsonDecode(cache) as Map<String, dynamic>,
           );
           if (revision.collection != collection ||
-              revision.revision > highWater)
+              revision.revision > highWater) {
             throw const SyncConflict();
+          }
           protected.addAll([revision.payloadPath, revision.descriptorPath]);
+          await protectChunks(revision);
         }
-        final path = '$prefix/collections/$kind/$source';
         final files =
             (await storage.list(path))
                 .where(
@@ -208,15 +268,63 @@ final class SyncOwnedRetention {
               });
         for (final file in files) {
           if (int.parse(file.split('.').first) >= highWater - 1 ||
-              protected.contains('$path/$file'))
+              protected.contains('$path/$file')) {
             continue;
+          }
           candidates.add('$path/$file');
           if (candidates.length > remaining) break;
+        }
+        if (kind != 'bookmarks') continue;
+        for (final file in await storage.list('$path/manifests')) {
+          final manifestPath = '$path/manifests/$file';
+          if (candidates.length > remaining) break;
+          if (!isOwnedSyncRevisionPath(manifestPath, identity.id) ||
+              int.parse(file.split('.').first) >= highWater - 1 ||
+              protected.contains(manifestPath)) {
+            continue;
+          }
+          candidates.add(manifestPath);
+        }
+        for (final revision in await storage.list('$path/chunks')) {
+          if (candidates.length > remaining) break;
+          final createdAt = int.tryParse(revision);
+          if (createdAt == null || createdAt >= highWater - 1) continue;
+          final revisionPath = '$path/chunks/$revision';
+          if (!isOwnedSyncDirectoryPath(revisionPath, identity.id)) continue;
+          final paths = (await storage.list(revisionPath))
+              .map((file) => '$revisionPath/$file');
+          if (paths.isEmpty) {
+            retiredDirectories.add(revisionPath);
+            candidates.add(revisionPath);
+            continue;
+          }
+          for (final chunkPath in paths) {
+            if (!isOwnedSyncRevisionPath(chunkPath, identity.id) ||
+                protected.contains(chunkPath)) {
+              continue;
+            }
+            candidates.add(chunkPath);
+            if (candidates.length > remaining) break;
+          }
         }
       }
     }
     for (final path in candidates.take(remaining)) {
-      await remove(path);
+      if (retiredDirectories.contains(path)) {
+        Future<void> removeDirectory() async {
+          checkCurrent();
+          await storage.deleteOwnedDirectory(path, owner: identity.id);
+          deleted++;
+        }
+
+        if (withDeletion case final serialize?) {
+          await serialize(removeDirectory);
+        } else {
+          await removeDirectory();
+        }
+      } else {
+        await remove(path);
+      }
     }
     return SyncRetentionResult(deleted, hasMore: candidates.length > remaining);
   }

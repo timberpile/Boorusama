@@ -11,6 +11,7 @@ import '../../../../configs/config/types.dart';
 import '../../../../boorus/booru/types.dart';
 
 import '../../../../bookmarks/src/providers/bookmark_provider.dart';
+import '../../../../bookmarks/src/types/bookmark_mirror_state.dart';
 import '../../../../bookmarks/src/types/content_group_bookmark.dart';
 import '../../../../bookmarks/src/types/legacy_group_bookmark.dart';
 import '../../../../content/groups/group_capability.dart';
@@ -28,6 +29,9 @@ import 'viewer_source_access_provider.dart';
 bool supportsGroupReading(GroupViewerEntry entry) =>
     switch (entry.contentReference.engine) {
       BooruType.pixiv => entry.contentReference.sourceKey.startsWith('work:'),
+      BooruType.nhentai => entry.contentReference.sourceKey.startsWith(
+        'gallery:',
+      ),
       BooruType.danbooru =>
         entry.contentReference.sourceKey.startsWith('pool:') ||
             entry.contentReference.sourceKey.startsWith('related:'),
@@ -91,9 +95,12 @@ class GroupReadingController
   String? _restoredPoolOrder;
   late GroupViewerEntry _entry;
   MediaGroupCheckpoint? _checkpoint;
+  var _disposed = false;
 
   @override
   GroupReadingState build(GroupViewerEntry entry) {
+    _disposed = false;
+    ref.onDispose(() => _disposed = true);
     _entry = entry;
     final reference = entry.contentReference;
     final presentation = ref
@@ -208,8 +215,9 @@ class GroupReadingController
         .asData
         ?.value
         .members;
-    if (members != null && members.isNotEmpty)
+    if (members != null && members.isNotEmpty) {
       state.checkpoint.select(members.first);
+    }
   }
 
   void _publish() {
@@ -259,13 +267,10 @@ class GroupReadingController
         SchedulerPhase.persistentCallbacks) {
       final checkpoint = _checkpoint;
       SchedulerBinding.instance.addPostFrameCallback((_) {
-        if (_attempt == null && identical(_checkpoint, checkpoint)) {
-          // The remaining route subscription may already have been released.
-          try {
-            _publish();
-          } on StateError {
-            return;
-          }
+        if (!_disposed &&
+            _attempt == null &&
+            identical(_checkpoint, checkpoint)) {
+          _publish();
         }
       });
     } else {
@@ -332,7 +337,7 @@ class GroupReadingController
       }
       final now = container.read(viewerSourceAccessProvider(binding));
       final currentReading = state;
-      return now?.hasSameAuthorization(access) == true &&
+      return (now?.hasSameAuthorization(access) ?? false) &&
           identical(
             container
                 .read(contentGroupSourceStateProvider(access.key))
@@ -354,8 +359,9 @@ class GroupReadingController
     if (!identical(attempt, pending)) {
       void monitor<T>(ProviderListenable<T> provider) {
         final subscription = ref.container.listen(provider, (_, _) {
-          if (identical(_attempt, attempt) && !attempt.isCurrent())
+          if (identical(_attempt, attempt) && !attempt.isCurrent()) {
             cancelOrder();
+          }
         });
         attempt.cleanup.add(subscription.close);
       }
@@ -369,7 +375,7 @@ class GroupReadingController
         blacklistTagsProvider(access.config!.filter),
         (previous, next) {
           if (identical(_attempt, attempt) &&
-              previous?.hasValue == true &&
+              (previous?.hasValue ?? false) &&
               previous?.valueOrNull != next.valueOrNull) {
             cancelOrder();
           }
@@ -397,39 +403,24 @@ class GroupReadingController
         }
       }
       if (!attempt.isCurrent()) return GroupOrderResult.unchanged;
-      if (timeline != null && !timeline.isReady)
+      if (timeline != null && !timeline.isReady) {
         throw StateError('Group grid changed');
+      }
       if (members != null && checkpoint.adoptMediaOrder == null) {
         throw StateError('Group media presenter changed');
       }
-      if (!await _waitForIdle(attempt, checkpoint, timeline))
+      if (!await _waitForIdle(attempt, checkpoint, timeline)) {
         return GroupOrderResult.unchanged;
+      }
       attempt.phase = GroupSortPhase.persisting;
       _publish();
-      if (related) {
-        final library = ref.read(bookmarkProvider).valueOrNull;
-        final id = library?.idByContent[reference.identity];
-        final record = library?.byId[id];
-        if (id != null && record != null) {
-          final result = await ref
-              .read(bookmarkProvider.notifier)
-              .commitRelatedOrder(
-                id,
-                RelatedPostsOrder.values.byName(order),
-                reader: access.config!,
-                expectedRecord: record,
-                callerCurrent: attempt.isCurrent,
-                callerCancellation: attempt.cancellation,
-              );
-          if (result == RelatedOrderCommitResult.stale) {
-            if (attempt.isCurrent())
-              throw StateError('Related bookmark changed');
-            return GroupOrderResult.unchanged;
-          }
-        }
-      }
-      if (!await _waitForIdle(attempt, checkpoint, timeline))
+      if (related &&
+          !await _saveRelatedOrder(attempt, reference, order, access)) {
         return GroupOrderResult.unchanged;
+      }
+      if (!await _waitForIdle(attempt, checkpoint, timeline)) {
+        return GroupOrderResult.unchanged;
+      }
       if (timeline != null) {
         if (!timeline.isReady) throw StateError('Group grid changed');
         timeline.adopt();
@@ -464,6 +455,45 @@ class GroupReadingController
     }
   }
 
+  Future<bool> _saveRelatedOrder(
+    _GroupOrderAttempt attempt,
+    ContentReference reference,
+    String order,
+    ContentAccessContext access,
+  ) async {
+    final library = ref.read(bookmarkProvider).valueOrNull;
+    if (library == null) return true;
+    final id = library.idByContent[reference.identity];
+    final record = library.byId[id];
+    if (id == null || record == null) return true;
+    bool isReceived() {
+      final current = ref.read(bookmarkProvider).valueOrNull;
+      return current?.membershipsForId(id).any(current.mirrors.isReceived) ??
+          false;
+    }
+
+    if (isReceived()) return true;
+    try {
+      final result = await ref
+          .read(bookmarkProvider.notifier)
+          .commitRelatedOrder(
+            id,
+            RelatedPostsOrder.values.byName(order),
+            reader: access.config,
+            expectedRecord: record,
+            callerCurrent: attempt.isCurrent,
+            callerCancellation: attempt.cancellation,
+          );
+      if (result != RelatedOrderCommitResult.stale) return true;
+      if (!attempt.isCurrent()) return false;
+      if (isReceived()) return true;
+      throw StateError('Related bookmark changed');
+    } on BookmarkMirrorReadOnly {
+      // A subscription can claim the same record while the write is pending.
+      return attempt.isCurrent();
+    }
+  }
+
   Future<bool> _waitForIdle(
     _GroupOrderAttempt attempt,
     MediaGroupCheckpoint checkpoint,
@@ -490,7 +520,7 @@ class GroupReadingController
         (_) => throw RequestCancelledError(),
       ),
     ]);
-    var reads = cached?.firstPageLoaded == true ? 0 : 1;
+    var reads = cached?.firstPageLoaded ?? false ? 0 : 1;
     var snapshot = await loadSnapshot();
     while (attempt.isCurrent()) {
       if (snapshot.members.firstOrNull case final first?) {
@@ -514,8 +544,9 @@ class GroupReadingController
       if (!attempt.isCurrent()) throw RequestCancelledError();
       snapshot = await loadSnapshot();
       if (snapshot.nextPageError case final error?) throw error;
-      if (snapshot.pageEnds.length <= before)
+      if (snapshot.pageEnds.length <= before) {
         throw StateError('Group page did not advance');
+      }
     }
     throw RequestCancelledError();
   }

@@ -2,8 +2,15 @@
 import 'package:flutter/foundation.dart';
 
 // Package imports:
+import 'package:cache_manager/cache_manager.dart';
 import 'package:dio/dio.dart';
 import 'package:retriable/retriable.dart';
+
+typedef ImageBytesObserver =
+    void Function(
+      Uint8List bytes,
+      CompletedMediaTransfer? transfer,
+    );
 
 class ImageFetcher {
   static Future<Uint8List> fetchImageBytes({
@@ -14,6 +21,7 @@ class ImageFetcher {
     CancelToken? cancelToken,
     void Function(int count, int total)? onReceiveProgress,
     bool printError = true,
+    ImageBytesObserver? onBytes,
   }) async {
     try {
       final resolved = Uri.base.resolve(url);
@@ -23,6 +31,7 @@ class ImageFetcher {
         dio: dio,
         cancelToken: cancelToken,
         fetchStrategy: fetchStrategy,
+        throwOnSilentFailure: true,
         options: Options(
           responseType: ResponseType.bytes,
           extra: const {'boorusama.request.media': true},
@@ -40,15 +49,20 @@ class ImageFetcher {
         throw StateError('NetworkImage is an empty file: $resolved');
       }
 
+      if (cancelToken?.isCancelled != true) {
+        onBytes?.call(
+          bytes,
+          CompletedMediaTransfer.fromResponse(response, bytes.lengthInBytes),
+        );
+      }
       return bytes;
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {
         _print('User canceled request $url.', printError);
-        throw StateError('User canceled request $url.');
       } else {
         _print('Failed to load $url: $e', printError);
-        rethrow;
       }
+      rethrow;
     } catch (e) {
       _print('Failed to fetch $url: $e', printError);
       rethrow;

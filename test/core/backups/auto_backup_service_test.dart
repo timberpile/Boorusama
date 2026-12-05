@@ -14,6 +14,7 @@ import 'package:boorusama/core/backups/auto/service.dart';
 import 'package:boorusama/core/backups/auto/types.dart';
 import 'package:boorusama/core/backups/export_import/export/export_service.dart';
 import 'package:boorusama/core/backups/export_import/models/export_selection.dart';
+import 'package:boorusama/core/backups/export_import/models/import_action.dart';
 import 'package:boorusama/core/backups/export_import/package/export_package_reader.dart';
 import 'package:boorusama/core/backups/export_import/package/export_package_writer.dart';
 import 'package:boorusama/core/backups/export_import/sources/export_import_source.dart';
@@ -81,9 +82,9 @@ void main() {
   }
 
   test('defaults to 30 retained backups while honoring saved values', () {
-    expect(const AutoBackupSettings().maxBackups, 30);
-    expect(AutoBackupSettings.parse(<String, dynamic>{}).maxBackups, 30);
-    expect(AutoBackupSettings.parse({'maxBackups': 0}).maxBackups, 30);
+    expect(AutoBackupSettings.disabled.maxBackups, 30);
+    expect(AutoBackupSettings.parse(const <String, dynamic>{}).maxBackups, 30);
+    expect(AutoBackupSettings.parse(const {'maxBackups': 0}).maxBackups, 30);
 
     for (final count in [1, 2, 3, 4, 5, 12, 30, 60, 90, 120]) {
       final restored = AutoBackupSettings.parse({'maxBackups': count});
@@ -124,6 +125,10 @@ void main() {
       'first',
       'second',
     });
+    expect(
+      staged.manifest.sources.map((source) => source.recommendedAction),
+      everyElement(ImportAction.replace),
+    );
     expect(
       sources.map((source) => source.lastRequest?.includeCredentials),
       everyElement(isTrue),
@@ -207,7 +212,7 @@ void main() {
       repository: repository,
     );
     final result = await service.performBackup(
-      AutoBackupSettings(maxBackups: 30, userSelectedPath: directory.path),
+      AutoBackupSettings(userSelectedPath: directory.path),
     );
     final manifest = await repository.loadManifest(backupDirectory);
     final names = manifest.backups.map((entry) => entry.fileName).toSet();

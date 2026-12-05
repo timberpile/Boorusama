@@ -1,6 +1,9 @@
 // Dart imports:
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
 // Package imports:
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -11,11 +14,14 @@ import '../../backups/mitemite/notification_intent.dart';
 import '../../backups/mitemite/protocol.dart';
 
 class DownloadNotifications {
-  static const _miteMiteSummaryId = 0x14400000;
-  static const _miteMiteSummaryTag = 'mitemite.summary.v1';
   DownloadNotifications.uninitialized({required this.platform})
     : _flutterLocalNotificationsPlugin = null,
       _tapController = StreamController<String>.broadcast();
+  static const _miteMiteSummaryId = 0x14400000;
+  static const _miteMiteSummaryTag = 'mitemite.summary.v1';
+  static const autoBackupFailurePayload = 'auto_backup.failure.v1';
+  static const _autoBackupFailureId = 0x17300000;
+  static const _autoBackupFailureTag = 'auto_backup.failure';
 
   final AppPlatform platform;
   FlutterLocalNotificationsPlugin? _flutterLocalNotificationsPlugin;
@@ -23,12 +29,21 @@ class DownloadNotifications {
   var _isInitialized = false;
   Future<void>? _initialization;
   final _activeBulkNotifications = <String>{};
-  String? _launchPayload;
+  static const _navigationTapChannel = MethodChannel(
+    'boorusama/navigation_notification_taps',
+  );
+  final _navigationTaps = <String>[];
+  final navigationTapChanges = ValueNotifier(0);
+  var _disposed = false;
+  var _listeningForNavigationTaps = false;
+  Future<void>? _navigationTapInitialization;
 
   Stream<String> get tapStream => _tapController.stream;
-  String? get launchPayload => _launchPayload;
-  void consumeLaunchPayload(String payload) {
-    if (_launchPayload == payload) _launchPayload = null;
+
+  List<String> takeNavigationTaps() {
+    final pending = _navigationTaps.toList();
+    _navigationTaps.clear();
+    return pending;
   }
 
   // flutter_local_notifications has one platform tap handler. Reuse this
@@ -66,14 +81,6 @@ class DownloadNotifications {
     final initialized = await plugin.initialize(
       settings: settings,
       onDidReceiveNotificationResponse: (response) {
-        if (_isMiteMiteSummary(response.id, response.payload)) {
-          unawaited(
-            _dismissMiteMiteGroup(
-              plugin,
-              SyncNotificationIntent.tryParse(response.payload)!.destination,
-            ),
-          );
-        }
         if (!_tapController.isClosed) {
           _tapController.add(response.payload ?? response.id.toString());
         }
@@ -83,29 +90,69 @@ class DownloadNotifications {
       throw StateError('Native notification initialization failed');
     }
     _flutterLocalNotificationsPlugin = plugin;
-    if (platform == AppPlatform.android) {
-      final launch = await plugin.getNotificationAppLaunchDetails();
-      if (launch?.didNotificationLaunchApp ?? false) {
-        _launchPayload = launch?.notificationResponse?.payload;
-        if (_isMiteMiteSummary(
-          launch?.notificationResponse?.id,
-          _launchPayload,
-        )) {
-          await _dismissMiteMiteGroup(
-            plugin,
-            SyncNotificationIntent.tryParse(_launchPayload)!.destination,
-          );
-        }
-      }
-    }
     _isInitialized = true;
+  }
+
+  /// Start the UI's native ingress without making notification posting wait
+  /// for the navigation channel to answer.
+  Future<void> initializeNavigationTaps() async {
+    if (platform != AppPlatform.android || _disposed) return;
+    if (_navigationTapInitialization case final pending?) return pending;
+
+    final initialization = _initializeNavigationTaps();
+    _navigationTapInitialization = initialization;
+    try {
+      await initialization;
+    } catch (_) {
+      _navigationTapInitialization = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _initializeNavigationTaps() async {
+    await initialize();
+    if (_disposed) return;
+    final plugin = _flutterLocalNotificationsPlugin!;
+    if (!_listeningForNavigationTaps) {
+      _listeningForNavigationTaps = true;
+      _navigationTapChannel.setMethodCallHandler((call) async {
+        if (call.method != 'available') throw MissingPluginException();
+        await _captureNavigationTaps(plugin);
+      });
+    }
+    await _captureNavigationTaps(plugin);
+  }
+
+  Future<void> _captureNavigationTaps(
+    FlutterLocalNotificationsPlugin plugin,
+  ) async {
+    // Native reads drain a single queue, even when startup and a live signal
+    // both request the same pending delivery.
+    final taps = await _navigationTapChannel
+        .invokeListMethod<Map<Object?, Object?>>('takePending')
+        .onError<MissingPluginException>((_, _) => null);
+    if (_disposed || taps == null || taps.isEmpty) return;
+    for (final tap in taps) {
+      final payload = tap['payload'];
+      if (payload is! String) continue;
+      if (_isMiteMiteSummary(tap['id'] as int?, payload)) {
+        unawaited(
+          _dismissMiteMiteGroup(
+            plugin,
+            SyncNotificationIntent.tryParse(payload)!.destination,
+          ),
+        );
+      }
+      _navigationTaps.add(payload);
+    }
+    navigationTapChanges.value++;
   }
 
   static bool _isMiteMiteEvent(ActiveNotification notice) =>
       notice.id != null &&
-      (notice.tag?.startsWith('mitemite.discovery.') == true ||
-          notice.tag?.startsWith('mitemite.offers.') == true ||
-          notice.tag?.startsWith('mitemite.following_offers.') == true ||
+      ((notice.tag?.startsWith('mitemite.discovery.') ?? false) ||
+          (notice.tag?.startsWith('mitemite.offers.') ?? false) ||
+          (notice.tag?.startsWith('mitemite.following_offers.') ?? false) ||
           notice.tag == 'mitemite.topics.v1' ||
           notice.tag == 'mitemite.posts.v1');
 
@@ -170,6 +217,62 @@ class DownloadNotifications {
     return await android?.requestNotificationsPermission() ?? false;
   }
 
+  Future<void> showAutoBackupFailure({
+    required String title,
+    required String body,
+    required String channelName,
+    required bool silent,
+  }) async {
+    if (!await requestDeviceNotificationPermission(requestIfDenied: false)) {
+      return;
+    }
+    final plugin = _flutterLocalNotificationsPlugin!;
+    final android = plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    await android?.createNotificationChannel(
+      AndroidNotificationChannel(autoBackupFailurePayload, channelName),
+    );
+    final channels = await android?.getNotificationChannels();
+    if (channels?.any(
+          (channel) =>
+              channel.id == autoBackupFailurePayload &&
+              channel.importance == Importance.none,
+        ) ??
+        false) {
+      return;
+    }
+    await plugin.show(
+      id: _autoBackupFailureId,
+      title: title,
+      body: body,
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(
+          autoBackupFailurePayload,
+          channelName,
+          tag: _autoBackupFailureTag,
+          ongoing: true,
+          autoCancel: false,
+          onlyAlertOnce: true,
+          silent: silent,
+          visibility: NotificationVisibility.private,
+          category: AndroidNotificationCategory.error,
+        ),
+      ),
+      payload: autoBackupFailurePayload,
+    );
+  }
+
+  Future<void> cancelAutoBackupFailure() async {
+    if (platform != AppPlatform.android) return;
+    await _ensureInitialized();
+    await _flutterLocalNotificationsPlugin!.cancel(
+      id: _autoBackupFailureId,
+      tag: _autoBackupFailureTag,
+    );
+  }
+
   Future<bool> showMiteMiteNotification({
     required int id,
     required String tag,
@@ -203,8 +306,9 @@ class DownloadNotifications {
           (channel) =>
               channel.id == channelId && channel.importance == Importance.none,
         ) ??
-        false)
+        false) {
       return false;
+    }
     String group(SyncNotificationDestination destination) =>
         'mitemite.mitemite.v2.${destination.name}';
     final active = await plugin.getActiveNotifications();
@@ -322,8 +426,9 @@ class DownloadNotifications {
       body: body,
       channelName: channelName,
       channelDescription: channelDescription,
-    ))
+    )) {
       throw StateError('Native MiteMite notification is blocked');
+    }
   }
 
   void configureNativeDownloads({required bool enabled}) {
@@ -531,6 +636,11 @@ class DownloadNotifications {
   }
 
   void dispose() {
+    _disposed = true;
+    if (_listeningForNavigationTaps) {
+      _navigationTapChannel.setMethodCallHandler(null);
+    }
+    navigationTapChanges.dispose();
     unawaited(_tapController.close());
   }
 }

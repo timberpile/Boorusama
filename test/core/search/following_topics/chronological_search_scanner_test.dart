@@ -9,6 +9,118 @@ import 'topic_test_utils.dart';
 void main() {
   final uploadedAt = DateTime.utc(2026, 9, 14);
 
+  test(
+    'ordered tracking counts lower IDs ahead of the previous window',
+    () async {
+      final pages = <int>[];
+      final result = await ChronologicalSearchScanner().scanOrderedWindow(
+        previous: [90, 80],
+        fetchPage: (page, _) async {
+          pages.add(page);
+          return Either.right(
+            [
+              for (final id in (page == 1 ? [75, 95] : [95, 90, 83]))
+                testSearchPost(id, null),
+            ].toResult(hasMore: true),
+          );
+        },
+      ) as LoadedSearchSnapshot;
+      expect(pages, [1, 2]);
+      expect(result.orderedWindow?.ids, [75, 95, 90, 83]);
+      expect(result.orderedWindow?.newCount, 2);
+      expect(result.orderedWindow?.hasGap, isFalse);
+    },
+  );
+
+  test(
+    'ordered tracking bounds the scan and rebaselines a lost window',
+    () async {
+      final pages = <int>[];
+      final result = await ChronologicalSearchScanner().scanOrderedWindow(
+        previous: [90],
+        fetchPage: (page, _) async {
+          pages.add(page);
+          return Either.right(
+            [testSearchPost(page, null)].toResult(hasMore: true),
+          );
+        },
+      ) as LoadedSearchSnapshot;
+      expect(pages, [1, 2, 3]);
+      expect(result.orderedWindow?.ids, [1, 2, 3]);
+      expect(result.orderedWindow?.newCount, 0);
+      expect(result.orderedWindow?.hasGap, isTrue);
+    },
+  );
+
+  test(
+    'an ordered feed fills beyond overlap and handles failed continuations',
+    () async {
+      final scanner = ChronologicalSearchScanner();
+      final pages = <int>[];
+      final result = await scanner.scanOrderedWindow(
+        previous: [100],
+        snapshotLimit: 48,
+        fetchPage: (page, _) async {
+          pages.add(page);
+          return Either.right(
+            [
+              for (var i = 0; i < 24; i++)
+                testSearchPost(124 - page * 24 - i, null),
+            ].toResult(hasMore: true),
+          );
+        },
+      ) as LoadedSearchSnapshot;
+      expect(pages, [1, 2]);
+      expect(result.posts, hasLength(48));
+      expect(result.orderedWindow?.newCount, 0);
+
+      final incomplete = await scanner.scanOrderedWindow(
+        previous: const [],
+        snapshotLimit: 48,
+        fetchPage: (page, _) async => page == 1
+            ? Either.right([testSearchPost(40, null)].toResult(hasMore: true))
+            : Either.left(SearchRefreshErrorKind.network),
+      );
+      expect(
+        incomplete,
+        const FailedSearchScan(SearchRefreshErrorKind.network),
+      );
+    },
+  );
+
+  test(
+    'a feed fills across six short pages and stops if pagination repeats',
+    () async {
+      final scanner = ChronologicalSearchScanner();
+      final pages = <int>[];
+      Future<SearchScanResult> scan({required bool repeat}) =>
+          scanner.scanOrderedWindow(
+            previous: null,
+            snapshotLimit: 48,
+            fetchPage: (page, _) async {
+              pages.add(page);
+              final start = repeat && page == 5 ? 24 : (page - 1) * 8;
+              return Either.right(
+                [
+                  for (var id = start + 1; id <= start + 8; id++)
+                    testSearchPost(id, null),
+                ].toResult(hasMore: page < 6),
+              );
+            },
+          );
+
+      final filled = await scan(repeat: false) as LoadedSearchSnapshot;
+      expect(filled.posts, hasLength(48));
+      expect(pages, [1, 2, 3, 4, 5, 6]);
+      pages.clear();
+      expect(
+        await scan(repeat: true),
+        const FailedSearchScan(SearchRefreshErrorKind.pagination),
+      );
+      expect(pages, [1, 2, 3, 4, 5]);
+    },
+  );
+
   for (final c in [
     (total: 2, hasMore: false, maxPage: null),
     (total: 50000, hasMore: true, maxPage: null),

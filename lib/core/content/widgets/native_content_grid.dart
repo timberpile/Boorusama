@@ -1,3 +1,9 @@
+import '../../posts/filter/src/providers/original_gif_timing.dart';
+import '../../posts/filter/src/types/gif_timing_projection.dart';
+import '../../posts/filter/src/types/post_media_filter.dart';
+import '../../posts/filter/src/widgets/media_filter_view.dart';
+import '../../search/options/media_search_controls.dart';
+
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -12,6 +18,9 @@ import 'package:scroll_to_index/scroll_to_index.dart';
 
 import '../../configs/manage/widgets.dart';
 import '../../configs/config/types.dart';
+import '../../configs/manage/providers.dart';
+import '../../posts/cross_profile_lookup/page.dart';
+import '../../widgets/multi_select_button.dart';
 import '../../http/client/coordination.dart';
 import '../../images/booru_image.dart';
 import '../../posts/details/routes.dart';
@@ -30,6 +39,7 @@ import '../../widgets/viewport_bottom_insets.dart';
 import '../../posts/listing/src/types/timeline_continuation_controller.dart';
 import '../../posts/listing/src/widgets/post_grid_prefetch.dart';
 import '../../posts/listing/src/widgets/post_grid_item.dart';
+import '../../posts/listing/src/widgets/grid_card_title.dart';
 import '../../posts/pools/pool_grid_item.dart';
 import '../../posts/post/types.dart';
 import '../../selection/ordered_selection_controller.dart';
@@ -72,9 +82,14 @@ class NativeContentGrid extends ConsumerStatefulWidget {
     this.onRefresh,
     this.header,
     this.sliverHeaders = const [],
+    this.toolbarControls = const [],
+    this.toolbarAction,
+    this.toolbarMenuItems = const [],
     this.allowPageModeChange = false,
     this.counterLabel,
     this.groupLabel,
+    this.showGroupBadgeIcon = true,
+    this.groupQuickAction,
     super.key,
   });
   static NativeContentController controllerOf(BuildContext context) =>
@@ -90,9 +105,14 @@ class NativeContentGrid extends ConsumerStatefulWidget {
   final VoidCallback? onRefresh;
   final Widget? header;
   final List<Widget> sliverHeaders;
+  final List<Widget> toolbarControls;
+  final Widget? toolbarAction;
+  final List<Widget> toolbarMenuItems;
   final bool allowPageModeChange;
   final String Function(BuildContext, int)? counterLabel;
   final String Function(BuildContext, ContentGroupSummary)? groupLabel;
+  final bool showGroupBadgeIcon;
+  final Widget? Function(BuildContext, ContentGroupSummary)? groupQuickAction;
   @override
   ConsumerState<NativeContentGrid> createState() => _NativeContentGridState();
 }
@@ -112,11 +132,36 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
     _createController();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _updateMediaFilter();
+  }
+
+  void _updateMediaFilter() {
+    final filter =
+        MediaFilterScope.maybeOf(context)?.localFilter ??
+        const PostMediaFilter();
+    final controller = _controller;
+    if (controller.mediaFilter == filter) return;
+    if (!controller._loaded && !controller.loadingMore) {
+      controller.setMediaFilter(filter);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(_controller, controller)) {
+        controller.setMediaFilter(filter);
+      }
+    });
+  }
+
   void _createController() {
     final access = widget.access;
     _controller = NativeContentController(
       access: access,
       fetchPage: (page) => widget.fetchPage(page),
+      readGifTiming: (post) =>
+          readOriginalGifTiming(ref.read, post, access: access.key),
       current: () =>
           mounted &&
           (ref
@@ -147,6 +192,7 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
       _restoreScheduled = false;
       _controller.dispose();
       _createController();
+      _updateMediaFilter();
     }
   }
 
@@ -156,8 +202,9 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
         _restoreScheduled ||
         position == null ||
         _controller.loadingMore ||
-        _controller.entries.isEmpty)
+        _controller.entries.isEmpty) {
       return;
+    }
     _restoreScheduled = true;
     final controller = _controller;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -168,8 +215,9 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
           ref
                   .read(contentAccessContextProvider(widget.access.key))
                   ?.hasSameAuthorization(widget.access) !=
-              true)
+              true) {
         return;
+      }
       _restored = true;
       final index = controller.indexForPosition?.call(position) ?? position;
       unawaited(
@@ -227,13 +275,31 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                       _controller.viewerEntries[index].occurrenceId,
                 ], scope: _controller);
                 final selectedKeys = _selection.selectedKeys;
+                final selectedEntry = selectedKeys.length == 1
+                    ? [
+                        for (final (index, entry)
+                            in _controller.entries.indexed)
+                          if (selectedKeys.contains(
+                            _controller.viewerEntries[index].occurrenceId,
+                          ))
+                            entry,
+                      ].firstOrNull
+                    : null;
+                final selectedPost = switch (selectedEntry) {
+                  PostContentEntry(:final post) => post,
+                  _ => null,
+                };
+                if (selectedEntry != null) ref.watch(booruConfigProvider);
                 final columns = calculateGridCount(
                   size.maxWidth,
                   listing.gridSize,
                 );
                 final bottomInsets = ViewportBottomInsetsScope.maybeOf(context);
+                final media = MediaFilterScope.maybeOf(context);
+                final collectionControls = media?.collectionControls ?? false;
                 final timeline = PostGridPrefetch(
                   controller: _controller,
+                  filterIdentity: _controller.mediaFilter,
                   scrollController: _scroll,
                   child: RefreshIndicator(
                     onRefresh: _controller.refresh,
@@ -245,7 +311,12 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                         ...widget.sliverHeaders,
                         if (widget.header case final header?)
                           SliverToBoxAdapter(child: header),
-                        if (_controller.entries.isNotEmpty)
+                        if (_controller.entries.isNotEmpty ||
+                            _controller.mediaFilter.isActive ||
+                            collectionControls ||
+                            widget.toolbarControls.isNotEmpty ||
+                            widget.toolbarAction != null ||
+                            widget.toolbarMenuItems.isNotEmpty)
                           TimelineHeaderSliver(
                             keepVisible: listing.keepTimelineToolbarVisible,
                             reduceMotion: ref.watch(
@@ -260,6 +331,13 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                                 _controller.entries.length,
                               ),
                               allowPageModeChange: widget.allowPageModeChange,
+                              controls: [
+                                ...widget.toolbarControls,
+                                if (collectionControls)
+                                  const MediaTimelineControls(),
+                              ],
+                              action: widget.toolbarAction,
+                              menuItems: widget.toolbarMenuItems,
                             ),
                           ),
                         if (_controller.entries.isEmpty &&
@@ -367,26 +445,61 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                             child: SingleChildScrollView(
                               child: CollectionSelectionBar(
                                 controller: _selection,
-                                actions:
-                                    presentation
-                                        is BooruGroupSelectionPresentation
-                                    ? (presentation
-                                              as BooruGroupSelectionPresentation)
-                                          .buildSelectionActions(context, [
-                                            for (final (index, entry)
-                                                in _controller.entries.indexed)
-                                              if (entry is GroupContentEntry &&
-                                                  selectedKeys.contains(
-                                                    _controller
-                                                        .viewerEntries[index]
-                                                        .occurrenceId,
-                                                  ))
-                                                GroupBookmarkPresentationData(
-                                                  access: widget.access,
-                                                  summary: entry.summary,
-                                                ),
-                                          ])
-                                    : const [],
+                                actions: [
+                                  if (selectedPost != null &&
+                                      canFindOnOtherProfiles(
+                                        ref,
+                                        selectedPost,
+                                        access: widget.access,
+                                      ))
+                                    MultiSelectButton(
+                                      icon: const Icon(Icons.travel_explore),
+                                      name: context.t.post.cross_profile.action,
+                                      menuOnly: true,
+                                      onPressed: () => unawaited(
+                                        findOnOtherProfiles(
+                                          ref,
+                                          selectedPost,
+                                          access: widget.access,
+                                        ),
+                                      ),
+                                    ),
+                                  if (selectedEntry is GroupContentEntry &&
+                                      canFindPixivWorkOnOtherProfiles(
+                                        ref,
+                                        selectedEntry.reference,
+                                        widget.access,
+                                      ))
+                                    MultiSelectButton(
+                                      icon: const Icon(Icons.travel_explore),
+                                      name: context.t.post.cross_profile.action,
+                                      menuOnly: true,
+                                      onPressed: () =>
+                                          findPixivWorkOnOtherProfiles(
+                                            ref,
+                                            selectedEntry.reference,
+                                            widget.access,
+                                          ),
+                                    ),
+                                  if (presentation
+                                      is BooruGroupSelectionPresentation)
+                                    ...(presentation!
+                                            as BooruGroupSelectionPresentation)
+                                        .buildSelectionActions(context, [
+                                          for (final (index, entry)
+                                              in _controller.entries.indexed)
+                                            if (entry is GroupContentEntry &&
+                                                selectedKeys.contains(
+                                                  _controller
+                                                      .viewerEntries[index]
+                                                      .occurrenceId,
+                                                ))
+                                              GroupBookmarkPresentationData(
+                                                access: widget.access,
+                                                summary: entry.summary,
+                                              ),
+                                        ]),
+                                ],
                               ),
                             ),
                           ),
@@ -416,31 +529,18 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
         summary.cover!.width! / summary.cover!.height!,
       _ => fallbackRatio,
     };
+    final title = switch (entry) {
+      PostContentEntry(:final title) => title,
+      GroupContentEntry(:final summary) => summary.title,
+    };
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        var captionHeight = 0.0;
-        if (entry
-            case GroupContentEntry(
-              summary: ContentGroupSummary(title: final title?),
-            )
-            when title.isNotEmpty) {
-          // PoolGridItem keeps its two-line caption outside the cover. Reserve
-          // its measured height so narrow/enlarged text cannot squeeze the image.
-          final painter = TextPainter(
-            text: TextSpan(
-              text: title.replaceAll('_', ' '),
-              style: DefaultTextStyle.of(context).style
-                  .merge(const TextStyle(fontWeight: FontWeight.w600)),
-            ),
-            maxLines: 2,
-            ellipsis: '…',
-            textDirection: Directionality.of(context),
-            textScaler: MediaQuery.textScalerOf(context),
-          )..layout(maxWidth: (width - 12).clamp(0, double.infinity));
-          captionHeight = painter.height;
-          painter.dispose();
-        }
+        // Titles sit below the cover, so reserve their measured height as
+        // part of the masonry card's extent.
+        final captionHeight = title == null || title.isEmpty
+            ? 0.0
+            : GridCardTitle.measureHeight(context, title, width - 4);
         return SizedBox(
           height: width / (ratio > 0 ? ratio : 1) + captionHeight + 4,
           child: _card(context, index),
@@ -470,8 +570,8 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
               gridThumbnailSettingsProvider(widget.access.config!.auth),
             ),
           );
-    if (post != null) {
-      return PostGridItem(
+    if (entry case PostContentEntry(:final post, :final title)) {
+      final tile = PostGridItem(
         post: post,
         index: index,
         useHero: false,
@@ -479,6 +579,17 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
         selectionEnabled: false,
         config: widget.access.config!.auth,
         onTap: (media) => _open(index, media.url, occurrence: occurrence),
+      );
+      if (title == null || title.isEmpty) return tile;
+      return Padding(
+        padding: const EdgeInsets.all(2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: tile),
+            GridCardTitle(title),
+          ],
+        ),
       );
     }
     void tap() {
@@ -493,6 +604,10 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
       category: group == null ? null : widget.groupLabel?.call(context, group),
       name: group?.title,
       total: group?.memberCount,
+      showKindIcon: widget.showGroupBadgeIcon,
+      trailingAction: group == null || _selection.isActive
+          ? null
+          : widget.groupQuickAction?.call(context, group),
       image: image.isEmpty
           ? const Center(child: Icon(Icons.image_not_supported_outlined))
           : BooruImage(
@@ -533,7 +648,7 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
       );
     }
     return presentation is BooruMediaGroupBookmarkPresentation && group != null
-        ? (presentation as BooruMediaGroupBookmarkPresentation)
+        ? (presentation! as BooruMediaGroupBookmarkPresentation)
               .wrapBookmarkMenu(
                 context,
                 GroupBookmarkPresentationData(
@@ -554,8 +669,9 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
             true ||
         index < 0 ||
         index >= _controller.viewerEntries.length ||
-        _controller.viewerEntries[index].occurrenceId != occurrence)
+        _controller.viewerEntries[index].occurrenceId != occurrence) {
       return;
+    }
     goToPostDetailsPageCore<Post>(
       ref: ref,
       posts: [
@@ -668,7 +784,16 @@ final class NativeContentController extends ChangeNotifier
     this.pageMode = PageMode.infinite,
     this.initialPage = 1,
     this.onRefresh,
-  }) : page = initialPage;
+    GifTimingReader? readGifTiming,
+  }) : page = initialPage {
+    if (readGifTiming != null) {
+      _gifTimings = GifTimingProjection(readGifTiming, () {
+        if (_disposed || !current() || !_mediaFilter.filtersDuration) return;
+        _projectEntries();
+        notifyListeners();
+      });
+    }
+  }
   final ContentAccessContext access;
   final Future<NativeContentPage> Function(int page) fetchPage;
   final bool Function() current;
@@ -681,6 +806,53 @@ final class NativeContentController extends ChangeNotifier
   ValueNotifier<Object?> get errors => _errors;
   final entries = <ContentEntry>[];
   final viewerEntries = <ViewerEntry>[];
+  final _loadedEntries = <(ContentEntry, ViewerEntry)>[];
+  var _mediaFilter = const PostMediaFilter();
+  GifTimingProjection? _gifTimings;
+
+  PostMediaFilter get mediaFilter => _mediaFilter;
+
+  void setMediaFilter(PostMediaFilter filter) {
+    if (_disposed || filter == _mediaFilter) return;
+    _mediaFilter = filter;
+    _updateGifTiming();
+    _projectEntries();
+    notifyListeners();
+  }
+
+  void _updateGifTiming() {
+    _gifTimings?.update(
+      _mediaFilter,
+      _loadedEntries
+          .map((pair) => pair.$1)
+          .whereType<PostContentEntry>()
+          .map((entry) => entry.post),
+    );
+  }
+
+  void _projectEntries({int from = 0}) {
+    if (from == 0) {
+      entries.clear();
+      viewerEntries.clear();
+    }
+    for (final (entry, viewerEntry) in _loadedEntries.skip(from)) {
+      final matches = switch (entry) {
+        PostContentEntry(:final post) => _mediaFilter.matches(
+          post,
+          gifSeconds: _gifTimings?.secondsFor(post),
+        ),
+        GroupContentEntry(:final loadedOriginalFormats, :final mediaType) =>
+          _mediaFilter.matchesGroup(
+            originals: loadedOriginalFormats,
+            type: mediaType,
+          ),
+      };
+      if (!matches) continue;
+      entries.add(entry);
+      viewerEntries.add(viewerEntry);
+    }
+  }
+
   @override
   var refreshing = false;
   @override
@@ -719,7 +891,10 @@ final class NativeContentController extends ChangeNotifier
     replace: !_loaded || pageMode == PageMode.paginated,
   );
   @override
-  Future<void> fetchMore({bool Function()? canStart}) {
+  Future<void> fetchMore({
+    bool Function()? canStart,
+    bool Function()? canAdmit,
+  }) {
     if (canStart == null && !_disposed && !loadingMore && hasMore) {
       _manualContinuationRevision++;
       notifyListeners();
@@ -728,6 +903,7 @@ final class NativeContentController extends ChangeNotifier
       _loaded ? page + 1 : initialPage,
       replace: !_loaded || pageMode == PageMode.paginated,
       canStart: canStart,
+      canAdmit: canAdmit,
     );
   }
 
@@ -735,6 +911,7 @@ final class NativeContentController extends ChangeNotifier
     int requested, {
     required bool replace,
     bool Function()? canStart,
+    bool Function()? canAdmit,
   }) async {
     if (_disposed ||
         loadingMore ||
@@ -752,7 +929,7 @@ final class NativeContentController extends ChangeNotifier
         generation == _generation &&
         !token.isCancelled &&
         current() &&
-        (canStart?.call() ?? true);
+        (canAdmit?.call() ?? true);
     _continuationDispatchRevision++;
     loadingMore = true;
     _failedPage = null;
@@ -772,10 +949,8 @@ final class NativeContentController extends ChangeNotifier
       if (result.entries.any((entry) => !access.accepts(entry.reference))) {
         throw const FormatException('Foreign native listing entry');
       }
-      if (replace) {
-        entries.clear();
-        viewerEntries.clear();
-      }
+      if (replace) _loadedEntries.clear();
+      final previousLength = _loadedEntries.length;
       final config = access.config!;
       final binding = access.key.profileId == null
           ? ViewerSourceBinding.publicRead(
@@ -787,8 +962,7 @@ final class NativeContentController extends ChangeNotifier
             )
           : ViewerSourceBinding(config);
       for (final entry in result.entries) {
-        entries.add(entry);
-        viewerEntries.add(switch (entry) {
+        final viewerEntry = switch (entry) {
           GroupContentEntry(:final summary) => GroupViewerEntry(
             summary: summary,
             occurrenceId: Object(),
@@ -799,8 +973,11 @@ final class NativeContentController extends ChangeNotifier
             occurrenceId: Object(),
             source: binding,
           ),
-        });
+        };
+        _loadedEntries.add((entry, viewerEntry));
       }
+      _updateGifTiming();
+      _projectEntries(from: previousLength);
       indexForPosition = result.indexForPosition;
       page = requested;
       hasMore = result.hasMore;
@@ -822,6 +999,7 @@ final class NativeContentController extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _gifTimings?.clear();
     _request?.cancel('Native timeline disposed');
     errors.dispose();
     super.dispose();

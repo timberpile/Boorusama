@@ -18,20 +18,37 @@ extension HandledErrorLogger on Logger {
   }) {
     if (error is DioException && error.type == DioExceptionType.cancel) return;
 
-    final details = <String>[
-      operation,
-      _technicalCause(error),
-      if (outcome != null) 'outcome=$outcome',
-    ];
-    final frames = stackTrace == null
-        ? const <String>[]
-        : _sourceFrames(stackTrace);
-    log(
+    final eventId = operation.split(':').first;
+    logEvent(
       service,
-      '${details.join('; ')}${frames.isEmpty ? '' : '\n${frames.join('\n')}'}',
+      eventId,
+      describeLogError(
+        error,
+        stackTrace: stackTrace,
+        outcome: outcome,
+        operationDetails: eventId == operation ? null : operation,
+      ),
       level: level,
     );
   }
+}
+
+/// Builds technical details without reading the exception's text or payload.
+String describeLogError(
+  Object error, {
+  StackTrace? stackTrace,
+  String? outcome,
+  String? operationDetails,
+}) {
+  final details = [
+    ?operationDetails,
+    _technicalCause(error),
+    if (outcome != null) 'outcome=$outcome',
+  ];
+  final frames = stackTrace == null
+      ? const <String>[]
+      : _sourceFrames(stackTrace);
+  return [details.join('; '), ...frames].join('\n');
 }
 
 String _technicalCause(Object error) {

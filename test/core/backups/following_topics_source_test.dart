@@ -25,6 +25,7 @@ import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/src/data/booru_config_repository_hive.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
+import 'package:boorusama/core/debug/data.dart';
 import 'package:boorusama/core/errors/types.dart';
 import 'package:boorusama/core/posts/post/providers.dart';
 import 'package:boorusama/core/posts/post/types.dart';
@@ -53,6 +54,7 @@ import 'package:kurumi/kurumi.dart';
 import 'package:shelf/shelf.dart' as shelf;
 
 import '../search/following_topics/topic_test_utils.dart';
+import '../../support/legacy_material_test_scope.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -826,6 +828,38 @@ void main() {
     },
   );
 
+  test(
+    'ZIP diagnostics omit private locations and unknown source values',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final logger = AppLogger(initialLevel: LogLevel.debug);
+      addTearDown(logger.dispose);
+      final harness = _Harness(logger: logger);
+      addTearDown(harness.container.dispose);
+      final directory = Directory.systemTemp.createTempSync(
+        'PRIVATE_BACKUP_DIR-',
+      );
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final service = harness.container.read(bulkBackupServiceProvider);
+      const sourceId = 'PRIVATE_SOURCE_VALUE';
+
+      final exported = await service.exportToZip(directory.path, [sourceId]);
+      expect(exported.failed, [sourceId]);
+      final imported = await service.importFromZip(
+        exported.filePath,
+        null,
+        onlySourceIds: [sourceId],
+      );
+      expect(imported.failed, [sourceId]);
+
+      final report = logger.dump();
+      expect(report, contains('ZIP archive created'));
+      expect(report, contains('1 requested source'));
+      expect(report, isNot(contains('PRIVATE_')));
+    },
+  );
+
   test('ZIP imports both sources and can select either one alone', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -1276,7 +1310,7 @@ Future<BuildContext> _pumpReboot(
             if (builds++ > 0) onRestart?.call();
             return MaterialApp(
               builder: (context, child) =>
-                  MaterialUiCompatibilityBridge(child: child!),
+                  LegacyMaterialTestScope(child: child!),
               home: Builder(
                 builder: (context) {
                   if (builds == 1) initialContext = context;
@@ -1485,6 +1519,7 @@ class _Harness {
   _Harness({
     AppFileSystem fs = const IoFileSystem(),
     MemorySubscriptionBox? subscriptionBox,
+    Logger? logger,
   }) {
     repository = subscriptionBox == null
         ? memorySubscriptionRepository()
@@ -1507,7 +1542,8 @@ class _Harness {
               throw StateError('Restore must not resolve a post repository'),
         ),
         loggerProvider.overrideWithValue(
-          ConsoleLogger(options: const ConsoleLoggerOptions.defaults()),
+          logger ??
+              ConsoleLogger(options: const ConsoleLoggerOptions.defaults()),
         ),
       ],
     );

@@ -1,3 +1,5 @@
+import '../../../backups/mitemite/bookmark_subscription_import.dart';
+import '../../../backups/mitemite/bookmark_subscription_progress.dart';
 import '../../../backups/mitemite/actions.dart' show isCurrentSyncService;
 
 import '../widgets/bookmark_source_selection_scope.dart';
@@ -5,6 +7,8 @@ import '../../../backups/mitemite/collection_alias_ui.dart';
 import '../../../backups/mitemite/mitemite_icon.dart';
 
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/rendering.dart'
+    show SliverConstraints, SliverGridLayout;
 import 'package:flutter/services.dart';
 
 import 'dart:async';
@@ -21,18 +25,20 @@ import '../../../navigation/navigation_interaction_scopes.dart';
 import '../../../backups/mitemite/page.dart';
 import '../../../backups/mitemite/providers.dart';
 import '../../../backups/mitemite/name_dialog.dart';
-import '../../../backups/mitemite/reading_state.dart';
+import '../../../backups/mitemite/seen_state.dart';
 import '../../../selection/collection_selection.dart';
 import '../../../selection/collection_selection_bar.dart';
 import '../../../selection/ordered_selection_canvas.dart';
 import '../../../selection/ordered_selection_controller.dart';
 import '../../../selection/selection_input.dart';
-import '../../../widgets/multi_select_button.dart';
+import '../../../settings/providers.dart';
 import '../../../widgets/widgets.dart';
 import '../providers/bookmark_group_view_preferences.dart';
 import '../providers/bookmark_provider.dart';
 import '../providers/bookmark_profile_availability.dart';
 import '../routes/route_utils.dart';
+import '../../../posts/cross_profile_lookup/bulk_lookup_controller.dart';
+import '../../../posts/cross_profile_lookup/bulk_lookup_widgets.dart';
 import '../services/bookmark_library_service.dart';
 import '../types/bookmark_group.dart';
 import '../types/bookmark_library_state.dart';
@@ -66,7 +72,7 @@ class _BookmarkGroupBrowserPageState
       widget.groupId == null && widget.folderId != null;
   List<String> _lastPath = const [];
   AsyncValue<BookmarkLibraryState>? _visibleLibrary;
-  bool _normalizing = false;
+  var _normalizing = false;
   final _search = TextEditingController();
   final _selection = OrderedSelectionController<CollectionSelectionKey>();
   final _scrolls = <Object, AutoScrollController>{};
@@ -132,13 +138,20 @@ class _BookmarkGroupBrowserPageState
 
   @override
   Widget build(BuildContext context) {
-    final visible = TickerMode.of(context);
-    final AsyncValue<BookmarkLibraryState> library = visible
+    final visible = TickerMode.valuesOf(context).enabled;
+    final library = visible
         ? ref.watch(bookmarkProvider)
-        : (_visibleLibrary ?? ref.read(bookmarkProvider));
+        : (_visibleLibrary ??
+              ref.read<AsyncValue<BookmarkLibraryState>>(bookmarkProvider));
     if (visible || _visibleLibrary == null) _visibleLibrary = library;
     final state = library.valueOrNull;
     final id = _currentId(state);
+    final lookupGroupId = ref.watch(
+      bulkLookupControllerProvider.select((progress) => progress?.groupId),
+    );
+    final importing = id == null && visible
+        ? ref.watch(bookmarkSubscriptionImportsProvider).values
+        : const <BookmarkSubscriptionImport>[];
     final group = state?.groupsById[id];
     final children = state?.groupTree.childrenOf(id) ?? const <BookmarkGroup>[];
     final ordinaryChildren = children
@@ -200,6 +213,125 @@ class _BookmarkGroupBrowserPageState
         : _groupLabel(state!, group);
     void up() => _open(group?.parentGroupId);
 
+    final hasTimeline =
+        view != null &&
+        library.when(
+          loading: () => false,
+          error: (_, _) => false,
+          data: (state) =>
+              state.bookmarkIdsForView(view).isNotEmpty ||
+              (!state.hasUnifiedRecords &&
+                  state.pools.any((pool) => pool.groupIds.contains(id))),
+        );
+    final floatAppBar =
+        hasTimeline &&
+        // Keep group navigation reachable above the on-screen keyboard.
+        MediaQuery.viewInsetsOf(context).bottom == 0 &&
+        !ref.watch(
+          imageListingSettingsProvider.select(
+            (settings) => settings.keepTimelineToolbarVisible,
+          ),
+        );
+    final appBar = KurumiAppBar(
+      leading: id == null ? null : BackButton(onPressed: up),
+      title: id == null || state == null
+          ? Text(title)
+          : KurumiPopupMenuButton(
+              semanticLabel: context.t.bookmark.groups.choose_ancestor,
+              maxWidth: 280,
+              items: [_ancestorMenu(state, id, title)],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(child: KurumiFittedText(Text(title))),
+                  if (state.mirrors.isReceived(id)) ...[
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: context.t.mitemite.received_group,
+                      child: const MiteMiteIcon(
+                        size: 18,
+                      ),
+                    ),
+                  ] else if (ref
+                      .watch(publishedBookmarkRootsProvider)
+                      .contains(id)) ...[
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: context.t.mitemite.published,
+                      child: const MiteMiteIcon(size: 18),
+                    ),
+                  ],
+                  const Icon(Icons.arrow_drop_down),
+                ],
+              ),
+            ),
+      actions: [
+        if (id != null && ordinaryChildren.isNotEmpty)
+          IconButton(
+            key: const Key('bookmark-group-view-mode'),
+            tooltip: mode == BookmarkGroupViewMode.structure
+                ? context.t.bookmark.groups.all_bookmarks
+                : context.t.bookmark.groups.structure,
+            isSelected: mode == BookmarkGroupViewMode.allBookmarks,
+            icon: Semantics(
+              value: mode == BookmarkGroupViewMode.structure
+                  ? context.t.bookmark.groups.structure
+                  : context.t.bookmark.groups.all_bookmarks,
+              child: SvgPicture.asset(
+                mode == BookmarkGroupViewMode.structure
+                    ? 'assets/icon/bookmark_view_structure.svg'
+                    : 'assets/icon/bookmark_view_unified.svg',
+                width: 24,
+                height: 24,
+                colorFilter: ColorFilter.mode(
+                  Theme.of(context).colorScheme.onSurface,
+                  BlendMode.srcIn,
+                ),
+              ),
+            ),
+            onPressed: () => _setMode(
+              id,
+              mode == BookmarkGroupViewMode.structure
+                  ? BookmarkGroupViewMode.allBookmarks
+                  : BookmarkGroupViewMode.structure,
+            ),
+          ),
+        KurumiPopupMenuButton(
+          enabled: state != null,
+          semanticLabel: context.t.generic.action.more,
+          items: [
+            if (group != null && state != null) ..._syncActions(state, group),
+            if (!(state?.mirrors.isReceived(id ?? '') ?? false))
+              KurumiPopupMenuItem(
+                title: Text(context.t.bookmark.groups.add),
+                icon: const Icon(Icons.add),
+                onTap: () => _create(id),
+              ),
+            if (group != null &&
+                !group.isDefault &&
+                !state!.mirrors.isReceived(group.id)) ...[
+              KurumiPopupMenuItem(
+                title: Text(context.t.bookmark.groups.rename),
+                onTap: () => _rename(group),
+              ),
+              KurumiPopupMenuItem(
+                title: Text(context.t.folders.move),
+                onTap: () => _move({group.id}, id),
+              ),
+              KurumiPopupMenuItem(
+                title: Text(context.t.bookmark.groups.duplicate),
+                onTap: () => _duplicate([group]),
+              ),
+              KurumiPopupMenuItem(
+                title: Text(context.t.generic.action.delete),
+                onTap: () => _delete({group.id}),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+
     return PopScope(
       canPop: id == null,
       onPopInvokedWithResult: (didPop, _) {
@@ -216,116 +348,7 @@ class _BookmarkGroupBrowserPageState
             priority: 2,
             child: CustomContextMenuOverlay(
               child: Scaffold(
-                appBar: KurumiAppBar(
-                  leading: id == null ? null : BackButton(onPressed: up),
-                  title: id == null || state == null
-                      ? Text(title)
-                      : KurumiPopupMenuButton(
-                          semanticLabel:
-                              context.t.bookmark.groups.choose_ancestor,
-                          maxWidth: 280,
-                          items: [_ancestorMenu(state, id, title)],
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(child: KurumiFittedText(Text(title))),
-                              if (state.mirrors.isReceived(id)) ...[
-                                const SizedBox(width: 6),
-                                Tooltip(
-                                  message: context.t.mitemite.received_group,
-                                  child: const MiteMiteIcon(
-                                    size: 18,
-                                  ),
-                                ),
-                              ] else if (ref
-                                      .watch(publishedBookmarkRootsProvider)
-                                      .contains(id) ||
-                                  state.groupTree
-                                      .ancestors(id)
-                                      .any(
-                                        (a) => ref
-                                            .watch(
-                                              publishedBookmarkRootsProvider,
-                                            )
-                                            .contains(a.id),
-                                      )) ...[
-                                const SizedBox(width: 6),
-                                Tooltip(
-                                  message: context.t.mitemite.published,
-                                  child: const MiteMiteIcon(size: 18),
-                                ),
-                              ],
-                              const Icon(Icons.arrow_drop_down),
-                            ],
-                          ),
-                        ),
-                  actions: [
-                    if (id != null && ordinaryChildren.isNotEmpty)
-                      IconButton(
-                        key: const Key('bookmark-group-view-mode'),
-                        tooltip: mode == BookmarkGroupViewMode.structure
-                            ? context.t.bookmark.groups.all_bookmarks
-                            : context.t.bookmark.groups.structure,
-                        isSelected: mode == BookmarkGroupViewMode.allBookmarks,
-                        icon: Semantics(
-                          value: mode == BookmarkGroupViewMode.structure
-                              ? context.t.bookmark.groups.structure
-                              : context.t.bookmark.groups.all_bookmarks,
-                          child: SvgPicture.asset(
-                            mode == BookmarkGroupViewMode.structure
-                                ? 'assets/icon/bookmark_view_structure.svg'
-                                : 'assets/icon/bookmark_view_unified.svg',
-                            width: 24,
-                            height: 24,
-                            colorFilter: ColorFilter.mode(
-                              Theme.of(context).colorScheme.onSurface,
-                              BlendMode.srcIn,
-                            ),
-                          ),
-                        ),
-                        onPressed: () => _setMode(
-                          id,
-                          mode == BookmarkGroupViewMode.structure
-                              ? BookmarkGroupViewMode.allBookmarks
-                              : BookmarkGroupViewMode.structure,
-                        ),
-                      ),
-                    KurumiPopupMenuButton(
-                      enabled: state != null,
-                      semanticLabel: context.t.generic.action.more,
-                      items: [
-                        if (group != null && state != null)
-                          ..._syncActions(state, group),
-                        if (!(state?.mirrors.isReceived(id ?? '') ?? false))
-                          KurumiPopupMenuItem(
-                            title: Text(context.t.bookmark.groups.add),
-                            icon: const Icon(Icons.add),
-                            onTap: () => _create(id),
-                          ),
-                        if (group != null &&
-                            !group.isDefault &&
-                            !state!.mirrors.isReceived(group.id)) ...[
-                          KurumiPopupMenuItem(
-                            title: Text(context.t.bookmark.groups.rename),
-                            onTap: () => _rename(group),
-                          ),
-                          KurumiPopupMenuItem(
-                            title: Text(context.t.folders.move),
-                            onTap: () => _move({group.id}, id),
-                          ),
-                          KurumiPopupMenuItem(
-                            title: Text(context.t.bookmark.groups.duplicate),
-                            onTap: () => _duplicate([group]),
-                          ),
-                          KurumiPopupMenuItem(
-                            title: Text(context.t.generic.action.delete),
-                            onTap: () => _delete({group.id}),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ],
-                ),
+                appBar: floatAppBar ? null : appBar,
                 bottomNavigationBar: !_selection.isActive
                     ? null
                     : CollectionSelectionBar(
@@ -369,13 +392,7 @@ class _BookmarkGroupBrowserPageState
                         const Center(child: Icon(Icons.error_outline)),
                     data: (state) {
                       _updatePreviewInputs(state, visible: visible);
-                      final genuinelyEmpty =
-                          view != null &&
-                          state.bookmarkIdsForView(view).isEmpty &&
-                          (state.hasUnifiedRecords ||
-                              !state.pools.any(
-                                (pool) => pool.groupIds.contains(id),
-                              ));
+                      final genuinelyEmpty = view != null && !hasTimeline;
                       final cards = _cards(
                         state,
                         id,
@@ -383,6 +400,10 @@ class _BookmarkGroupBrowserPageState
                         selected,
                       );
                       final slivers = <Widget>[
+                        if (id != null && id == lookupGroupId)
+                          SliverToBoxAdapter(
+                            child: BulkLookupGroupProgress(groupId: id),
+                          ),
                         if (mode == BookmarkGroupViewMode.structure &&
                             (id == null || ordinaryChildren.isNotEmpty))
                           if (id != null && !genuinelyEmpty)
@@ -412,7 +433,8 @@ class _BookmarkGroupBrowserPageState
                             controller: scroll,
                             slivers: [
                               ...slivers,
-                              if (id == null) ..._deviceSlivers(state),
+                              if (id == null)
+                                ..._deviceSlivers(state, importing),
                               if (genuinelyEmpty &&
                                   (mode != BookmarkGroupViewMode.structure ||
                                       ordinaryChildren.isEmpty))
@@ -446,7 +468,7 @@ class _BookmarkGroupBrowserPageState
                           searchController: _search,
                           localGroupSelectionController: _selection,
                           view: view!,
-                          title: title,
+                          floatingAppBar: floatAppBar ? appBar : null,
                           leadingSlivers: slivers,
                         ),
                       );
@@ -480,18 +502,20 @@ class _BookmarkGroupBrowserPageState
           padding: EdgeInsets.zero,
           itemCount: ancestors.length + 2,
           itemBuilder: (context, index) {
-            if (index == 0)
+            if (index == 0) {
               return KurumiPopupMenuItem(
                 title: Text(context.t.sideMenu.home),
                 icon: const Icon(Icons.home_outlined),
                 onTap: () => _open(null),
               );
-            if (index == ancestors.length + 1)
+            }
+            if (index == ancestors.length + 1) {
               return KurumiPopupMenuItem(
                 title: Text(title),
                 trailing: const Icon(Icons.check),
                 onTap: null,
               );
+            }
             final ancestor = ancestors[index - 1];
             return KurumiPopupMenuItem(
               title: Text(_groupLabel(state, ancestor)),
@@ -529,11 +553,6 @@ class _BookmarkGroupBrowserPageState
     Set<String> selected,
   ) {
     final published = ref.watch(publishedBookmarkRootsProvider);
-    bool isPublished(BookmarkGroup group) =>
-        published.contains(group.id) ||
-        state.groupTree
-            .ancestors(group.id)
-            .any((parent) => published.contains(parent.id));
     final cards = <(String, BookmarkView, BookmarkGroup?)>[
       if (id == null) ...[
         (context.t.bookmark.groups.all, const BookmarkView.all(), null),
@@ -547,98 +566,104 @@ class _BookmarkGroupBrowserPageState
       for (final group in children)
         (_groupLabel(state, group), BookmarkView.group(group.id), group),
     ];
-    return SliverLayoutBuilder(
-      builder: (context, constraints) => SliverPadding(
-        padding: const EdgeInsets.all(12),
-        sliver: SliverGrid.builder(
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: switch (constraints.crossAxisExtent) {
-              < 500 => 2,
-              < 850 => 3,
-              _ => 4,
-            },
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-          ),
-          itemCount: cards.length,
-          itemBuilder: (context, index) {
-            final (title, view, group) = cards[index];
-            final previewView =
+    return SliverPadding(
+      padding: _BookmarkFolderGridDelegate.padding,
+      sliver: SliverGrid.builder(
+        gridDelegate: const _BookmarkFolderGridDelegate(),
+        itemCount: cards.length,
+        itemBuilder: (context, index) {
+          final (title, view, group) = cards[index];
+          final subgroups = group == null
+              ? const <BookmarkGroup>[]
+              : state.groupTree.childrenOf(group.id);
+          final previewView =
+              group != null && group.bookmarkIds.isEmpty && subgroups.isNotEmpty
+              ? BookmarkView.subtree(group.id)
+              : view;
+          final availability = _previewInputs!.$2;
+          List<BookmarkGridEntry> previews(
+            BookmarkView scope,
+          ) => _previews.putIfAbsent(
+            scope,
+            () => selectBookmarkMosaicEntries(
+              state: state,
+              view: scope,
+              availablePostIds: availability?.postIds ?? const {},
+              availableCollectionIds: availability?.collectionIds ?? const {},
+              availableNativeGroupIds: availability?.nativeGroupIds ?? const {},
+            ),
+          );
+          Iterable<BookmarkGridEntry> subgroupCovers(
+            BookmarkGroup child,
+          ) sync* {
+            final direct = previews(BookmarkView.group(child.id));
+            yield* direct;
+            if (state.groupTree.childrenOf(child.id).isNotEmpty) {
+              final keys = direct.map((entry) => entry.key).toSet();
+              yield* previews(BookmarkView.subtree(child.id)).where(
+                (entry) => !keys.contains(entry.key),
+              );
+            }
+          }
+
+          final editable =
+              group != null &&
+              !group.isDefault &&
+              !state.mirrors.isReceived(group.id);
+          final card = BookmarkLocalGroupCard(
+            key: ValueKey(('bookmark-card', group?.id ?? 'all')),
+            title: title,
+            syncActions: group == null || _selection.isActive
+                ? const []
+                : _syncActions(state, group),
+            readOnly: group != null && state.mirrors.isReceived(group.id),
+            syncIndicator:
                 group != null &&
-                    group.bookmarkIds.isEmpty &&
-                    state.groupTree.childrenOf(group.id).isNotEmpty
-                ? BookmarkView.subtree(group.id)
-                : view;
-            final availability = _previewInputs!.$2;
-            final previews = _previews.putIfAbsent(
-              previewView,
-              () => selectBookmarkMosaicEntries(
-                state: state,
-                view: previewView,
-                availablePostIds: availability?.postIds ?? const {},
-                availableCollectionIds: availability?.collectionIds ?? const {},
-                availableNativeGroupIds:
-                    availability?.nativeGroupIds ?? const {},
-              ),
-            );
-            final editable =
-                group != null &&
-                !group.isDefault &&
-                !state.mirrors.isReceived(group.id);
-            final card = BookmarkLocalGroupCard(
-              key: ValueKey(('bookmark-card', group?.id ?? 'all')),
-              title: title,
-              syncActions: group == null || _selection.isActive
-                  ? const []
-                  : _syncActions(state, group),
-              readOnly: group != null && state.mirrors.isReceived(group.id),
-              syncIndicator:
-                  group != null &&
-                      isPublished(group) &&
-                      !state.mirrors.isReceived(group.id)
-                  ? Tooltip(
-                      message: context.t.mitemite.published,
-                      child: const MiteMiteIcon(color: Colors.white, size: 20),
-                    )
-                  : null,
-              unseenCount: group == null
-                  ? 0
-                  : syncBookmarkUnseenMembers(state, group.id).length,
-              mosaicCandidates: previews,
-              selected: group != null && selected.contains(group.id),
-              onTap:
-                  !editable && (_selection.isActive || selectionModifierPressed)
-                  ? null
-                  : () {
-                      if (editable &&
-                          (_selection.isActive || selectionModifierPressed)) {
-                        _select(group.id);
-                        return;
-                      }
-                      if (group == null) {
-                        goToBookmarkGroupPage(ref, view, title: title);
-                      } else {
-                        _open(group.id);
-                      }
-                    },
-              onSelect: editable && !_selection.isActive
-                  ? () => _select(group.id)
-                  : null,
-              onRename: editable ? () => _rename(group) : null,
-              onMove: editable ? () => _move({group.id}, id) : null,
-              onDuplicate: editable ? () => _duplicate([group]) : null,
-              onDelete: editable ? () => _delete({group.id}) : null,
-            );
-            return !editable
-                ? card
-                : CollectionSelectable(
-                    key: ValueKey(group.id),
-                    controller: _selection,
-                    itemKey: (CollectionSelectionKind.group, group.id),
-                    child: card,
-                  );
-          },
-        ),
+                    published.contains(group.id) &&
+                    !state.mirrors.isReceived(group.id)
+                ? Tooltip(
+                    message: context.t.mitemite.published,
+                    child: const MiteMiteIcon(color: Colors.white, size: 20),
+                  )
+                : null,
+            unseenCount: group == null
+                ? 0
+                : syncBookmarkUnseenMembers(state, group.id).length,
+            mosaicCandidates: previews(previewView),
+            subgroupMosaicCandidates: group == null || group.bookmarkIds.isEmpty
+                ? const []
+                : subgroups.map(subgroupCovers),
+            selected: group != null && selected.contains(group.id),
+            onTap: !editable && _selection.isActive
+                ? null
+                : () {
+                    if (_selection.isActive || selectionModifierPressed) {
+                      if (editable) _select(group.id);
+                      return;
+                    }
+                    if (group == null) {
+                      goToBookmarkGroupPage(ref, view, title: title);
+                    } else {
+                      _open(group.id);
+                    }
+                  },
+            onSelect: editable && !_selection.isActive
+                ? () => _select(group.id)
+                : null,
+            onRename: editable ? () => _rename(group) : null,
+            onMove: editable ? () => _move({group.id}, id) : null,
+            onDuplicate: editable ? () => _duplicate([group]) : null,
+            onDelete: editable ? () => _delete({group.id}) : null,
+          );
+          return !editable
+              ? card
+              : CollectionSelectable(
+                  key: ValueKey(group.id),
+                  controller: _selection,
+                  itemKey: (CollectionSelectionKind.group, group.id),
+                  child: card,
+                );
+        },
       ),
     );
   }
@@ -654,11 +679,9 @@ class _BookmarkGroupBrowserPageState
   List<Widget> _syncActions(BookmarkLibraryState state, BookmarkGroup group) {
     final owner = state.mirrors.owners[group.id];
     if (owner == null) {
-      final published = ref.watch(publishedBookmarkRootsProvider);
-      final direct = published.contains(group.id);
-      final inherited = state.groupTree
-          .ancestors(group.id)
-          .any((p) => published.contains(p.id));
+      final direct = ref
+          .watch(publishedBookmarkRootsProvider)
+          .contains(group.id);
       return [
         KurumiPopupMenuItem(
           title: Text(
@@ -675,16 +698,6 @@ class _BookmarkGroupBrowserPageState
                 )
               : () => publishBookmarkGroup(context, ref, group.id),
         ),
-        if (inherited && !direct)
-          KurumiPopupMenuItem(
-            title: Text(context.t.mitemite.inherited),
-            icon: const Icon(Icons.account_tree_outlined),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const MiteMitePage(section: 'publish'),
-              ),
-            ),
-          ),
       ];
     }
     return [
@@ -701,11 +714,12 @@ class _BookmarkGroupBrowserPageState
           final service = await ref.read(miteMiteServiceProvider.future);
           if (!mounted || !isCurrentSyncService(context, service)) return;
           await service.localCopy(group.id);
-          if (mounted)
+          if (mounted) {
             Kurumi.showSuccessToast(
               context,
               context.t.mitemite.local_copy_created,
             );
+          }
         }),
       ),
       if (state.mirrors.subscriptions[owner.publisher]?.contains(
@@ -736,70 +750,113 @@ class _BookmarkGroupBrowserPageState
     ];
   }
 
-  List<Widget> _deviceSlivers(BookmarkLibraryState state) => [
-    for (final publisher in state.mirrors.subscriptions.keys) ...[
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: LayoutBuilder(
-            builder: (context, constraints) => Row(
-              children: [
-                const MiteMiteIcon(size: 20),
-                const SizedBox(width: 8),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth:
-                        (constraints.maxWidth - 92).clamp(0, double.infinity) *
-                        .75,
-                  ),
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      state.mirrors.aliases[publisher] ??
-                          state.mirrors.publisherNames[publisher] ??
-                          publisher,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+  List<Widget> _deviceSlivers(
+    BookmarkLibraryState state,
+    Iterable<BookmarkSubscriptionImport> imports,
+  ) {
+    final pending = <String, List<BookmarkSubscriptionImport>>{};
+    for (final operation in imports) {
+      final collection = operation.collection;
+      final subscribed =
+          state.mirrors.subscriptions[collection.publisher]?.contains(
+            collection.source,
+          ) ??
+          false;
+      final local = state.mirrors.localIdFor(
+        collection.publisher,
+        collection.source,
+      );
+      if (!subscribed || !state.groupsById.containsKey(local)) {
+        pending.putIfAbsent(collection.publisher, () => []).add(operation);
+      }
+    }
+    return [
+      for (final publisher in {
+        ...state.mirrors.subscriptions.keys,
+        ...pending.keys,
+      }) ...[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: LayoutBuilder(
+              builder: (context, constraints) => Row(
+                children: [
+                  const MiteMiteIcon(size: 20),
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth:
+                          (constraints.maxWidth - 92).clamp(
+                            0,
+                            double.infinity,
+                          ) *
+                          .75,
+                    ),
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        state.mirrors.aliases[publisher] ??
+                            state.mirrors.publisherNames[publisher] ??
+                            pending[publisher]?.first.publisherName ??
+                            publisher,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                const Expanded(child: Divider()),
-                const SizedBox(width: 8),
-                IconButton(
-                  key: ValueKey(('bookmark-device-edit', publisher)),
-                  tooltip: context.t.generic.action.edit,
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
-                  ),
-                  icon: const Icon(Icons.edit_outlined),
-                  onPressed: () => runSyncAction(context, () async {
-                    final service = await ref.read(
-                      miteMiteServiceProvider.future,
-                    );
-                    if (mounted)
-                      await editSyncDeviceAlias(
-                        context,
-                        service: service,
-                        publisher: publisher,
-                        alias: state.mirrors.aliases[publisher],
-                      );
-                  }),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  const Expanded(child: Divider()),
+                  const SizedBox(width: 8),
+                  if (state.mirrors.subscriptions.containsKey(publisher))
+                    IconButton(
+                      key: ValueKey(('bookmark-device-edit', publisher)),
+                      tooltip: context.t.generic.action.edit,
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      icon: const Icon(Icons.edit_outlined),
+                      onPressed: () => runSyncAction(context, () async {
+                        final service = await ref.read(
+                          miteMiteServiceProvider.future,
+                        );
+                        if (context.mounted) {
+                          await editSyncDeviceAlias(
+                            context,
+                            service: service,
+                            publisher: publisher,
+                            alias: state.mirrors.aliases[publisher],
+                          );
+                        }
+                      }),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
-      ),
-      _cards(state, publisher, [
-        for (final source
-            in state.mirrors.subscriptions[publisher] ?? const <String>{})
-          if (state.mirrors.localIdFor(publisher, source) case final id?)
-            if (state.groupsById[id] case final group?) group,
-      ], const {}),
-    ],
-  ];
+        _cards(state, publisher, [
+          for (final source
+              in state.mirrors.subscriptions[publisher] ?? const <String>{})
+            if (state.mirrors.localIdFor(publisher, source) case final id?)
+              ?state.groupsById[id],
+        ], const {}),
+        for (final operation
+            in pending[publisher] ?? const <BookmarkSubscriptionImport>[])
+          SliverToBoxAdapter(
+            child: Card(
+              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: ListTile(
+                key: ValueKey(('bookmark-import', operation.collection.key)),
+                leading: const MiteMiteIcon(),
+                title: Text(operation.name),
+                subtitle: BookmarkSubscriptionProgress(operation: operation),
+              ),
+            ),
+          ),
+      ],
+    ];
+  }
 
   Future<void> _setMode(String id, BookmarkGroupViewMode mode) async {
     _selection.disable();
@@ -877,7 +934,8 @@ class _BookmarkGroupBrowserPageState
         folderIds: const {},
         groupIds: ids,
       );
-      while (mounted) {
+      while (true) {
+        if (!mounted) return;
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (context) => KurumiDialog(
@@ -933,19 +991,21 @@ class _BookmarkGroupBrowserPageState
           await notifier.deleteSelection(preview);
           if (!mounted) return;
           _selection.disable();
-          if (notifier.lastHierarchyDeletion case final receipt?)
+          if (notifier.lastHierarchyDeletion case final receipt?) {
             notifier.showHierarchyUndo(context, receipt);
+          }
           return;
         } on BookmarkCollectionChangedException catch (error) {
           preview = error.preview;
         }
       }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         Kurumi.showErrorToast(
           context,
           context.t.bookmark.groups.operation_failed,
         );
+      }
     }
   }
 
@@ -954,11 +1014,36 @@ class _BookmarkGroupBrowserPageState
       await action();
       if (mounted) _selection.disable();
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         Kurumi.showErrorToast(
           context,
           context.t.bookmark.groups.operation_failed,
         );
+      }
     }
   }
+}
+
+class _BookmarkFolderGridDelegate extends SliverGridDelegate {
+  const _BookmarkFolderGridDelegate();
+
+  static const padding = EdgeInsets.all(12);
+
+  @override
+  SliverGridLayout getLayout(SliverConstraints constraints) {
+    // Use the viewport width before padding to keep the existing breakpoints.
+    final viewportWidth = constraints.crossAxisExtent + padding.horizontal;
+    return SliverGridDelegateWithFixedCrossAxisCount(
+      crossAxisCount: switch (viewportWidth) {
+        < 500 => 2,
+        < 850 => 3,
+        _ => 4,
+      },
+      crossAxisSpacing: 12,
+      mainAxisSpacing: 12,
+    ).getLayout(constraints);
+  }
+
+  @override
+  bool shouldRelayout(_BookmarkFolderGridDelegate oldDelegate) => false;
 }

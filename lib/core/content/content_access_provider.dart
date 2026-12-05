@@ -1,5 +1,8 @@
+import '../../boorus/nhentai/availability.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../boorus/booru/types.dart';
 import '../posts/cross_profile_lookup/src/data/post_lookup_visibility.dart';
 
 import '../blacklists/providers.dart';
@@ -38,11 +41,12 @@ final contentEffectivePolicyProvider = Provider.autoDispose
       final profiles = ref
           .watch(booruConfigProvider)
           .where((config) => config.id == id);
-      if (profiles.length != 1)
+      if (profiles.length != 1) {
         return AsyncError(
           StateError('Content profile unavailable'),
           StackTrace.current,
         );
+      }
       return ref
           .watch(contentEffectiveBlacklistProvider(id))
           .whenData((tags) => poolCoverPolicy(profiles.single, tags));
@@ -124,7 +128,11 @@ class ContentProfileAccess
     final scope = ref.watch(
       contentAccessScopesProvider.select((values) => values[profileId]),
     );
-    if (scope == null) return _revoke();
+    if (scope == null ||
+        (scope.config.auth.booruType == BooruType.nhentai &&
+            !ref.watch(nhentaiAvailableProvider))) {
+      return _revoke();
+    }
     try {
       // Validate the configured source before policy work can construct clients.
       ContentAccessContext.profile(
@@ -238,7 +246,6 @@ final contentAccessForOriginProvider = Provider.autoDispose
         final resolution = const PostOriginResolver().resolve(
           origin,
           ref.watch(booruConfigProvider),
-          allowProfileHintFallback: true,
         );
         return switch (resolution) {
           ResolvedPostOrigin(:final config) => ref.watch(

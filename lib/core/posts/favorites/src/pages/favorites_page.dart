@@ -5,6 +5,7 @@ import 'package:kurumi/material.dart';
 // Project imports:
 import '../../../../boorus/engine/providers.dart';
 import '../../../../configs/config/providers.dart';
+import '../../../filter/src/widgets/media_filter_view.dart';
 import 'favorites_unavailable_page.dart';
 
 class FavoritesPage extends ConsumerWidget {
@@ -12,11 +13,17 @@ class FavoritesPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final booruBuilder = ref.watch(booruBuilderProvider(ref.watchConfigAuth));
+    final config = ref.watchConfig;
+    final auth = ref.watchConfigAuth;
+    final booruBuilder = ref.watch(booruBuilderProvider(auth));
     final builder = booruBuilder?.favoritesPageBuilder;
 
     return builder != null
-        ? builder(context)
+        ? MediaFilterView(
+            key: MediaFilterViewKey((config.id, auth)),
+            collectionControls: true,
+            child: Builder(builder: builder),
+          )
         : const FavoritesUnavailablePage();
   }
 }

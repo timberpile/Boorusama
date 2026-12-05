@@ -1,7 +1,12 @@
+import '../../../../../boorus/rule34video/rule34video_repository.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../../../boorus/nhentai/galleries/followed_search.dart';
+import '../../../../boorus/booru/types.dart';
+import '../../../../navigation/destination_activity.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../images/booru_image.dart';
 import '../providers/following_topic_config_provider.dart';
@@ -9,8 +14,8 @@ import '../providers/untracked_topic_preview_provider.dart';
 import '../types/following_topic.dart';
 import '../types/search_refresh.dart';
 
-/// Preview errors are presentation state; they never update the Topic's
-/// tracking error, checkpoint, last-success timestamp, or unread counters.
+/// Displays saved previews or loads previews for the visible Topic.
+/// Rule34Video can establish its tracking baseline through the shared refresh.
 class FollowingTopicPreview extends ConsumerWidget {
   const FollowingTopicPreview({
     required this.topic,
@@ -30,13 +35,39 @@ class FollowingTopicPreview extends ConsumerWidget {
     if (fallback case final preview?) return preview;
     final resolved = ref.watch(followingTopicConfigProvider(topic.id));
     final owner = resolved?.auth == auth ? resolved : null;
+    if (auth.booruType == BooruType.rule34video &&
+        (owner == null || !rule34VideoAllowsExplicit(owner.search.filter))) {
+      return const SizedBox.shrink();
+    }
+    if (auth.booruType == BooruType.nhentai) {
+      if (owner == null ||
+          !NavigationActivity.of(context) ||
+          !(ModalRoute.isCurrentOf(context) ?? true)) {
+        return const SizedBox.shrink();
+      }
+      final access = ref.watch(nhentaiTopicCoverAccessProvider(owner));
+      if (access == null) return const SizedBox.shrink();
+      final covers = ref.watch(
+        nhentaiTopicCoversProvider((
+          access,
+          topic.query,
+          topic.lastSuccessfulCheckAt,
+        )),
+      );
+      return _images(covers.valueOrNull ?? const []);
+    }
     final key = owner == null
         ? null
         : ref.watch(untrackedTopicPreviewKeyProvider((topic, owner)));
     final stored = topic.previews
         .map((preview) => preview.thumbnailUrl)
         .toList();
-    if (key == null) return _images(stored);
+    if (key == null ||
+        (key.baselineTopicId != null &&
+            (!NavigationActivity.of(context) ||
+                !(ModalRoute.isCurrentOf(context) ?? true)))) {
+      return _images(stored);
+    }
 
     final public = key.config.anonymousReadScope != null;
     final previews = ref.watch(untrackedTopicPreviewProvider(key));
@@ -69,6 +100,7 @@ class FollowingTopicPreview extends ConsumerWidget {
         // A locally followed Topic need not have attempted tracking yet.
         // Do not duplicate the card's persisted unsupported notice.
         if (!public &&
+            key.baselineTopicId == null &&
             topic.lastErrorKind != SearchRefreshErrorKind.unsupported)
           Text(
             context.t.following_topics.error_unsupported,

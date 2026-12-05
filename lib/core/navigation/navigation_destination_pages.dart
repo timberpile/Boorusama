@@ -15,6 +15,8 @@ import '../configs/config/providers.dart';
 import '../configs/create/routes.dart';
 import '../donate/src/donation_page.dart';
 import '../download_manager/widgets.dart';
+import '../local_media/local_media_page.dart';
+import '../local_media/local_media_providers.dart';
 import '../posts/favorites/src/pages/favorites_page.dart';
 import '../premiums/widgets.dart';
 import '../search/following_topics/widgets.dart';
@@ -57,6 +59,9 @@ class NavigationDestinationPage extends ConsumerWidget {
       case DestinationKind.tool:
         return buildEngineNavigationPage(context, ref.watchConfig, id.toolId!);
       case DestinationKind.app:
+        final rootRequest = ref.watch(
+          destinationRootRequestsProvider.select((requests) => requests[id]),
+        );
         Future<bool> closeSettings() => ref
             .read(navigationControllerProvider.notifier)
             .selectDestination(
@@ -66,21 +71,15 @@ class NavigationDestinationPage extends ConsumerWidget {
           AppDestination.following => FollowingTopicsPage(
             key: ValueKey((
               'following-home',
-              ref.watch(
-                destinationRootRequestsProvider.select(
-                  (requests) => requests[id] ?? 0,
-                ),
-              ),
+              rootRequest?.revision ?? 0,
             )),
           ),
+          AppDestination.localMedia => const LocalMediaPage(),
           AppDestination.bookmarks => BookmarkGroupBrowserPage(
+            groupId: rootRequest?.bookmarkGroupId,
             key: ValueKey((
               'bookmark-home',
-              ref.watch(
-                destinationRootRequestsProvider.select(
-                  (requests) => requests[id] ?? 0,
-                ),
-              ),
+              rootRequest?.revision ?? 0,
             )),
           ),
           AppDestination.blacklist => const BlacklistedTagPage(),
@@ -103,6 +102,7 @@ class NavigationDestinationPage extends ConsumerWidget {
           ),
           AppDestination.backups => SettingsPage(
             initial: 'backup_and_restore',
+            initialRequest: rootRequest?.revision,
             onCloseHost: closeSettings,
           ),
           AppDestination.donate =>
@@ -198,6 +198,19 @@ class NavigationRecoveryPage extends ConsumerWidget {
                 onTap: () => unawaited(openProfilesSettingsPage(ref)),
               ),
           ],
+          if (!favorites && ref.watch(localMediaAvailableProvider))
+            ListTile(
+              key: const ValueKey('browse-recovery-local-media'),
+              leading: const Icon(Icons.perm_media_outlined),
+              title: Text(context.t.local_media.title),
+              onTap: () => unawaited(
+                ref
+                    .read(navigationControllerProvider.notifier)
+                    .selectDestination(
+                      const DestinationId.app(AppDestination.localMedia),
+                    ),
+              ),
+            ),
         ],
       ),
     );

@@ -118,7 +118,7 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
   var hasMore = true;
   final loading = ValueNotifier(false);
   final refreshing = ValueNotifier(false);
-  final _selectionBottomObstruction = ValueNotifier(0.0);
+  final _selectionBottomObstruction = ValueNotifier<double>(0);
   var items = <T>[];
   final _identities = PostSelectionIdentity();
   var _filterScope = <String, bool>{};
@@ -339,11 +339,13 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                         controller: _autoScrollController,
                         slivers: [
                           ...?widget.sliverHeaders,
-                          ConditionalValueListenableBuilder(
-                            valueListenable: refreshing,
-                            useFalseChildAsCache: true,
-                            trueChild: const SliverSizedBox.shrink(),
-                            falseChild: Consumer(
+                          ValueListenableBuilder(
+                            valueListenable: controller.refreshingNotifier,
+                            builder: (_, refreshing, child) =>
+                                refreshing && !controller.replacingQuery
+                                ? const SliverSizedBox.shrink()
+                                : child!,
+                            child: Consumer(
                               builder: (_, ref, _) => TimelineHeaderSliver(
                                 keepVisible: ref.watch(
                                   imageListingSettingsProvider.select(
@@ -388,7 +390,9 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                             ),
                           widget.body,
                           if (pageMode == PageMode.infinite &&
-                              widget.showLoadMoreButton)
+                              widget.showLoadMoreButton &&
+                              (widget.refreshAtStart ||
+                                  controller.hasLoadedPage))
                             _buildLoadMore(colorScheme),
                           if (pageMode == PageMode.paginated)
                             ConditionalValueListenableBuilder(
@@ -457,32 +461,39 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                   constraints.precedingScrollExtent >
                   constraints.viewportMainAxisExtent;
 
-              return switch (canScroll) {
-                true => const SliverSizedBox.shrink(),
-                false => SliverPadding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 24,
-                    horizontal: 16,
-                  ),
-                  sliver: SliverToBoxAdapter(
-                    child: Center(
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(120, 40),
+              return ValueListenableBuilder(
+                valueListenable: controller.continuationError,
+                builder: (context, error, _) =>
+                    canScroll &&
+                        error == null &&
+                        !controller.hasLocalMediaFilter
+                    ? const SliverSizedBox.shrink()
+                    : SliverPadding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 24,
+                          horizontal: 16,
                         ),
-                        onPressed: () => controller.fetchMore(
-                          onNoMoreData: () {
-                            showNoMoreDataMessage();
-                          },
-                        ),
-                        child: Text(
-                          context.t.infinite_scroll.load_more,
+                        sliver: SliverToBoxAdapter(
+                          child: Center(
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(120, 40),
+                              ),
+                              onPressed: () => controller.fetchMore(
+                                onNoMoreData: () {
+                                  showNoMoreDataMessage();
+                                },
+                              ),
+                              child: Text(
+                                error == null
+                                    ? context.t.infinite_scroll.load_more
+                                    : context.t.generic.action.retry,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                ),
-              };
+              );
             },
           ),
           _ => const SliverSizedBox.shrink(),
@@ -726,7 +737,7 @@ class _SelectionMode extends ConsumerWidget {
                                           controller: selectionModeController,
                                           itemCount: itemCount,
                                         ),
-                                        if (footer case final footer?) footer,
+                                        ?footer,
                                       ],
                                     ),
                                   ),

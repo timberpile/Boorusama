@@ -1,5 +1,40 @@
 # Find on Other Profiles
 
+## Multiple posts
+
+From a post grid, Bookmarks, or Local Media, select individual entries and
+choose **Find on Other Profiles** in the Selection Manager. In Local Media,
+the action appears directly on the bar for multiple files. Exact lookup for
+local files uses their stored MD5 and requires online lookup consent.
+Choose the profiles and methods for the run. Each remote source skips its own
+profile. Exact and source methods keep their separate results. IQDB runs after
+conclusive misses, or on its own when it is the only applicable method. The
+existing IQDB consent and acceptance threshold apply.
+
+Each run creates a local Bookmark Group immediately. Verified destination
+posts are added under **Matches**, grouped by profile and match method.
+**No Matches** contains source posts with conclusively empty searches.
+**Unresolved** contains source posts that could not be classified, including
+filtered or ambiguous matches and failed or incomplete lookups. Use **All
+Bookmarks** in Matches to see the deduplicated result set.
+
+Starting a run switches to Bookmarks and opens the result Group with progress
+and cancellation controls. Back returns to the Group list. Browse restores the
+previous browsing destination.
+Its **Unprocessed** Group starts with the selected source posts and drains as
+outcomes are committed. Navigating away leaves the run accessible in the
+navigation menu. The remaining source posts stay available after cancellation
+or process exit. The app journals each update to results and Unprocessed
+together, preserving existing bookmarks and their memberships.
+
+Pixiv artwork-ID lookup uses the same direct artwork query for a single post
+and a bulk run. Saved results retain their native Work or animation type and
+the matching profile.
+
+Android device verification for this change is pending. Host application tests
+cover opening results in Bookmarks, returning to Browse and Local Media, native
+Work navigation, online lookup consent, incremental saves, and cancellation.
+
 Tracked by [#49](https://github.com/timberpile/Boorusama/issues/49). The single-post
 context menu and viewer action menu open a profile-based result page. Supported
 profiles other than the source account search automatically, with at most three
@@ -90,6 +125,23 @@ artwork links before the legacy upload prompt and deduplicates overlapping
 initial/warm deliveries while that artwork's page remains open. No Pixiv account,
 source-post refresh, synthetic post or active-profile switch is required for
 source matching.
+
+## Pixiv source lookup from posts (#123)
+
+A booru post with a recognized Pixiv source can select a signed-in Pixiv
+profile using **Pixiv Artwork ID**. The selected profile looks up the artwork
+by ID, checks its visibility, and shows one native Work or Ugoira result.
+Opening that result uses the selected profile's viewer scope.
+
+A native Pixiv Page, Ugoira or Work opens **Matching Profiles** with the
+compatible accounts and search modes for its artwork ID. **Pixiv Artwork ID**
+uses the verified artwork source queries below. **Exact MD5** uses originals
+from the originating profile for still images. Each selected mode searches
+independently after confirmation, without saving changes to the global matching
+preferences. Page lookups hash only the selected Page.
+Work lookups hash the entire artwork within the existing limits. Removing the
+originating profile or changing its authorization invalidates native lookup
+results. Shared Android artwork links retain the automatic search below.
 
 ## Shared Pixiv artwork lookup (#54)
 

@@ -13,6 +13,8 @@ class TimelineOptionSelector<T> extends StatelessWidget {
     this.optionIcon,
     this.optionLeading,
     this.optionSemanticLabel,
+    this.isSelected,
+    this.keepOpenOnSelection,
     this.prefixLabel,
     this.compact = false,
     this.buttonBuilder,
@@ -29,6 +31,8 @@ class TimelineOptionSelector<T> extends StatelessWidget {
   final IconData Function(T)? optionIcon;
   final Widget Function(T)? optionLeading;
   final String Function(T)? optionSemanticLabel;
+  final bool Function(T)? isSelected;
+  final bool Function(T)? keepOpenOnSelection;
   final String? prefixLabel;
   final bool compact;
   final Widget Function(BuildContext, VoidCallback?)? buttonBuilder;
@@ -60,6 +64,7 @@ class TimelineOptionSelector<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    bool selected(T option) => isSelected?.call(option) ?? (option == value);
     final media = MediaQuery.of(context);
     final selectedSemanticLabel =
         triggerSemanticLabel ?? optionSemanticLabel?.call(value) ?? label;
@@ -69,7 +74,7 @@ class TimelineOptionSelector<T> extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (prefixLabel case final prefix?) ...[
-            Text('${prefix}:', maxLines: 1),
+            Text('$prefix:', maxLines: 1),
             const SizedBox(width: 6),
           ],
           if (optionLeading != null || optionIcon != null) ...[
@@ -114,14 +119,15 @@ class TimelineOptionSelector<T> extends StatelessWidget {
                 for (final option in options)
                   Semantics(
                     label: optionSemanticLabel?.call(option),
-                    selected: option == value,
+                    selected: selected(option),
                     child: KurumiPopupMenuItem(
                       title: optionSemanticLabel == null
                           ? _optionTitle(option)
                           : ExcludeSemantics(child: _optionTitle(option)),
-                      trailing: option == value
+                      trailing: selected(option)
                           ? const Icon(Icons.check, size: 18)
                           : null,
+                      hideOnTap: !(keepOpenOnSelection?.call(option) ?? false),
                       onTap: () => onSelected(option),
                     ),
                   ),

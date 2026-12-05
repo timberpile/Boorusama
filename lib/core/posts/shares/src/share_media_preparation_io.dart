@@ -287,7 +287,8 @@ class ShareMediaPreparation {
               responseExtension == null)) {
         throw const ShareMediaException(ShareMediaFailure.unsupported);
       }
-      if (await staged.length() == 0) {
+      final byteLength = await staged.length();
+      if (byteLength == 0) {
         throw const ShareMediaException(ShareMediaFailure.empty);
       }
       final actualExtension = await validateShareImageFile(staged);
@@ -299,6 +300,13 @@ class ShareMediaPreparation {
         throw const ShareMediaException(ShareMediaFailure.unsupported);
       }
       checkShareCancellation(cancelToken);
+      final transfer = CompletedMediaTransfer.fromResponse(
+        response,
+        byteLength,
+      );
+      if (transfer != null && write is ImageTransferWrite) {
+        (write as ImageTransferWrite).recordCompletedTransfer(transfer);
+      }
       owned = await write.commit();
       write = null;
       checkShareCancellation(cancelToken);

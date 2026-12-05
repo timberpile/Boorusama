@@ -7,6 +7,8 @@ import 'package:kurumi/material.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../../../../boorus/rule34video/search/query.dart';
+import '../../../../boorus/booru/types.dart';
 import '../../../../configs/config/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/manage/providers.dart';
@@ -103,12 +105,13 @@ class _FollowTopicButtonState extends ConsumerState<FollowTopicButton> {
   @override
   Widget build(BuildContext context) {
     if (widget.query.trim().isEmpty) return const SizedBox.shrink();
-    final profileId = ref.watchConfig.id;
+    final currentReader = ref.watchConfig;
     final topics = ref.watch(followingTopicsProvider);
     final matches = ref.watch(
       matchingFollowingTopicsProvider((
-        profileId: profileId,
+        profileId: currentReader.id,
         query: widget.query,
+        literal: currentReader.auth.booruType == BooruType.rule34video,
       )),
     );
     final originId = widget.originatingTopicId;
@@ -117,13 +120,11 @@ class _FollowTopicButtonState extends ConsumerState<FollowTopicButton> {
         : topics.valueOrNull?.topics
               .where((topic) => topic.id == originId)
               .firstOrNull;
-    final currentReader = ref.watchConfig;
     final followsImportedOrigin =
         importedOrigin != null &&
         (importedOrigin.localSource?.isImported ?? false) &&
         !(topics.valueOrNull?.mirrors.isReceived(originId!) ?? false) &&
-        normalizeSearchIdentity(importedOrigin.query) ==
-            normalizeSearchIdentity(widget.query) &&
+        _sameQuery(importedOrigin.query, widget.query, currentReader) &&
         sameFollowingReader(
           ref.watch(followingTopicConfigProvider(importedOrigin.id)),
           currentReader,
@@ -132,7 +133,7 @@ class _FollowTopicButtonState extends ConsumerState<FollowTopicButton> {
       count: followsImportedOrigin ? 1 : matches.valueOrNull?.length ?? 0,
       modified:
           widget.original?.isModified(
-            profileId,
+            currentReader.id,
             widget.query,
             widget.queryStructure,
           ) ??
@@ -262,14 +263,14 @@ Future<void> showTopicFollowFlow(
       : null;
   final manageImported =
       originPlacement != null &&
-      (normalizeSearchIdentity(importedOrigin!.query) ==
-              normalizeSearchIdentity(query) ||
+      (_sameQuery(importedOrigin!.query, query, updateProfile) ||
           updateProfile.anonymousReadScope != null);
   if (!manageImported && updateProfile.anonymousReadScope != null) return;
   final matches = selectMatchingFollowingTopics(
     state,
     profileId: profileId,
     query: query,
+    literal: updateProfile.auth.booruType == BooruType.rule34video,
   );
   final previousDestinations = {for (final match in matches) match.folderId};
   final initialDestinations = matches.isEmpty
@@ -423,6 +424,11 @@ Future<void> showTopicFollowFlow(
   }
 }
 
+bool _sameQuery(String a, String b, BooruConfig profile) =>
+    profile.auth.booruType == BooruType.rule34video
+    ? sameRule34VideoFollowQuery(a, b)
+    : normalizeSearchIdentity(a) == normalizeSearchIdentity(b);
+
 bool _trackingSupported(WidgetRef ref, String profileId) {
   final profile = ref
       .read(booruConfigProvider)
@@ -445,6 +451,13 @@ Future<void> showTopicFolderFollowDialog(
     state,
     profileId: profileId,
     query: query,
+    literal: container
+        .read(booruConfigProvider)
+        .any(
+          (profile) =>
+              profile.id == profileId &&
+              profile.auth.booruType == BooruType.rule34video,
+        ),
   );
   final previousDestinations = {for (final match in matches) match.folderId};
   final selectedDestinations = await showFollowTopicFolderPickerDialog(

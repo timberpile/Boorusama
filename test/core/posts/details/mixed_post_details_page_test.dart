@@ -5,6 +5,8 @@ import 'package:boorusama/core/posts/listing/src/widgets/sliver_post_grid_image_
 import 'package:boorusama/boorus/danbooru/posts/related/related_gallery.dart';
 import 'package:boorusama/core/posts/details/src/widgets/group_reading_controls.dart';
 import 'package:boorusama/core/posts/listing/types.dart';
+import 'package:boorusama/core/posts/media_preload/providers.dart';
+import 'package:boorusama/core/posts/media_preload/types.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_grid_item.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_grid.dart';
 import 'package:boorusama/core/posts/details/src/providers/group_reading_provider.dart';
@@ -13,8 +15,29 @@ import 'package:boorusama/core/bookmarks/src/providers/bookmark_provider.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_library_state.dart';
 import 'package:boorusama/boorus/danbooru/pools/group_capability.dart';
 import 'package:boorusama/boorus/pixiv/works/work_timeline.dart';
+import 'package:booru_clients/nhentai.dart';
+import 'package:boorusama/boorus/nhentai/availability.dart';
+import 'package:boorusama/boorus/nhentai/favorites/account.dart';
+import 'package:boorusama/boorus/nhentai/galleries/capability.dart';
+import 'package:boorusama/boorus/nhentai/galleries/mapper.dart';
+import 'package:boorusama/boorus/nhentai/galleries/related.dart';
+import 'package:boorusama/boorus/nhentai/galleries/source.dart';
+import 'package:boorusama/boorus/nhentai/nhentai_builder.dart';
+import 'package:boorusama/core/posts/details/src/widgets/group_media_timeline.dart';
 import 'package:boorusama/core/content/content_media_access.dart';
 import 'package:boorusama/core/artists/types.dart';
+import 'package:boorusama/core/local_media/local_media_actions.dart';
+import 'package:boorusama/core/local_media/local_media_models.dart';
+import 'package:boorusama/core/local_media/local_media_library.dart';
+import 'package:boorusama/core/local_media/local_media_providers.dart';
+import 'package:boorusama/core/local_media/local_media_reference.dart';
+import 'package:boorusama/boorus/danbooru/tags/edit/src/tag_edit_page.dart';
+import 'package:boorusama/boorus/danbooru/tags/edit/routes.dart';
+import 'package:boorusama/boorus/danbooru/tags/edit/src/widgets/tag_edit_rating_selector_section.dart';
+import 'package:boorusama/core/tags/categories/providers.dart';
+import 'package:boorusama/core/tags/categories/src/tag_type_store.dart';
+import 'package:boorusama/core/tags/local/types.dart' as tag_cache;
+import 'package:boorusama/core/tags/tag/widgets.dart';
 import 'package:boorusama/core/posts/details/src/providers/media_group_provider.dart';
 import 'package:flutter/foundation.dart'
     show ChangeNotifier, DiagnosticPropertiesBuilder, FlutterError;
@@ -24,8 +47,11 @@ import 'package:boorusama/boorus/pixiv/works/work_presentation.dart';
 import 'package:boorusama/boorus/pixiv/works/bookmark_actions.dart';
 import 'package:boorusama/core/posts/details/src/widgets/media_group_page.dart';
 import 'package:boorusama/core/posts/details/src/widgets/media_group_page_indicator.dart';
+import 'package:boorusama/foundation/networking.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 
 import '../../../boorus/pixiv/works/work_test_fixtures.dart' as works;
+import '../../../boorus/nhentai/fixtures.dart' as galleries;
 
 import 'package:flutter/gestures.dart'
     show kDoubleTapMinTime, kDoubleTapTimeout;
@@ -44,6 +70,7 @@ import 'package:boorusama/core/content/capabilities.dart';
 import 'package:boorusama/core/content/providers.dart';
 import 'package:boorusama/core/content/types.dart';
 import 'package:boorusama/core/posts/details/src/widgets/group_viewer_scope.dart';
+import 'package:boorusama/core/configs/config/data.dart';
 
 import 'progressive_image_test_utils.dart';
 
@@ -56,6 +83,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart' as flutter show RawImage;
 import 'package:flutter/services.dart'
     show
         FontLoader,
@@ -74,6 +102,7 @@ import 'package:cache_manager/cache_manager.dart';
 import 'package:dio/dio.dart';
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:oktoast/oktoast.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -90,7 +119,20 @@ import 'package:boorusama/boorus/e621/e621.dart';
 import 'package:boorusama/boorus/e621/e621_builder.dart';
 import 'package:boorusama/boorus/e621/posts/post_data.dart';
 import 'package:boorusama/boorus/pixiv/pixiv.dart';
+import 'package:booru_clients/pixiv.dart';
+import 'package:boorusama/boorus/pixiv/client_provider.dart';
+import 'package:boorusama/boorus/pixiv/configs/extra_data.dart';
+import 'package:boorusama/boorus/pixiv/favorites/favorite_control.dart';
+import 'package:boorusama/boorus/pixiv/favorites/favorite_state.dart';
+import 'package:boorusama/core/posts/favorites/widgets.dart';
 import 'package:boorusama/boorus/pixiv/pixiv_builder.dart';
+import 'package:boorusama/boorus/pixiv/ugoira/ugoira_archive.dart';
+import 'package:boorusama/boorus/pixiv/ugoira/ugoira_frames.dart';
+import 'package:boorusama/boorus/pixiv/ugoira/ugoira_player.dart';
+import 'package:boorusama/boorus/pixiv/ugoira/ugoira_preparation.dart';
+import 'package:boorusama/boorus/pixiv/ugoira/ugoira_source.dart';
+import 'package:boorusama/foundation/utils/file_utils.dart'
+    show clearImageCache;
 import 'package:boorusama/boorus/pixiv/posts/types.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/boorus/engine/providers.dart';
@@ -109,6 +151,7 @@ import 'package:boorusama/core/images/providers.dart';
 import 'package:boorusama/core/images/booru_image.dart';
 import 'package:boorusama/core/posts/details/providers.dart';
 import 'package:boorusama/core/posts/details_manager/types.dart';
+import 'package:boorusama/core/posts/details_manager/src/providers/details_layout_provider.dart';
 import 'package:boorusama/core/posts/details/routes.dart';
 import 'package:boorusama/core/posts/details/types.dart';
 import 'package:boorusama/core/posts/details/widgets.dart';
@@ -119,6 +162,7 @@ import 'package:boorusama/core/posts/listing/src/widgets/post_duplicate_checker.
 import 'package:boorusama/core/posts/listing/src/widgets/post_grid_controller.dart';
 import 'package:boorusama/core/posts/details_parts/types.dart';
 import 'package:boorusama/core/posts/details_parts/widgets.dart';
+import 'package:boorusama/core/posts/details_parts/src/toolbars/customizable_post_toolbar.dart';
 import 'package:boorusama/core/posts/favorites/providers.dart';
 import 'package:boorusama/core/posts/favorites/src/data/providers.dart';
 import 'package:boorusama/core/navigation/destination_id.dart';
@@ -126,7 +170,6 @@ import 'package:boorusama/core/navigation/destination_profile_scope.dart';
 import 'package:boorusama/core/navigation/navigation_chrome_controller.dart';
 import 'package:boorusama/core/navigation/navigation_overlay_insets.dart';
 import 'package:boorusama/core/posts/shares/src/providers.dart';
-import 'package:boorusama/core/posts/shares/src/unified_post_share_sheet.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/posts/rating/types.dart';
 import 'package:boorusama/core/posts/sources/types.dart';
@@ -135,6 +178,7 @@ import 'package:boorusama/core/router.dart';
 import 'package:boorusama/core/settings/providers.dart';
 import 'package:boorusama/core/settings/types.dart';
 import 'package:boorusama/core/themes/colors/providers.dart';
+import 'package:boorusama/core/themes/colors/src/colors.dart';
 import 'package:boorusama/core/widgets/interactive_viewer_extended.dart';
 import 'package:boorusama/core/videos/engines/types.dart';
 import 'package:boorusama/core/videos/player/widgets.dart';
@@ -150,11 +194,571 @@ import 'package:boorusama/foundation/url_launcher.dart';
 import '../../../support/fakes/test_platform_services.dart';
 import '../../../support/fakes/memory_app_file_system.dart';
 import '../../../support/fakes/memory_repositories.dart'
-    show MemoryMiscDataStore;
+    show
+        MemoryBooruConfigRepository,
+        MemoryMiscDataStore,
+        MemoryPersistentCacheStore;
 
 const _viewerCaptureDirectory = String.fromEnvironment('VIEWER_CAPTURE_DIR');
 
 void main() {
+  testWidgets(
+    'Local Media keeps management actions in expanded details at narrow width',
+    (tester) async {
+      _mobileViewport(tester, size: const Size(320, 560));
+      final reference = LocalMediaReference.parse('0123456789abcdef' * 4);
+      String? copiedText;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copiedText = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final item = LocalMediaItem(
+        id: 13,
+        reference: reference,
+        md5: 'fedcba9876543210fedcba9876543210',
+        format: LocalMediaFormat.png,
+        byteSize: 100,
+        importedAt: DateTime.utc(2026),
+        probe: (width: 2, height: 3, durationMs: null),
+        tags: const [(name: 'example', category: 'artist')],
+        rating: Rating.unknown,
+      );
+      final post = item.toPost();
+      final harness = _Harness(
+        posts: [post],
+        entries: [PostViewerEntry(post: post, occurrenceId: reference)],
+        configurations: const [],
+        overrides: [
+          bookmarkProvider.overrideWith(_ViewerBookmarks.new),
+          localMediaPresentationProvider(reference).overrideWith(
+            (_) => Stream.value((item: item, file: null)),
+          ),
+          booruTagTypeStoreProvider.overrideWith((_) => _LocalTagTypes()),
+        ],
+      );
+      try {
+        await tester.pumpWidget(OKToast(child: harness.build(textScale: 1.5)));
+        await tester.pumpAndSettle();
+        final pager = _pageViewController(tester);
+        await pager.expandToSnapPoint();
+        await tester.pumpAndSettle();
+        final toolbar = find.byType(LocalMediaActions);
+        expect(toolbar, findsWidgets);
+        final tagTile = find.byType(RawTagsTile);
+        expect(tagTile, findsOneWidget);
+        await tester.tap(
+          find
+              .descendant(
+                of: tagTile,
+                matching: find.byType(ExpansionTile),
+              )
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        final tagChip = tester.widget<PostTagListChip>(
+          find.byType(PostTagListChip),
+        );
+        expect(tagChip.tag.category.name, 'artist');
+        expect(find.byType(FileDetailsSection), findsOneWidget);
+        expect(find.textContaining('2x3 • PNG'), findsOneWidget);
+        expect(find.text('Customize UI'), findsNothing);
+        final bookmark = find
+            .descendant(
+              of: toolbar,
+              matching: find.byTooltip('Bookmark Groups'),
+            )
+            .hitTestable();
+        final more = find
+            .descendant(
+              of: toolbar,
+              matching: find.byIcon(Icons.more_horiz),
+            )
+            .hitTestable();
+        expect(more, findsOneWidget);
+        expect(bookmark, findsOneWidget);
+        expect(tester.getCenter(bookmark).dx, lessThan(80));
+        expect(tester.getCenter(more).dx, greaterThan(240));
+        await tester.tap(more);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Edit Metadata').hitTestable());
+        await tester.pumpAndSettle();
+        expect(find.byType(PostTagEditEditor), findsOneWidget);
+        expect(find.byType(TagEditRatingSelectorSection), findsOneWidget);
+        final editor = tester.widget<PostTagEditEditor>(
+          find.byType(PostTagEditEditor),
+        );
+        expect(editor.params.initialTags, {'example'});
+        expect(editor.params.initialTagCategories, {'example': 'artist'});
+        expect(find.text('Search').hitTestable(), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+
+        final detailsScroll = find
+            .descendant(
+              of: find.byKey(const ValueKey(('viewer-details-scroll', 0))),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        final fileDetails = find.text('File Details').hitTestable();
+        await tester.scrollUntilVisible(
+          fileDetails,
+          120,
+          scrollable: detailsScroll,
+        );
+        await tester.tap(fileDetails);
+        await tester.pumpAndSettle();
+        expect(find.text('SHA-256'), findsOneWidget);
+
+        final hash = find.text(reference.sha256);
+        final hashBox = find
+            .ancestor(of: hash, matching: find.byType(InkWell))
+            .first;
+        await tester.scrollUntilVisible(
+          hashBox.hitTestable(),
+          120,
+          scrollable: detailsScroll,
+        );
+        final paragraph = tester.renderObject<RenderParagraph>(hash);
+        expect(paragraph.maxLines, 1);
+        expect(paragraph.overflow, TextOverflow.ellipsis);
+        expect(paragraph.didExceedMaxLines, isTrue);
+        final copyIcon = find.descendant(
+          of: hashBox,
+          matching: find.byIcon(Icons.copy),
+        );
+        expect(
+          tester.widget<Icon>(copyIcon).color,
+          Theme.of(tester.element(copyIcon)).colorScheme.onSurfaceVariant,
+        );
+        await tester.tapAt(tester.getTopLeft(hashBox) + const Offset(5, 5));
+        await tester.pump();
+        expect(copiedText, reference.sha256);
+        expect(find.text('MD5'), findsOneWidget);
+        final md5Box = find
+            .ancestor(of: find.text(item.md5), matching: find.byType(InkWell))
+            .first;
+        await tester.scrollUntilVisible(
+          md5Box.hitTestable(),
+          120,
+          scrollable: detailsScroll,
+        );
+        expect(
+          find.descendant(of: md5Box, matching: find.byTooltip('Copy MD5')),
+          findsOneWidget,
+        );
+        await tester.tapAt(tester.getTopLeft(md5Box) + const Offset(5, 5));
+        await tester.pump();
+        expect(copiedText, item.md5);
+        await tester.pump(KurumiDurations.shortToast);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        harness.dispose();
+      }
+    },
+  );
+
+  testWidgets('Local Media deletion dismisses the viewer after confirmation', (
+    tester,
+  ) async {
+    _mobileViewport(tester, size: const Size(320, 560));
+    final reference = LocalMediaReference.parse('c' * 64);
+    final item = LocalMediaItem(
+      id: 1,
+      reference: reference,
+      md5: '',
+      format: LocalMediaFormat.png,
+      byteSize: 100,
+      importedAt: DateTime.utc(2026),
+      probe: (width: 2, height: 3, durationMs: null),
+      tags: const [],
+      rating: Rating.unknown,
+    );
+    final post = item.toPost();
+    final library = _DeletingLocalLibrary();
+    final harness = _Harness(
+      posts: [post],
+      configurations: const [],
+      overrides: [
+        bookmarkProvider.overrideWith(_ViewerBookmarks.new),
+        localMediaLibraryProvider.overrideWith((_) => library),
+        localMediaPresentationProvider(reference).overrideWith(
+          (_) => Stream.value((item: item, file: null)),
+        ),
+      ],
+    );
+    final router = GoRouter(
+      initialLocation: '/viewer',
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, _) => const Scaffold(body: Text('Library grid')),
+          routes: [
+            GoRoute(
+              path: 'viewer',
+              builder: (_, _) => MixedPostDetailsPage(
+                posts: [post],
+                initialIndex: 0,
+                initialThumbnailUrl: null,
+                scrollController: null,
+                disclaimer: null,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+    try {
+      await tester.pumpWidget(harness.buildRouter(router));
+      await tester.pumpAndSettle();
+      await _pageViewController(tester).expandToSnapPoint();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.more_horiz).hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete').hitTestable());
+      await tester.pumpAndSettle();
+      expect(library.deleted, isEmpty);
+      await tester.tap(find.text('Delete').hitTestable());
+      await tester.pumpAndSettle();
+      expect(library.deleted, [reference]);
+      expect(find.text('Library grid'), findsOneWidget);
+      expect(find.byType(MixedPostDetailsPage), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      router.dispose();
+      harness.dispose();
+    }
+  });
+
+  for (final preparedBeforeSwipe in [true, false]) {
+    testWidgets(
+      'adjacent Ugoira shares preparation across the swipe ($preparedBeforeSwipe)',
+      (tester) async {
+        _mobileViewport(tester);
+        final config = _configs[2];
+        final access = ContentAccessContext.profile(
+          config: config,
+          authEpoch: 1,
+          policyEpoch: 1,
+        );
+        final posts = [
+          pixivWorkPagePosts(works.work(pageCount: 1), access).single,
+          pixivWorkPagePosts(
+            works.work(id: 121, pageCount: 1, type: 'ugoira'),
+            access,
+          ).single,
+        ];
+        final loads = <int>[];
+        final preparation = Completer<PreparedPixivUgoira>();
+        late ValueChanged<double?> reportProgress;
+        var networkAllowed = true;
+        final harness = _Harness(
+          posts: const [],
+          entries: [
+            for (final post in posts)
+              PostViewerEntry(
+                post: post,
+                occurrenceId: post.id,
+                source: ViewerSourceBinding(config),
+              ),
+          ],
+          overrides: [
+            contentPreloadManagerProvider.overrideWith((ref, _) {
+              final manager = PreloadManager(
+                preloader: (_, _) => Future.value(),
+              );
+              ref.onDispose(manager.dispose);
+              return manager;
+            }),
+            pixivUgoiraLoaderProvider.overrideWith((ref, key) {
+              expect(key.profileId, config.id);
+              return (id, _, onDownloadProgress) {
+                loads.add(id);
+                if (!networkAllowed) {
+                  return Future.error(StateError('No network'));
+                }
+                reportProgress = onDownloadProgress;
+                return preparation.future;
+              };
+            }),
+          ],
+        );
+        try {
+          await tester.pumpWidget(harness.build());
+          await tester.pump();
+          final pager = _pageViewController(tester);
+          expect(pager.page, 0);
+          expect(loads, [121]);
+          reportProgress(0.25);
+
+          void finishPreparation() {
+            final picture = ui.PictureRecorder();
+            ui.Canvas(picture)
+                .drawColor(const ui.Color(0xff2299ff), ui.BlendMode.src);
+            final drawing = picture.endRecording();
+            preparation.complete(
+              PreparedPixivUgoira(
+                PixivUgoiraAnimation([Uint8List(1)], [100]),
+                [drawing.toImageSync(2, 2)],
+              ),
+            );
+            drawing.dispose();
+          }
+
+          if (preparedBeforeSwipe) {
+            finishPreparation();
+            await tester.pump();
+            expect(pager.page, 0);
+          }
+          networkAllowed = false;
+
+          await tester.flingFrom(
+            const Offset(300, 400),
+            const Offset(-275, 0),
+            5000,
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pump();
+          expect(pager.page, 1);
+          final player = find.byWidgetPredicate(
+            (widget) => widget is PixivUgoiraPlayer && widget.active,
+          );
+          expect(player, findsOneWidget);
+          final rendered = find.descendant(
+            of: player,
+            matching: find.byType(flutter.RawImage),
+          );
+          final spinner = find.descendant(
+            of: player,
+            matching: find.byType(CircularProgressIndicator),
+          );
+          if (!preparedBeforeSwipe) {
+            expect(rendered, findsNothing);
+            expect(
+              tester.widget<CircularProgressIndicator>(spinner).value,
+              0.25,
+            );
+            expect(loads, [121]);
+            reportProgress(0.75);
+            await tester.pump();
+            expect(
+              tester.widget<CircularProgressIndicator>(spinner).value,
+              0.75,
+            );
+            reportProgress(null);
+            await tester.pump();
+            expect(
+              tester.widget<CircularProgressIndicator>(spinner).value,
+              isNull,
+            );
+            finishPreparation();
+            await tester.pump();
+          }
+          final painting = tester.widget<PixivUgoiraPlayer>(player);
+          final key = harness.container
+              .read(contentProfileAccessProvider(config.id))!
+              .key;
+          final state = harness.container.read(
+            pixivUgoiraPreparationProvider((access: key, illustId: 121)),
+          );
+          expect(
+            painting.prepared,
+            isNotNull,
+            reason: '$state (loads: $loads)',
+          );
+          expect(rendered, findsOneWidget);
+          expect(spinner, findsNothing);
+          expect(loads, [121]);
+
+          // A new viewer occurrence gets the prepared frame without a request.
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          await tester.pumpWidget(harness.build());
+          await tester.pump();
+          await tester.flingFrom(
+            const Offset(300, 400),
+            const Offset(-275, 0),
+            5000,
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pump();
+          expect(rendered, findsOneWidget);
+          expect(spinner, findsNothing);
+          expect(loads, [121]);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          expect(
+            await clearImageCache(
+              harness.container.read(defaultImageCacheManagerProvider),
+            ),
+            isTrue,
+          );
+          await expectLater(
+            harness.container.read(
+              pixivUgoiraPreparationProvider((access: key, illustId: 121))
+                  .future,
+            ),
+            throwsStateError,
+          );
+          expect(loads, [121, 121]);
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          harness.dispose();
+          await tester.pump();
+        }
+      },
+    );
+  }
+
+  for (final scenario in [
+    (
+      name: 'default menu',
+      signedIn: true,
+      layout: null,
+      pinned: false,
+      index: 0,
+    ),
+    (
+      name: 'existing saved layout',
+      signedIn: true,
+      layout: const ['bookmark'],
+      pinned: false,
+      index: 0,
+    ),
+    (
+      name: 'pinned action',
+      signedIn: true,
+      layout: const ['edit'],
+      pinned: true,
+      index: 0,
+    ),
+    (
+      name: 'guest profile',
+      signedIn: false,
+      layout: null,
+      pinned: false,
+      index: 0,
+    ),
+    (
+      name: 'another engine',
+      signedIn: true,
+      layout: null,
+      pinned: false,
+      index: 1,
+    ),
+  ]) {
+    testWidgets('mixed viewer Edit for ${scenario.name}', (tester) async {
+      _mobileViewport(tester);
+      final profile =
+          BooruConfig.fromJson({
+            ..._configs.first.toJson(),
+            if (scenario.signedIn) ...{
+              'login': 'viewer-user',
+              'apiKey': 'fixture',
+            },
+          }).copyWith(
+            viewerConfigs: () => scenario.layout == null
+                ? null
+                : ViewerConfigs.undefined().copyWith(
+                    toolbarLayout: () => ViewerToolbarLayout.tryParse({
+                      'version': 1,
+                      'toolbar': scenario.layout,
+                      'more': const <String>[],
+                    }),
+                  ),
+          );
+      final posts = _posts.take(2).toList();
+      DanbooruTagEditRouteData? opened;
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (_, _) => MixedPostDetailsPage(
+              posts: posts,
+              initialIndex: scenario.index,
+              initialThumbnailUrl: null,
+              scrollController: null,
+              disclaimer: null,
+            ),
+          ),
+          GoRoute(
+            path: '/internal/danbooru/posts/:id/editor',
+            builder: (_, state) {
+              opened = state.extra! as DanbooruTagEditRouteData;
+              return const Scaffold(body: Text('Post editor'));
+            },
+          ),
+        ],
+      );
+      final harness = _Harness(
+        router: router,
+        posts: posts,
+        configurations: [profile, _configs[1], _globalConfig],
+        loadMedia: false,
+      );
+      try {
+        await tester.pumpWidget(
+          harness.buildRouter(router, theme: ThemeData().withBoorusamaColors()),
+        );
+        await tester.pumpAndSettle();
+        await _pageViewController(tester).expandToSnapPoint();
+        await tester.pumpAndSettle();
+
+        final pinned = find.byTooltip('Edit').hitTestable();
+        if (scenario.pinned) {
+          expect(pinned, findsOneWidget);
+          await tester.tap(pinned);
+        } else {
+          expect(pinned, findsNothing);
+          final more = find
+              .descendant(
+                of: find.byType(CustomizablePostToolbar),
+                matching: find.byIcon(Icons.more_horiz),
+              )
+              .hitTestable();
+          await tester.tap(more);
+          await tester.pumpAndSettle();
+          final edit = find.text('Edit');
+          if (!scenario.signedIn || scenario.index != 0) {
+            expect(edit, findsNothing);
+            return;
+          }
+          expect(edit, findsOneWidget);
+          await tester.ensureVisible(edit);
+          await tester.tap(edit.hitTestable());
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.text('Post editor'), findsOneWidget);
+        expect(opened?.post, posts.first);
+        expect(opened?.config, profile);
+        router.pop();
+        await tester.pumpAndSettle();
+        expect(find.text('Edit'), findsNothing);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        router.dispose();
+        harness.dispose();
+      }
+    });
+  }
+
   testWidgets(
     'member More opens normal Share and leaves Pool sort in the header',
     (
@@ -1124,7 +1728,7 @@ void main() {
             if (pixiv)
               GroupViewerEntry(
                 summary: pixivWorkSummary(
-                  works.work(id: 120),
+                  works.work(),
                   ContentAccessContext.profile(
                     config: target,
                     authEpoch: 1,
@@ -1402,7 +2006,7 @@ void main() {
         entries: [
           GroupViewerEntry(
             summary: pixivWorkSummary(
-              works.work(id: 120, pageCount: 3),
+              works.work(),
               access,
             ),
             occurrenceId: 120,
@@ -1415,7 +2019,7 @@ void main() {
           ),
           GroupViewerEntry(
             summary: pixivWorkSummary(
-              works.work(id: 122, pageCount: 3),
+              works.work(id: 122),
               access,
             ),
             occurrenceId: 122,
@@ -1432,7 +2036,7 @@ void main() {
             access: authorized,
             fetchWork: (id) async {
               reads.add(id);
-              return works.work(id: id, pageCount: 3);
+              return works.work(id: id);
             },
           ),
         ),
@@ -1481,7 +2085,7 @@ void main() {
         for (final (id, direction) in [(122, -1.0), (120, 1.0)]) {
           final timeline = find.byWidgetPredicate(
             (widget) =>
-                widget is PixivWorkTimeline && widget.entry.occurrenceId == id,
+                widget is GroupMediaTimeline && widget.entry.occurrenceId == id,
             skipOffstage: false,
           );
           final drag = await tester.startGesture(
@@ -1525,6 +2129,354 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'Gallery Customize UI saves the displayed profile and section order',
+    (tester) async {
+      _mobileViewport(tester, size: const Size(320, 800));
+      final access = galleries.galleryAccess();
+      final fixture = access.config!.copyWith(name: 'Gallery profile');
+      final profile = fixture.toBooruConfigData().toBooruConfig(
+        id: fixture.id,
+      )!;
+      final otherProfile = BooruConfig.fromJson({
+        ...profile.toJson(),
+        'id': '22222222-2222-4222-8222-222222222222',
+        'name': 'Other Gallery profile',
+      });
+      final profiles = MemoryBooruConfigRepository(
+        configs: [profile, otherProfile],
+      );
+      final gallery = NhentaiGalleryDetails.fromJson(galleries.galleryJson());
+      final entry = GroupViewerEntry(
+        summary: nhentaiGalleryDetails(
+          gallery,
+          access,
+          galleries.galleryPolicy(),
+        ).summary,
+        occurrenceId: 'customize-gallery',
+        source: ViewerSourceBinding(profile),
+      );
+      DetailsLayoutManagerParams? manager;
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (_, _) => MixedPostDetailsPage(
+              posts: const [],
+              entries: [entry],
+              initialIndex: 0,
+              initialThumbnailUrl: null,
+              scrollController: null,
+              disclaimer: null,
+            ),
+          ),
+          GoRoute(
+            path: '/details_manager',
+            builder: (_, state) {
+              manager = state.extra! as DetailsLayoutManagerParams;
+              return const Scaffold(body: Text('Gallery layout editor'));
+            },
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      final harness = _Harness(
+        router: router,
+        configurations: [profile, otherProfile],
+        entries: [entry],
+        loadMedia: false,
+        hasPremiumLayout: true,
+        allowCustomize: true,
+        postPresentation: NhentaiBuilder().postPresentation,
+        overrides: [
+          booruConfigRepoProvider.overrideWithValue(profiles),
+          nhentaiAvailableProvider.overrideWithValue(true),
+          nhentaiRelatedGalleriesProvider.overrideWith((ref, key) => const []),
+          bookmarkProvider.overrideWith(_ViewerBookmarks.new),
+        ],
+        mediaCapability: BooruGroupCapability(
+          engine: BooruType.nhentai,
+          keyCodec: const BooruContentKeyCodec(BooruType.nhentai),
+          presentation: const NhentaiGroupPresentation(),
+          createSource: (_, actor) => NhentaiGallerySource(
+            access: actor,
+            fetchGallery: (_) async => gallery,
+            mediaPolicy: () async => galleries.galleryPolicy(),
+          ),
+        ),
+      );
+      _disposeAfterUnmount(tester, harness.dispose, drainGridCaches: true);
+      await tester.pumpWidget(harness.buildRouter(router));
+      await tester.pumpAndSettle();
+      await _pageViewController(tester).expandToSnapPoint();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Uploaded', skipOffstage: false), findsOneWidget);
+      final customize = find.text('Customize UI', skipOffstage: false);
+      expect(customize, findsOneWidget);
+      await tester.ensureVisible(customize);
+      await tester.pumpAndSettle();
+      expect(customize.hitTestable(), findsOneWidget);
+      await tester.tap(customize.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Gallery layout editor'), findsOneWidget);
+      expect(manager!.availableParts, {
+        DetailsPart.toolbar,
+        DetailsPart.galleryTitle,
+        DetailsPart.galleryInfo,
+        DetailsPart.tags,
+        DetailsPart.galleryRelated,
+        DetailsPart.fileDetails,
+      });
+      final savedOrder = convertDetailsParts([
+        DetailsPart.galleryInfo,
+        DetailsPart.galleryTitle,
+      ]);
+      manager!.onUpdate(savedOrder);
+      await tester.pumpAndSettle();
+      expect(profiles.configs.first.layout?.galleryDetails, savedOrder);
+      expect(profiles.configs.last, otherProfile);
+      expect(entry.source!.resolve(profiles.configs), isNotNull);
+      expect(
+        harness.container
+            .read(booruConfigProvider)
+            .first
+            .layout
+            ?.galleryDetails,
+        savedOrder,
+      );
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widgetList<PostDetailsPageConfiguration>(
+              find.byType(PostDetailsPageConfiguration, skipOffstage: false),
+            )
+            .where((page) => page.galleryAccess != null)
+            .single
+            .preferredParts,
+        orderedEquals([DetailsPart.galleryInfo, DetailsPart.galleryTitle]),
+      );
+      expect(find.byType(RawTagsTile, skipOffstage: false), findsNothing);
+      final uploaded = find.text('Uploaded', skipOffstage: false).hitTestable();
+      final title = find
+          .descendant(
+            of: find.byType(ArtistSection, skipOffstage: false),
+            matching: find.text('Fixture Gallery', skipOffstage: false),
+          )
+          .hitTestable();
+      expect(uploaded, findsOneWidget);
+      expect(title, findsOneWidget);
+      expect(
+        tester.getTopLeft(uploaded).dy,
+        lessThan(tester.getTopLeft(title).dy),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Gallery viewer shows a working Favorite and retains Timeline page identity',
+    (tester) async {
+      _mobileViewport(tester, size: const Size(320, 800));
+      final access = galleries.galleryAccess();
+      final config = access.config!.copyWith(
+        apiKey: 'synthetic-gallery-api-key',
+      );
+      final gallery = NhentaiGalleryDetails.fromJson(galleries.galleryJson());
+      final requests = <(String, String)>[];
+      var favorited = false;
+      final account = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              requests.add((request.method, request.uri.path));
+              if (request.method == 'POST') {
+                favorited = true;
+              }
+              handler.resolve(
+                Response(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: {'favorited': favorited},
+                ),
+              );
+            },
+          ),
+        );
+      addTearDown(() => account.close(force: true));
+      final entry = GroupViewerEntry(
+        summary: nhentaiGalleryDetails(
+          gallery,
+          access,
+          galleries.galleryPolicy(),
+        ).summary,
+        occurrenceId: 'gallery-fixture',
+        source: ViewerSourceBinding(config),
+      );
+      final harness = _Harness(
+        configurations: [config],
+        posts: const [],
+        entries: [entry],
+        loadMedia: false,
+        postPresentation: NhentaiBuilder().postPresentation,
+        overrides: [
+          nhentaiAvailableProvider.overrideWithValue(true),
+          persistentCacheStoreProvider.overrideWithValue(
+            MemoryPersistentCacheStore(),
+          ),
+          nhentaiAccountClientProvider.overrideWith(
+            (ref, _) => NhentaiAccountClient(dio: account),
+          ),
+          bookmarkProvider.overrideWith(_ViewerBookmarks.new),
+        ],
+        mediaCapability: BooruGroupCapability(
+          engine: BooruType.nhentai,
+          keyCodec: const BooruContentKeyCodec(BooruType.nhentai),
+          presentation: const NhentaiGroupPresentation(),
+          createSource: (_, actor) => NhentaiGallerySource(
+            access: actor,
+            fetchGallery: (_) async => gallery,
+            mediaPolicy: () async => galleries.galleryPolicy(),
+          ),
+        ),
+      );
+      _disposeAfterUnmount(tester, harness.dispose, drainGridCaches: true);
+      await tester.pumpWidget(harness.build(textScale: 1.5));
+      await tester.pumpAndSettle();
+      final favorite = find.byType(FavoritePostButton).hitTestable();
+      expect(favorite, findsOneWidget);
+      expect(requests, isEmpty);
+      expect(tester.widget<FavoritePostButton>(favorite).isFaved, isFalse);
+      expect(
+        find.ancestor(
+          of: favorite,
+          matching: find.byType(SimplePostActionToolbar<Post>),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(favorite);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FavoritePostButton>(favorite).isFaved, isTrue);
+      expect(requests, [('POST', '/api/v2/galleries/101/favorite')]);
+      final toggle = find
+          .byKey(const ValueKey('group-view-toggle'))
+          .hitTestable();
+      expect(toggle, findsOneWidget);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      final timeline = find.byType(GroupMediaTimeline);
+      expect(timeline.hitTestable(), findsOneWidget);
+      expect(
+        find.descendant(of: timeline, matching: find.text('2')),
+        findsOneWidget,
+      );
+      final tiles = tester.widgetList<PostGridItem>(
+        find.descendant(of: timeline, matching: find.byType(PostGridItem)),
+      );
+      expect(tiles, hasLength(2));
+      tiles.last.onTap!(const GridThumbnailMedia(url: '', aspectRatio: null));
+      await tester.pumpAndSettle();
+      final reading = harness.container.read(groupReadingProvider(entry));
+      expect(reading.checkpoint.memberKey, 'gallery-page:101:3');
+      expect(reading.returnToTimeline, isTrue);
+      await Navigator.of(tester.element(find.byType(PostDetailsPageView)))
+          .maybePop();
+      await tester.pumpAndSettle();
+      expect(timeline.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Gallery page counter stays in place throughout member swipes', (
+    tester,
+  ) async {
+    _mobileViewport(tester);
+    final access = galleries.galleryAccess();
+    final config = access.config!;
+    final gallery = NhentaiGalleryDetails.fromJson({
+      ...galleries.galleryJson(),
+      'num_pages': 2,
+      'pages': [
+        for (final number in [1, 2])
+          {
+            'number': number,
+            'path': 'galleries/7001/$number.webp',
+            'width': 100,
+            'height': 200,
+          },
+      ],
+    });
+    final policy = galleries.galleryPolicy();
+    final harness = _Harness(
+      configurations: [config],
+      entries: [
+        GroupViewerEntry(
+          summary: nhentaiGalleryDetails(gallery, access, policy).summary,
+          occurrenceId: 'gallery-counter',
+          source: ViewerSourceBinding(config),
+        ),
+      ],
+      loadMedia: false,
+      hideOverlay: true,
+      reduceAnimations: false,
+      overrides: [
+        nhentaiAvailableProvider.overrideWithValue(true),
+        bookmarkProvider.overrideWith(_ViewerBookmarks.new),
+      ],
+      mediaCapability: BooruGroupCapability(
+        engine: BooruType.nhentai,
+        keyCodec: const BooruContentKeyCodec(BooruType.nhentai),
+        presentation: const NhentaiGroupPresentation(),
+        createSource: (_, actor) => NhentaiGallerySource(
+          access: actor,
+          fetchGallery: (_) async => gallery,
+          mediaPolicy: () async => policy,
+        ),
+      ),
+    );
+    _disposeAfterUnmount(tester, harness.dispose);
+    await tester.pumpWidget(harness.build());
+    await tester.pumpAndSettle();
+
+    final group = find.byType(MediaGroupPage);
+    final inner = tester.widget<MediaGroupPage>(group).checkpoint.pages!;
+    final counter = find.byType(MediaGroupPageIndicator);
+    final bubble = find.descendant(
+      of: counter,
+      matching: find.byType(AnimatedOpacity),
+    );
+    expect(find.text('1 / 2'), findsOneWidget);
+    final anchor = tester.getBottomRight(bubble);
+
+    void expectStationaryCounter() {
+      expect(counter, findsOneWidget);
+      expect(tester.widget<AnimatedOpacity>(bubble).opacity, 1);
+      expect(tester.getBottomRight(bubble), anchor);
+    }
+
+    for (final (direction, target) in [(-1.0, 1), (1.0, 0)]) {
+      final swipe = await tester.startGesture(tester.getCenter(group));
+      await swipe.moveBy(Offset(direction * 30, 0));
+      await swipe.moveBy(Offset(direction * 100, 0));
+      await tester.pump();
+      expect(inner.page, inExclusiveRange(0, 1));
+      expectStationaryCounter();
+
+      await swipe.moveBy(Offset(direction * 145, 0));
+      await swipe.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(inner.page, inExclusiveRange(0, 1));
+      expectStationaryCounter();
+
+      await tester.pumpAndSettle();
+      expect(inner.page, target.toDouble());
+      expect(find.text('${target + 1} / 2'), findsOneWidget);
+      expectStationaryCounter();
+    }
+  });
 
   for (final advertised in [1, 3]) {
     testWidgets(
@@ -2018,7 +2970,9 @@ void main() {
   testWidgets(
     'failed Single membership keeps Group actions and retries the captured occurrence',
     (tester) async {
-      _mobileViewport(tester);
+      _mobileViewport(tester, size: const Size(320, 640));
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final entry = _groupEntry(
         'retry-group',
         10,
@@ -2031,10 +2985,18 @@ void main() {
         initialMemberKey: 'slot:2',
       );
       late _ReadingGroupSource source;
+      final connection = StateProvider(
+        (_) => [ConnectivityResult.none],
+      );
       final harness = _Harness(
         posts: const [],
         entries: [target],
-        overrides: [bookmarkProvider.overrideWith(_ViewerBookmarks.new)],
+        overrides: [
+          bookmarkProvider.overrideWith(_ViewerBookmarks.new),
+          currentConnectivityProvider.overrideWith(
+            (ref) => Future.value(ref.watch(connection)),
+          ),
+        ],
         mediaCapability: BooruGroupCapability(
           engine: BooruType.danbooru,
           keyCodec: const BooruContentKeyCodec(BooruType.danbooru),
@@ -2047,6 +3009,7 @@ void main() {
       await tester.pumpWidget(harness.build());
       await tester.pumpAndSettle();
       expect(find.text('Retry'), findsOneWidget);
+      expect(find.text('Network unavailable'), findsOneWidget);
       expect(
         harness.container.read(mediaGroupProvider(target)).postAt(0),
         isNull,
@@ -2059,6 +3022,11 @@ void main() {
           .firstWhere((button) => button.scope == BookmarkTargetScope.group);
       expect(member.request, isNull);
       expect(group.request, isNotNull);
+      harness.container.read(connection.notifier).state = [
+        ConnectivityResult.wifi,
+      ];
+      await tester.pumpAndSettle();
+      expect(find.text('Network unavailable'), findsNothing);
       source.fail = false;
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
@@ -2548,7 +3516,6 @@ void main() {
       final firstWorkReady = Completer<void>();
       final harness = _Harness(
         posts: const [],
-        initialIndex: 0,
         entries: [
           for (final id in [120, 121])
             GroupViewerEntry(
@@ -2619,6 +3586,144 @@ void main() {
         if (!firstWorkReady.isCompleted) firstWorkReady.complete();
         await tester.pumpWidget(const SizedBox.shrink());
         harness.dispose();
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
+  testWidgets(
+    'Pixiv Favorite responds before the Work manifest and survives Page resolution',
+    (
+      tester,
+    ) async {
+      _mobileViewport(tester);
+      final config = BooruConfig.fromJson({
+        ..._configs[2].toJson(),
+        'apiKey': 'fixture-refresh',
+        'passHash': const PixivExtraData(userId: '100').toPassHash(),
+      });
+      final access = ContentAccessContext.profile(
+        config: config,
+        authEpoch: 1,
+        policyEpoch: 1,
+      );
+      final dto = works.work(pageCount: 1);
+      final entry = GroupViewerEntry(
+        summary: pixivWorkSummary(dto, access),
+        occurrenceId: 'pending-work-favorite',
+        source: ViewerSourceBinding(config),
+      );
+      final manifest = Completer<void>();
+      final statusReads = List.generate(3, (_) => Completer<void>());
+      final writes = <RequestOptions>[];
+      var lookups = 0;
+      final dio = Dio(BaseOptions(baseUrl: kPixivApiBaseUrl))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) async {
+              var data = <String, dynamic>{};
+              if (request.method == 'GET') {
+                expect(request.queryParameters['illust_id'], 120);
+                final index = lookups++;
+                final isFavorite = writes.isNotEmpty;
+                await statusReads.elementAtOrNull(index)?.future;
+                data = {
+                  'bookmark_detail': {
+                    'is_bookmarked': isFavorite,
+                    if (isFavorite) 'restrict': 'public',
+                  },
+                };
+              } else {
+                writes.add(request);
+              }
+              handler.resolve(
+                Response(requestOptions: request, statusCode: 200, data: data),
+              );
+            },
+          ),
+        );
+      final harness = _Harness(
+        posts: const [],
+        entries: [entry],
+        configurations: [config],
+        overrides: [
+          pixivClientProvider.overrideWith(
+            (ref, _) => PixivClient(accessToken: 'fixture-access', dio: dio),
+          ),
+        ],
+        mediaCapability: BooruGroupCapability(
+          engine: BooruType.pixiv,
+          keyCodec: const BooruContentKeyCodec(BooruType.pixiv),
+          presentation: const PixivWorkPresentation(),
+          createSource: (_, actor) => PixivWorkSource(
+            access: actor,
+            fetchWork: (_) async {
+              await manifest.future;
+              return dto;
+            },
+          ),
+        ),
+      );
+      final heart = find.byType(FavoritePostButton).hitTestable();
+      PixivFavoriteEntry favorite() => harness.container
+          .read(pixivFavoriteStateProvider(config.id))
+          .entry(120);
+      Future<void> until(bool Function() ready, String reason) async {
+        await tester.runAsync(() => pumpUntil(tester, ready, reason: reason));
+      }
+
+      try {
+        await tester.pumpWidget(harness.build());
+        await until(
+          () => heart.evaluate().isNotEmpty && lookups == 1,
+          'Work Favorite is visible while both the manifest and status are held',
+        );
+        expect(
+          find.byType(PixivPostFavoriteToolbar).hitTestable(),
+          findsNothing,
+        );
+        await tester.tap(heart.first);
+        await tester.pump();
+        expect(tester.widget<FavoritePostButton>(heart.first).isFaved, isTrue);
+        expect(favorite().detail, isNull);
+        expect(writes, isEmpty);
+        await until(
+          () => lookups == 2,
+          'tap supersedes the pending status lookup',
+        );
+
+        manifest.complete();
+        await until(
+          () =>
+              find.byType(PostMedia<Post>).evaluate().isNotEmpty &&
+              heart.evaluate().isNotEmpty,
+          'Page toolbar is available while mutation preflight is held',
+        );
+        expect(tester.widget<FavoritePostButton>(heart.first).isFaved, isTrue);
+        statusReads[1].complete();
+        await until(
+          () => lookups == 3,
+          'the write survives the toolbar transition',
+        );
+        expect(writes.single.path, '/v2/illust/bookmark/add');
+        expect(writes.single.data, {'illust_id': 120, 'restrict': 'public'});
+        expect(favorite().pending, isTrue);
+        expect(favorite().detail, isNull);
+
+        statusReads[0].complete();
+        statusReads[2].complete();
+        await until(() => !favorite().pending, 'Favorite is confirmed');
+        expect(favorite().detail?.isBookmarked, isTrue);
+        expect(favorite().detail?.visibility, PixivBookmarkVisibility.public);
+        expect(tester.widget<FavoritePostButton>(heart.first).isFaved, isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        for (final gate in [manifest, ...statusReads]) {
+          if (!gate.isCompleted) gate.complete();
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        harness.dispose();
+        dio.close(force: true);
         await tester.pumpAndSettle();
       }
     },
@@ -2726,7 +3831,7 @@ void main() {
         entries: [
           GroupViewerEntry(
             summary: pixivWorkSummary(
-              works.work(id: 120, pageCount: 2),
+              works.work(pageCount: 2),
               access,
             ),
             occurrenceId: 'summary-first',
@@ -2742,7 +3847,7 @@ void main() {
             access: actor,
             fetchWork: (_) async {
               await manifestReady.future;
-              return works.work(id: 120, pageCount: 2);
+              return works.work(pageCount: 2);
             },
           ),
         ),
@@ -2770,7 +3875,7 @@ void main() {
           reason: 'known listing tags are available in Details immediately',
         );
         expect(
-          find.byType(DefaultPostActionToolbar<Post>).hitTestable(),
+          find.byType(SimplePostActionToolbar<Post>).hitTestable(),
           findsNothing,
           reason: 'unresolved Pages cannot expose Post actions',
         );
@@ -2893,14 +3998,14 @@ void main() {
         final pageToolbar = find.descendant(
           of: nextDetails,
           matching: find.byType(
-            DefaultPostActionToolbar<Post>,
+            SimplePostActionToolbar<Post>,
             skipOffstage: false,
           ),
         );
         expect(pageToolbar, findsWidgets);
         expect(
           tester
-              .widget<DefaultPostActionToolbar<Post>>(pageToolbar.first)
+              .widget<SimplePostActionToolbar<Post>>(pageToolbar.first)
               .post
               .id,
           121000,
@@ -2927,8 +4032,6 @@ void main() {
         );
         const pagePreviewUrl = 'https://i.pximg.net/large/120_first_page.jpg';
         final work = works.work(
-          id: 120,
-          pageCount: 3,
           // Detail metadata can replace the listing's cover URL. Page zero
           // resolves from the top-level image_urls, not meta_pages.
           sample: pagePreviewUrl,
@@ -2950,7 +4053,7 @@ void main() {
           posts: const [],
           entries: [
             GroupViewerEntry(
-              summary: pixivWorkSummary(works.work(id: 120), access),
+              summary: pixivWorkSummary(works.work(), access),
               occurrenceId: 'first-cover',
               source: ViewerSourceBinding(_configs[2]),
             ),
@@ -3142,7 +4245,7 @@ void main() {
       posts: const [],
       entries: [
         GroupViewerEntry(
-          summary: pixivWorkSummary(works.work(id: 120, pageCount: 1), access),
+          summary: pixivWorkSummary(works.work(pageCount: 1), access),
           occurrenceId: 'manual-media',
           source: ViewerSourceBinding(_configs[2]),
         ),
@@ -3249,6 +4352,19 @@ void main() {
               reason: 'the current Work is displayed and both neighbors have decoded images',
             ),
           );
+          if (quality == PostQuality.original) {
+            await tester.runAsync(
+              () => pumpUntil(
+                tester,
+                () => [120, 122].every(
+                  (id) => adapter.requests.any(
+                    (url) => url.endsWith('/original/${id}_p0.jpg'),
+                  ),
+                ),
+                reason: 'both neighbors request Original before selection',
+              ),
+            );
+          }
           expect(displayed, {
             121,
           }, reason: 'decoded preloads must not mark adjacent Works read');
@@ -3362,19 +4478,14 @@ void main() {
                         as RenderRepaintBoundary;
                 final image = await boundary.toImage();
                 try {
-                  final data = await image.toByteData(
-                    format: ui.ImageByteFormat.rawRgba,
-                  );
+                  final data = await image.toByteData();
                   if (data == null) return false;
                   final bytes = data.buffer.asUint8List();
                   final center =
                       tester.getRect(targetRaw.first).center -
                       tester.getTopLeft(find.byKey(captureKey));
-                  final x = center.dx.round().clamp(0, image.width - 1).toInt();
-                  final y = center.dy
-                      .round()
-                      .clamp(0, image.height - 1)
-                      .toInt();
+                  final x = center.dx.round().clamp(0, image.width - 1);
+                  final y = center.dy.round().clamp(0, image.height - 1);
                   final pixelIndex = (y * image.width + x) * 4;
                   return bytes[pixelIndex] == 0 &&
                       bytes[pixelIndex + 1] == 0 &&
@@ -3420,14 +4531,13 @@ void main() {
             LoadState.completed,
           );
           expect(
-            adapter.requests.where(
-              (url) =>
-                  url.contains('/original/') &&
-                  !url.contains('/121_p0') &&
-                  !url.contains('/122_p0'),
-            ),
-            isEmpty,
-            reason: 'inactive neighboring Works must never fetch originals',
+            adapter.requests
+                .where((url) => url.contains('/original/'))
+                .map((url) => Uri.parse(url).pathSegments.last)
+                .toSet(),
+            quality == PostQuality.original
+                ? {'120_p0.jpg', '121_p0.jpg', '122_p0.jpg'}
+                : <String>{},
           );
           expect(displayed, containsAll([121, 122]));
           expect(displayed, isNot(contains(120)));
@@ -4406,8 +5516,8 @@ void main() {
       );
       expect(
         tester
-            .widgetList<DefaultPostActionToolbar<Post>>(
-              find.byType(DefaultPostActionToolbar<Post>),
+            .widgetList<SimplePostActionToolbar<Post>>(
+              find.byType(SimplePostActionToolbar<Post>),
             )
             .any((toolbar) => identical(toolbar.post, post)),
         isTrue,
@@ -4440,7 +5550,7 @@ void main() {
         await tester.pump();
         await tester.pump();
         expect(
-          find.byType(DefaultPostActionToolbar<Post>).hitTestable(),
+          find.byType(SimplePostActionToolbar<Post>).hitTestable(),
           findsNothing,
         );
         expect(_viewerDiagnostics(tester)['selectedMediaControllers'], 0);
@@ -4536,7 +5646,7 @@ void main() {
         );
         // A missing original slot exposes no neighboring Page as an action target.
         expect(
-          find.byType(DefaultPostActionToolbar<Post>).hitTestable(),
+          find.byType(SimplePostActionToolbar<Post>).hitTestable(),
           findsNothing,
         );
         await tester.drag(media, Offset(-size.width * .8, 0));
@@ -4564,11 +5674,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(pager.isExpanded, isTrue);
         expect(
-          find.byType(DefaultInheritedPostActionToolbar<Post>),
+          find.byType(PixivPostFavoriteToolbar),
           findsWidgets,
         );
         final normalToolbar = find
-            .byType(DefaultPostActionToolbar<Post>)
+            .byType(SimplePostActionToolbar<Post>)
             .hitTestable()
             .first;
         final toolbarContext = tester.element(normalToolbar);
@@ -4581,7 +5691,7 @@ void main() {
           reason: 'the shared toolbar exposes separate Work and Page targets',
         );
         final toolbarPost = tester
-            .widget<DefaultPostActionToolbar<Post>>(normalToolbar)
+            .widget<SimplePostActionToolbar<Post>>(normalToolbar)
             .post;
         final pageDetails = PostDetails.of<Post>(toolbarContext);
         final item = tester
@@ -4794,7 +5904,7 @@ void main() {
             skipOffstage: false,
           ),
           matching: find.byType(
-            DefaultPostActionToolbar<Post>,
+            SimplePostActionToolbar<Post>,
             skipOffstage: false,
           ),
         );
@@ -4805,7 +5915,7 @@ void main() {
         );
         expect(
           tester
-              .widget<DefaultPostActionToolbar<Post>>(targetDetails.first)
+              .widget<SimplePostActionToolbar<Post>>(targetDetails.first)
               .post
               .id,
           121000,
@@ -5141,9 +6251,13 @@ void main() {
     );
   }
 
-  for (final enabled in [false, true]) {
+  for (final (enabled, quality) in [
+    (false, PostQuality.original),
+    (true, PostQuality.high),
+    (true, PostQuality.original),
+  ]) {
     testWidgets(
-      'Work metadata and display preloading are bounded and honor automatic loading=$enabled',
+      'Work preloads the configured rendition within the window ($quality, enabled=$enabled)',
       (tester) async {
         _mobileViewport(tester);
         final access = ContentAccessContext.profile(
@@ -5153,6 +6267,7 @@ void main() {
         );
         final fetched = <int>[];
         final adapter = _PageImageAdapter();
+        final cache = TestImageCache({});
         final harness = _Harness(
           posts: const [],
           initialIndex: 2,
@@ -5160,13 +6275,17 @@ void main() {
           entries: [
             for (var id = 120; id < 127; id++)
               GroupViewerEntry(
-                summary: pixivWorkSummary(works.work(id: id), access),
+                summary: pixivWorkSummary(
+                  works.work(id: id, pageCount: 5),
+                  access,
+                ),
                 occurrenceId: id,
                 source: ViewerSourceBinding(_configs[2]),
               ),
           ],
           imageAdapter: adapter,
-          imageCache: TestImageCache({}),
+          imageCache: cache,
+          postQuality: quality,
           mediaCapability: BooruGroupCapability(
             engine: BooruType.pixiv,
             keyCodec: const BooruContentKeyCodec(BooruType.pixiv),
@@ -5175,7 +6294,7 @@ void main() {
               access: actor,
               fetchWork: (id) async {
                 fetched.add(id);
-                return works.work(id: id);
+                return works.work(id: id, pageCount: 5);
               },
             ),
           ),
@@ -5184,30 +6303,54 @@ void main() {
           await tester.pumpWidget(harness.build());
           await tester.pumpAndSettle();
           if (enabled) {
+            String renditionPath(int work, int page) =>
+                quality == PostQuality.original
+                ? '/original/${work}_p$page.jpg'
+                : '/media/${work * 1000 + page}';
             await tester.runAsync(
               () => pumpUntil(
                 tester,
-                () =>
-                    adapter.requests.any(
-                      (url) => url.endsWith('/media/121000'),
-                    ) &&
-                    adapter.requests.any(
-                      (url) => url.endsWith('/media/123000'),
-                    ) &&
-                    adapter.requests.any(
-                      (url) => url.endsWith('/media/122001'),
-                    ) &&
-                    adapter.requests.any(
-                      (url) => url.endsWith('/media/122002'),
-                    ),
+                () => [(121, 0), (123, 0), (122, 1), (122, 2)].every(
+                  (page) => cache.bytes.keys.any(
+                    (url) => url.endsWith(renditionPath(page.$1, page.$2)),
+                  ),
+                ),
                 reason: 'adjacent Work covers and next two Page display renditions before navigation',
               ),
             );
             expect(fetched.toSet(), {121, 122, 123});
             expect(
-              adapter.requests.any((url) => url.contains('/original/')),
+              adapter.requests.any(
+                (url) => url.endsWith(renditionPath(122, 3)),
+              ),
               isFalse,
             );
+            if (quality == PostQuality.original) {
+              final work = tester
+                  .widgetList<MediaGroupPage>(find.byType(MediaGroupPage))
+                  .singleWhere((widget) => widget.index == 2);
+              work.checkpoint.pages!.jumpToPage(1);
+              await tester.runAsync(
+                () => pumpUntil(
+                  tester,
+                  () => adapter.requests.any(
+                    (url) => url.endsWith(renditionPath(122, 3)),
+                  ),
+                  reason: 'the inner lookahead advances after navigation',
+                ),
+              );
+              expect(
+                adapter.requests.where(
+                  (url) => url.endsWith(renditionPath(122, 1)),
+                ),
+                hasLength(1),
+              );
+            } else {
+              expect(
+                adapter.requests.any((url) => url.contains('/original/')),
+                isFalse,
+              );
+            }
           } else {
             expect(fetched.toSet(), {
               122,
@@ -5223,6 +6366,140 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'Gallery preloads the next two pages and the next Gallery landing page',
+    (tester) async {
+      _mobileViewport(tester);
+      final access = galleries.galleryAccess();
+      final config = access.config!;
+      final policy = galleries.galleryPolicy();
+      final adapter = _PageImageAdapter();
+      final cache = TestImageCache({});
+      final entries = <GroupViewerEntry>[];
+      final fixtures = <int, NhentaiGalleryDetails>{};
+      for (final id in [101, 102]) {
+        final mediaId = 7000 + id - 100;
+        final gallery = fixtures[id] = NhentaiGalleryDetails.fromJson({
+          ...galleries.galleryJson(),
+          'id': id,
+          'media_id': '$mediaId',
+          'num_pages': 5,
+          'thumbnail': {'path': 'galleries/$mediaId/thumb.webp'},
+          'pages': [
+            for (var page = 1; page <= 5; page++)
+              {
+                'number': page,
+                'path': 'galleries/$mediaId/$page.webp',
+                'width': 100,
+                'height': 200,
+              },
+          ],
+        });
+        entries.add(
+          GroupViewerEntry(
+            summary: nhentaiGalleryDetails(gallery, access, policy).summary,
+            occurrenceId: id,
+            source: ViewerSourceBinding(config),
+            initialMemberKey: id == 102 ? 'gallery-page:102:2' : null,
+          ),
+        );
+      }
+      final harness = _Harness(
+        posts: const [],
+        configurations: [config],
+        entries: entries,
+        imageAdapter: adapter,
+        imageCache: cache,
+        postQuality: PostQuality.original,
+        overrides: [
+          nhentaiAvailableProvider.overrideWithValue(true),
+          nhentaiRelatedGalleriesProvider.overrideWith((ref, key) => const []),
+        ],
+        mediaCapability: BooruGroupCapability(
+          engine: BooruType.nhentai,
+          keyCodec: const BooruContentKeyCodec(BooruType.nhentai),
+          presentation: const NhentaiGroupPresentation(),
+          createSource: (_, actor) => NhentaiGallerySource(
+            access: actor,
+            fetchGallery: (id) async => fixtures[id]!,
+            mediaPolicy: () async => policy,
+          ),
+        ),
+      );
+      const page2 = 'https://i1.nhentai.net/galleries/7001/2.webp';
+      const page3 = 'https://i1.nhentai.net/galleries/7001/3.webp';
+      const nextLanding = 'https://i1.nhentai.net/galleries/7002/2.webp';
+      try {
+        await tester.pumpWidget(harness.build());
+        await tester.runAsync(
+          () => pumpUntil(
+            tester,
+            () => cache.bytes.keys.toSet().containsAll([
+              page2,
+              page3,
+              nextLanding,
+            ]),
+            reason: 'the configured Gallery pages are ready before moving',
+          ),
+        );
+        expect(
+          adapter.requests,
+          isNot(contains('https://i1.nhentai.net/galleries/7001/4.webp')),
+        );
+        expect(
+          adapter.requests,
+          isNot(contains('https://i1.nhentai.net/galleries/7002/1.webp')),
+        );
+        final pager = _pageViewController(tester);
+        expect(pager.page, 0);
+        pager.jumpToPage(1);
+        await tester.pumpAndSettle();
+        expect(pager.page, 1);
+        final gallery = tester
+            .widgetList<MediaGroupPage>(find.byType(MediaGroupPage))
+            .singleWhere((widget) => widget.index == 1);
+        expect(gallery.checkpoint.pages!.page, 1);
+        expect(
+          adapter.requests.where((url) => url == nextLanding),
+          hasLength(1),
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        harness.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'Danbooru Related preloads Original within Single before navigation',
+    (tester) async {
+      _mobileViewport(tester);
+      final adapter = _PageImageAdapter();
+      final fixture = _relatedReadingFixture(
+        imageAdapter: adapter,
+        postQuality: PostQuality.original,
+      );
+      final harness = fixture.harness;
+      try {
+        await tester.pumpWidget(harness.build());
+        await tester.runAsync(
+          () => pumpUntil(
+            tester,
+            () => adapter.requests.any((url) => url.endsWith('/original-2')),
+            reason: 'the next Related member requests Original in Single',
+          ),
+        );
+        final group = tester.widget<MediaGroupPage>(
+          find.byType(MediaGroupPage),
+        );
+        expect(group.checkpoint.pages!.page, 0);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        harness.dispose();
+      }
+    },
+  );
 
   testWidgets(
     'uncropped Work preview survives metadata handoff and never displays the square thumbnail',
@@ -7527,7 +8804,7 @@ void main() {
       await pageView.nextPage(duration: Duration.zero);
       await tester.pumpAndSettle();
       expect(
-        find.byType(DefaultInheritedPostActionToolbar<Post>),
+        find.byType(PixivPostFavoriteToolbar),
         findsWidgets,
       );
       _expectMedia(tester, postId: 1, host: 'pixiv.example');
@@ -7826,6 +9103,21 @@ Future<void> _nextPage(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+class _LocalTagTypes implements TagTypeStore {
+  @override
+  Future<String?> getTagCategory(String siteHost, String tagName) async =>
+      tagName == 'example' ? '1' : null;
+
+  @override
+  Future<void> clear() async {}
+
+  @override
+  Future<void> saveTag(tag_cache.TagInfo tagInfo) async {}
+
+  @override
+  Future<void> saveOrUpdateTagsBatch(List<tag_cache.TagInfo> tagInfos) async {}
+}
+
 class _Harness {
   _Harness({
     GoRouter? router,
@@ -7842,6 +9134,7 @@ class _Harness {
     BooruGroupCapability? mediaCapability,
     List<BooruGroupCapability> groupCapabilities = const [],
     bool hasPremiumLayout = false,
+    bool allowCustomize = false,
     BooruPostPresentation? postPresentation,
     StateProvider<MediaGroupState>? mediaState,
     bool reduceAnimations = true,
@@ -7971,7 +9264,7 @@ class _Harness {
            ),
            deviceInfoProvider.overrideWithValue(DeviceInfo.empty()),
            hasPremiumLayoutProvider.overrideWithValue(hasPremiumLayout),
-           showPremiumFeatsProvider.overrideWithValue(false),
+           showPremiumFeatsProvider.overrideWithValue(allowCustomize),
            downloadServiceProvider.overrideWithValue(_DownloadService()),
            httpHeadersProvider.overrideWith((ref, config) => const {}),
            loggerProvider.overrideWithValue(const _Logger()),
@@ -8075,6 +9368,19 @@ class _Harness {
     _disposed = true;
     container.dispose();
   }
+}
+
+class _DeletingLocalLibrary implements LocalMediaLibrary {
+  final deleted = <LocalMediaReference>[];
+
+  @override
+  Future<void> delete(LocalMediaReference reference) {
+    deleted.add(reference);
+    return Future.value();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _EmptyBlacklist extends GlobalBlacklistedTagsNotifier {
@@ -8629,6 +9935,9 @@ final class _NoImageCache implements ImageCacheManager {
   Future<void> saveFile(String key, Uint8List bytes) async {}
 
   @override
+  Future<void> clearAllCache() async {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -8788,7 +10097,7 @@ final class _PlaybackProbe implements BooruPlayer {
   }
 
   @override
-  void dispose() => disposed = true;
+  Future<void> dispose() async => disposed = true;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -9122,14 +10431,14 @@ Future<void> _capturePixivWorkModes(WidgetTester tester) async {
       pager.showAllUI();
       await tester.pumpAndSettle();
       expect(
-        find.byType(DefaultInheritedPostActionToolbar<Post>),
+        find.byType(PixivPostFavoriteToolbar),
         findsWidgets,
       );
       await capture('overlay');
       await pager.expandToSnapPoint();
       await tester.pumpAndSettle();
       expect(
-        find.byType(DefaultInheritedPostActionToolbar<Post>),
+        find.byType(PixivPostFavoriteToolbar),
         findsWidgets,
       );
       await capture('details');
@@ -9183,6 +10492,8 @@ class _ViewerBookmarks extends BookmarkLibraryNotifier {
   int memberCount = 3,
   int? targetPageSize,
   void Function(int)? onTargetPage,
+  HttpClientAdapter? imageAdapter,
+  PostQuality postQuality = PostQuality.high,
 }) {
   final config = profileHideOverlay == null
       ? _configs.first
@@ -9215,6 +10526,8 @@ class _ViewerBookmarks extends BookmarkLibraryNotifier {
       reduceAnimations: reducedMotion,
       configurations: [config, ..._configs.skip(1)],
       hideOverlay: hideOverlay,
+      imageAdapter: imageAdapter,
+      postQuality: postQuality,
       overrides: [bookmarkProvider.overrideWith(_ViewerBookmarks.new)],
       mediaCapability: BooruGroupCapability(
         engine: BooruType.danbooru,
@@ -9274,13 +10587,14 @@ class _ReadingGroupSource extends ContentGroupSource {
   @override
   TaskEither<BooruError, GroupMemberBatch> loadMembers(GroupMemberQuery query) {
     onMemberQuery?.call(query);
-    if (fail)
+    if (fail) {
       return TaskEither.left(
         UnknownError(
           error: StateError('fixture'),
           message: 'Fixture member load failed',
         ),
       );
+    }
     final posts = [
       for (var i = 0; i < 2; i++)
         _post(

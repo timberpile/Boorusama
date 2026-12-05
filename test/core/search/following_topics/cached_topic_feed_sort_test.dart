@@ -1,3 +1,4 @@
+import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/search/following_topics/src/types/cached_topic_feed_filter.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,10 +8,11 @@ StoredPostSnapshot snapshot(
   Object? score,
   String? date,
   String host = 'a.example',
+  BooruType engine = BooruType.unknown,
   List<String> tags = const ['cat'],
 }) => StoredPostSnapshot(
   origin: PostOriginSnapshot(
-    booruTypeId: 0,
+    booruTypeId: engine.id,
     booruId: 0,
     sourceHost: host,
     profileIdHint: null,
@@ -28,7 +30,6 @@ void main() {
     expect(
       const CachedTopicFeedFilter(
         query: 'cat',
-        sort: CachedTopicFeedSort.newest,
       ).isActive,
       isTrue,
     );
@@ -68,6 +69,27 @@ void main() {
       sort: CachedTopicFeedSort.scoreDescending,
     );
     expect(filter.apply(values).map((post) => post.common['id']), [1, 4, 3, 2]);
+  });
+
+  test('host and tag filters keep the stored order of Rule34Video rows', () {
+    final rows = [
+      for (final id in [7, 12])
+        snapshot(id, host: 'rule34video.com', engine: BooruType.rule34video),
+    ];
+    for (final filter in [
+      const CachedTopicFeedFilter(sourceHost: 'rule34video.com'),
+      const CachedTopicFeedFilter(query: 'cat'),
+      const CachedTopicFeedFilter(sort: CachedTopicFeedSort.scoreDescending),
+      const CachedTopicFeedFilter(),
+    ]) {
+      expect(filter.apply(rows).map((row) => row.common['id']), [7, 12]);
+    }
+    expect(
+      const CachedTopicFeedFilter(sort: CachedTopicFeedSort.oldest)
+          .apply(rows)
+          .map((row) => row.common['id']),
+      [12, 7],
+    );
   });
 
   test('malformed legacy score and date metadata have bounded deterministic fallbacks', () {

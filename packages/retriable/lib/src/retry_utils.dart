@@ -5,11 +5,14 @@ import 'package:http_parser/http_parser.dart';
 
 import 'fetch_strategy.dart';
 
+/// Set [throwOnSilentFailure] to retain a terminal [FetchFailure] when the
+/// strategy would otherwise turn it into a null response.
 Future<Response<T>?> tryGetResponse<T>(
   Uri uri, {
   required Dio dio,
   CancelToken? cancelToken,
   FetchStrategyBuilder? fetchStrategy,
+  bool throwOnSilentFailure = false,
   void Function(int count, int total)? onReceiveProgress,
   Options? options,
 }) async {
@@ -76,7 +79,7 @@ Future<Response<T>?> tryGetResponse<T>(
   }
   final silent = instructions.silent ?? false;
 
-  if (!silent && lastFailure != null) {
+  if ((!silent || throwOnSilentFailure) && lastFailure != null) {
     throw lastFailure;
   } else {
     return null;

@@ -9,15 +9,18 @@ import 'package:dio/dio.dart';
 // Project imports:
 import '../../../../ddos/handler/types.dart';
 import '../../../../ddos/solver/types.dart';
-import '../coordination/api_request_context.dart';
 import '../coordination/coordinated_dio.dart';
 
 class DioProtectionInterceptor extends Interceptor {
   DioProtectionInterceptor({
     required HttpProtectionHandler protectionHandler,
     required Dio dio,
+    bool protocolOverridden = false,
+    bool Function(RequestOptions)? canRecoverPublicRead,
   }) : _protectionHandler = protectionHandler,
-       _dio = dio;
+       _dio = dio,
+       _protocolOverridden = protocolOverridden,
+       _canRecoverPublicRead = canRecoverPublicRead;
 
   static const _attemptKey = 'boorusama.protection_attempt';
 
@@ -35,6 +38,20 @@ class DioProtectionInterceptor extends Interceptor {
 
   final HttpProtectionHandler _protectionHandler;
   final Dio _dio;
+  final bool _protocolOverridden;
+  final bool Function(RequestOptions)? _canRecoverPublicRead;
+
+  /// Public transport calls this after checking the original request headers.
+  Future<Map<String, dynamic>> prepareTransportHeaders(
+    RequestOptions options,
+  ) async {
+    if (_canRecoverPublicRead?.call(options) != true) return options.headers;
+    return _protectionHandler.prepareRequestHeaders(
+      options.uri,
+      options.headers.map((key, value) => MapEntry(key, value.toString())),
+      attempt: _attempt(options),
+    );
+  }
 
   @override
   Future<void> onRequest(
@@ -52,6 +69,7 @@ class DioProtectionInterceptor extends Interceptor {
           ? null
           : ProtectionRequestDetails(options.uri),
     );
+    if (_canRecoverPublicRead != null) return super.onRequest(options, handler);
     try {
       final requestCookie = options.extra[preferRequestCookiesKey] == true
           ? options.headers['cookie']?.toString()
@@ -122,6 +140,10 @@ class DioProtectionInterceptor extends Interceptor {
           e.runtimeType.toString(),
         ),
       );
+      if (e is DioException && e.response?.statusCode == 429) {
+        handler.reject(e, true);
+        return;
+      }
       // Continue with normal response if handling fails
     }
 
@@ -145,6 +167,7 @@ class DioProtectionInterceptor extends Interceptor {
       _protectionHandler.observeRetryError(
         DioErrorAdapter(err),
         attempt: attempt,
+        protocolOverridden: _protocolOverridden,
       );
       return handler.next(err);
     }
@@ -153,13 +176,29 @@ class DioProtectionInterceptor extends Interceptor {
       return handler.next(err);
     }
 
-    final bool solved;
+    var solved = false;
     try {
-      solved = await _protectionHandler.handleError(
-        DioErrorAdapter(err),
-        attempt: attempt,
-        challengeUri: challengeUriFor(err.requestOptions),
-      );
+      final request = err.requestOptions;
+      for (
+        var sharedReads = 0;
+        sharedReads <= _protectionHandler.maxRetries;
+        sharedReads++
+      ) {
+        if (sharedReads > 0 && _skipProtectionRecovery(request)) break;
+        final recovered = await _protectionHandler.handleError(
+          DioErrorAdapter(err),
+          attempt: attempt,
+          challengeUri: challengeUriFor(request),
+        );
+        if (!recovered) break;
+        if (!attempt.receivedPublicJson ||
+            attempt.publicJsonFor(request.uri) != null) {
+          solved = true;
+          break;
+        }
+        // A cookie-free browser response serves one URL. A joined read for
+        // another URL can start its own recovery after the shared one ends.
+      }
     } catch (e) {
       attempt.record(
         ProtectionOperationFailed(
@@ -204,8 +243,8 @@ class DioProtectionInterceptor extends Interceptor {
   bool _skipProtectionRecovery(RequestOptions options) =>
       _isProtectionRetry(options) ||
       !isApiSafeRead(options) ||
-      apiRequestContextFor(options).requestClass ==
-          ApiRequestClass.bulkTransfer;
+      _canRecoverPublicRead?.call(options) == false ||
+      apiRequestContextFor(options).isBulk;
 
   Future<Response<dynamic>> _recoverRule34Safely(
     RequestOptions options,
@@ -252,7 +291,25 @@ class DioProtectionInterceptor extends Interceptor {
   ) async {
     options.extra[apiNegotiatedKey] = true;
     final attempt = _attempt(options);
-    final browserPage = switch (attempt.loadedPageFor(options.uri)) {
+    if (_canRecoverPublicRead != null) {
+      if (!_canRecoverPublicRead(options)) {
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.cancel,
+        );
+      }
+      if (attempt.publicJsonFor(options.uri) case final json?
+          when options.method.toUpperCase() == 'GET') {
+        final response = _browserJsonResponse(options, json);
+        if (response != null) {
+          attempt.record(const LoadedPageUsed());
+          return response;
+        }
+      }
+    }
+    final browserPage = switch (_canRecoverPublicRead == null
+        ? attempt.loadedPageFor(options.uri)
+        : null) {
       final html? when challengeUriFor(options) == options.uri =>
         _browserPageResponse(options, html),
       _ => null,
@@ -267,8 +324,8 @@ class DioProtectionInterceptor extends Interceptor {
     }
     try {
       return await _retryAfterProtection(options);
-    } on DioException {
-      if (browserPage == null) rethrow;
+    } on DioException catch (error) {
+      if (browserPage == null || error.response?.statusCode == 429) rethrow;
       return useBrowserPage(browserPage);
     }
   }
@@ -284,22 +341,24 @@ class DioProtectionInterceptor extends Interceptor {
       while (true) {
         attempt.retries++;
         attempt.record(RetryDispatched(attempt.retries));
-        final headers = await _protectionHandler.prepareRequestHeaders(
-          options.uri,
-          options.headers.map((k, v) => MapEntry(k, v.toString())),
-          attempt: attempt,
-        );
-
-        options.headers
-          ..clear()
-          ..addAll(headers);
+        if (_canRecoverPublicRead == null) {
+          final headers = await _protectionHandler.prepareRequestHeaders(
+            options.uri,
+            options.headers.map((k, v) => MapEntry(k, v.toString())),
+            attempt: attempt,
+          );
+          options.headers
+            ..clear()
+            ..addAll(headers);
+        }
 
         try {
           final response = await _dio.fetch(options);
           await _protectionHandler.confirmRetry(options.uri, attempt);
           return response;
         } on DioException catch (error) {
-          if (attempt.retries >= _protectionHandler.maxRetries ||
+          if (error.response?.statusCode == 429 ||
+              attempt.retries >= _protectionHandler.maxRetries ||
               !_protectionHandler.selectAlternativeClearance(
                 DioErrorAdapter(error),
                 attempt,
@@ -323,6 +382,10 @@ class DioProtectionInterceptor extends Interceptor {
 /// site's base page on the same origin instead.
 Uri challengeUriFor(RequestOptions options) {
   final uri = options.uri;
+  // The embedded solver can record its navigation URL in verbose diagnostics.
+  if (options.extra[privateRequestDiagnosticsKey] == true) {
+    return Uri.parse('${uri.origin}/');
+  }
   final replayable =
       options.method.toUpperCase() == 'GET' && isApiSafeRead(options);
   if (replayable) return uri;
@@ -350,6 +413,24 @@ Response<dynamic>? _browserPageResponse(RequestOptions options, String html) {
     statusCode: 200,
     headers: Headers.fromMap({
       Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+    }),
+  );
+}
+
+Response<dynamic>? _browserJsonResponse(RequestOptions options, String body) {
+  final data = switch (options.responseType) {
+    ResponseType.json => jsonDecode(body),
+    ResponseType.plain => body,
+    ResponseType.bytes => utf8.encode(body),
+    ResponseType.stream => null,
+  };
+  if (data == null) return null;
+  return Response(
+    requestOptions: options,
+    data: data,
+    statusCode: 200,
+    headers: Headers.fromMap({
+      Headers.contentTypeHeader: ['application/json; charset=utf-8'],
     }),
   );
 }

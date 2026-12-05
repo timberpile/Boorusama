@@ -12,9 +12,11 @@ import 'cache_utils.dart' as cache_utils;
 import 'image_cache_index.dart';
 import 'image_cache_checkpoint.dart';
 import 'managed_image_cache.dart';
+import 'completed_media_transfer.dart';
 import 'memory_cache.dart';
 
-class DefaultImageCacheManager implements ManagedImageCacheManager {
+class DefaultImageCacheManager
+    implements ManagedImageCacheManager, ImageTransferCache {
   DefaultImageCacheManager({
     this.cacheDirName = 'cacheimage',
     this.enableLogging = false,
@@ -154,6 +156,7 @@ class DefaultImageCacheManager implements ManagedImageCacheManager {
                 filename: entry.key,
                 size: entry.size,
                 use: entry.use,
+                transfer: entry.transfer,
               );
               _index.entries[entry.key] = normalizedEntry;
             }
@@ -324,6 +327,15 @@ class DefaultImageCacheManager implements ManagedImageCacheManager {
     }
   }
 
+  final _transferKeys = StreamController<String>.broadcast();
+
+  @override
+  Stream<String> get completedTransferKeys => _transferKeys.stream;
+
+  @override
+  Future<CompletedMediaTransfer?> getCompletedTransfer(String key) =>
+      _run(() async => (await _valid(key, null))?.entry.transfer);
+
   @override
   Future<String?> getCachedFilePath(String key, {Duration? maxAge}) =>
       _run(() async => (await _valid(key, maxAge))?.path);
@@ -477,6 +489,9 @@ class DefaultImageCacheManager implements ManagedImageCacheManager {
         filename: filename,
         size: size,
         use: ++_use,
+        transfer: session.transfer?.byteLength == size
+            ? session.transfer
+            : null,
       );
       final generation = _Generation(entry, file.path)..pins = 1;
       _current[session.key] = generation;
@@ -484,6 +499,9 @@ class DefaultImageCacheManager implements ManagedImageCacheManager {
       _occupied += size;
       session.finished = true;
       await _persist(() => _index.put(entry));
+      if (entry.transfer != null && !_transferKeys.isClosed) {
+        _transferKeys.add(entry.key);
+      }
       return _lease(generation);
     } on Object {
       if (!session.finished && await file.exists()) await file.delete();
@@ -657,6 +675,7 @@ class DefaultImageCacheManager implements ManagedImageCacheManager {
   @override
   Future<void> dispose() => _run(() async {
     await _persist(_index.checkpoint);
+    unawaited(_transferKeys.close());
     _memoryCache?.clear();
     _keyCache.clear();
   });
@@ -682,7 +701,7 @@ class _FileLease implements ImageCacheFileLease {
   Future<void> release() => _released ??= _release();
 }
 
-class _WriteSession implements ImageCacheWriteSession {
+class _WriteSession implements ImageCacheWriteSession, ImageTransferWrite {
   _WriteSession(
     this.manager,
     this.key,
@@ -697,6 +716,13 @@ class _WriteSession implements ImageCacheWriteSession {
   final int epoch;
   final int keyEpoch;
   var finished = false;
+  CompletedMediaTransfer? transfer;
+
+  @override
+  void recordCompletedTransfer(CompletedMediaTransfer transfer) {
+    this.transfer = transfer;
+  }
+
   @override
   Future<void> saveBytes(Uint8List bytes) async {
     if (finished) throw StateError('Image write already ended');

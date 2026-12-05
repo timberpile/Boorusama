@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:go_router/go_router.dart';
 
 import 'destination_id.dart';
@@ -96,11 +97,17 @@ class NavigationGoRouter extends GoRouter {
     required super.navigatorKey,
     required super.initialLocation,
     required this.normalize,
+    required VoidCallback onBack,
     this.selectAlias,
     this.isDestinationRoot,
     super.observers,
     super.errorBuilder,
-  }) : super.routingConfig();
+  }) : _backButtonDispatcher = _NavigationBackDispatcher(onBack),
+       super.routingConfig();
+  final RootBackButtonDispatcher _backButtonDispatcher;
+
+  @override
+  RootBackButtonDispatcher get backButtonDispatcher => _backButtonDispatcher;
   final String Function(String location, Object? extra) normalize;
   final bool Function(String location, Object? extra)? selectAlias;
   final bool Function(String location)? isDestinationRoot;
@@ -119,5 +126,17 @@ class NavigationGoRouter extends GoRouter {
       return Future.value();
     }
     return super.push<T>(resolved, extra: extra);
+  }
+}
+
+class _NavigationBackDispatcher extends RootBackButtonDispatcher {
+  _NavigationBackDispatcher(this.onBack);
+
+  final VoidCallback onBack;
+
+  @override
+  Future<bool> didPopRoute() {
+    onBack();
+    return super.didPopRoute();
   }
 }

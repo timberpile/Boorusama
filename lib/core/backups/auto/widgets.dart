@@ -9,6 +9,7 @@ import '../../../foundation/picker.dart';
 import '../../../foundation/platform.dart';
 import '../../settings/providers.dart';
 import '../zip/providers.dart';
+import 'alert.dart';
 import 'failure.dart';
 import 'providers.dart';
 import 'repo_android.dart';
@@ -57,10 +58,23 @@ class AutoBackupSection extends ConsumerWidget {
               title: Text(context.t.settings.auto_backup.enable_auto_backup),
               value: settings.enabled && hasValidPath,
               onChanged: canEnableAutoBackup
-                  ? (enabled) => _updateSettings(
-                      settingsNotifier,
-                      settings.copyWith(enabled: enabled),
-                    )
+                  ? (enabled) async {
+                      final saved = await settingsNotifier.updateWith(
+                        (current) => current.copyWith(
+                          autoBackup: current.autoBackup.copyWith(
+                            enabled: enabled,
+                          ),
+                        ),
+                      );
+                      if (saved &&
+                          enabled &&
+                          context.mounted &&
+                          ref.read(settingsProvider).autoBackup.enabled) {
+                        await ref
+                            .read(autoBackupAlertProvider.notifier)
+                            .requestPermission();
+                      }
+                    }
                   : null,
             ),
 
@@ -114,11 +128,10 @@ class AutoBackupSection extends ConsumerWidget {
                           try {
                             final path =
                                 await AutoBackupRepositoryAndroid.pickDirectory();
-                            if (path != null) {
-                              _updateSettings(
-                                settingsNotifier,
-                                settings.copyWith(userSelectedPath: () => path),
-                              );
+                            if (path != null && context.mounted) {
+                              await ref
+                                  .read(autoBackupDirectoryRecoveryProvider)
+                                  .selectDirectory(path);
                             }
                           } catch (error) {
                             if (context.mounted) {
@@ -161,7 +174,9 @@ class AutoBackupSection extends ConsumerWidget {
               ),
             ),
             if (!hasValidPath) const _SelectLocationRequestBanner(),
-            if (ref.watch(autoBackupFailureProvider) case final failure?)
+            if (ref.watch(autoBackupFailureProvider) ??
+                    ref.watch(autoBackupAlertProvider)
+                case final failure?)
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: Text(
@@ -290,7 +305,8 @@ class _StatusTile extends ConsumerWidget {
 
     final needsBackup =
         settings.shouldBackup(ref.watch(appPlatformProvider)) ||
-        ref.watch(autoBackupFailureProvider) != null;
+        ref.watch(autoBackupFailureProvider) != null ||
+        ref.watch(autoBackupAlertProvider) != null;
 
     return Padding(
       padding: const EdgeInsets.all(16),

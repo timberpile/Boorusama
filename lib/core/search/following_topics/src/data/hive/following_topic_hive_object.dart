@@ -27,6 +27,7 @@ class FollowingTopicHiveObject extends HiveObject {
     this.adaptiveIntervalMilliseconds = 86400000,
     this.emptyAutomaticStreak = 0,
     this.lastMaterialEditAt,
+    this.orderedPostWindow,
   });
 
   int adaptiveIntervalMilliseconds;
@@ -49,4 +50,5 @@ class FollowingTopicHiveObject extends HiveObject {
   String? lastErrorKind;
   List<SearchPostPreviewHiveObject> previews;
   List<RecentSearchPostHiveObject> recentPostIdentities;
+  List<int>? orderedPostWindow;
 }

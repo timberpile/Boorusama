@@ -1,10 +1,16 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:boorusama/boorus/pixiv/configs/extra_data.dart';
+import 'package:boorusama/boorus/pixiv/posts/post_codec.dart';
+import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_group_hive_object.dart';
 import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_group_repository_hive.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_group_repository.dart';
 import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_hive_object.dart';
 import 'package:boorusama/core/bookmarks/src/data/hive/repository.dart';
+import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_group_repository.dart';
+import 'package:boorusama/core/bookmarks/src/services/bookmark_storage_migration.dart';
 
 import '../../../support/fakes/bookmark_test_storage.dart';
 
@@ -24,9 +30,23 @@ import 'package:hive_ce/hive.dart';
 
 import '../../search/following_topics/topic_test_utils.dart';
 
+BooruConfig pixivFavoriteTestProfile({
+  String? token = 'fixture-token',
+  String? userId = '42',
+}) => BooruConfig.fromJson({
+  ...BooruConfig.empty.toJson(),
+  'id': '00000000-0000-4000-8000-000000000042',
+  'name': 'Pixiv fixture',
+  'booruId': BooruType.pixiv.id,
+  'booruIdHint': BooruType.pixiv.id,
+  'url': 'https://pixiv.net',
+  'apiKey': token,
+  'passHash': PixivExtraData(userId: userId).toPassHash(),
+});
+
 class FavoriteTestStore implements MiscDataStore {
-  bool fail = false;
-  int writes = 0;
+  var fail = false;
+  var writes = 0;
   final values = <String, String>{};
   @override
   String? get(String key) => values[key];
@@ -51,7 +71,7 @@ class FavoriteTestSource implements ServerFavoriteSource {
   FavoriteTestSource(this.posts);
   List<Post> posts;
   Map<int, List<Post>>? pages;
-  int calls = 0;
+  var calls = 0;
   Object? error;
   Completer<ServerFavoritePage<Post>>? pending;
   final requested = Completer<void>();
@@ -109,10 +129,13 @@ class FavoriteHarness {
   late Box<dynamic> organizationBox;
   late BookmarkTestStorage bookmarkStorage;
   List<Override> Function(BooruConfig)? _extraOverrides;
+  var _unifiedGroups = false;
   late BooruConfig profile;
 
   Future<void> open({
     bool sharedAuth = false,
+    bool unifiedGroups = false,
+    List<BooruConfig> additionalProfiles = const [],
     List<Override> Function(BooruConfig)? extraOverrides,
   }) async {
     profile = BooruConfig.fromJson({
@@ -133,15 +156,19 @@ class FavoriteHarness {
           'id': '00000000-0000-4000-8000-000000000002',
           'name': 'Account two',
         }),
+      ...additionalProfiles,
     ]);
     source = FavoriteTestSource([post(1), post(2)]);
     directory = await Directory.systemTemp.createTemp('server-favorites-');
     Hive.init(directory.path);
-    if (!Hive.isAdapterRegistered(4))
+    if (!Hive.isAdapterRegistered(4)) {
       Hive.registerAdapter(BookmarkHiveObjectAdapter());
-    if (!Hive.isAdapterRegistered(5))
+    }
+    if (!Hive.isAdapterRegistered(5)) {
       Hive.registerAdapter(BookmarkGroupHiveObjectAdapter());
+    }
     _extraOverrides = extraOverrides;
+    _unifiedGroups = unifiedGroups;
     await _openRepositories();
   }
 
@@ -150,11 +177,31 @@ class FavoriteHarness {
     groupBox = await Hive.openBox<BookmarkGroupHiveObject>('favorites-groups');
     organizationBox = await Hive.openBox<dynamic>('favorites-organization');
     bookmarkStorage = await BookmarkTestStorage.open(bookmarkBox);
-    bookmarks = bookmarkStorage.repository(bookmarkBox);
-    groups = BookmarkGroupRepositoryHive(
-      groupBox,
-      organizationBox: organizationBox,
+    bookmarks = bookmarkStorage.repository(
+      bookmarkBox,
+      postDataCodec: (type) =>
+          type == BooruType.pixiv ? const PixivPostCodec() : null,
     );
+    groups = _unifiedGroups
+        ? await BookmarkStorageMigration(
+            bookmarks: bookmarks,
+            legacyGroups: groupBox,
+            legacyOrganization: organizationBox,
+            metadata: bookmarkStorage.metadataBox,
+          ).open()
+        : BookmarkGroupRepositoryHive(
+            groupBox,
+            organizationBox: organizationBox,
+          );
+    final BookmarkGroupRepository groupRepository;
+    if (_unifiedGroups) {
+      groupRepository = UnifiedBookmarkGroupRepository(
+        bookmarks: bookmarks,
+        reader: groups,
+      );
+    } else {
+      groupRepository = groups;
+    }
     container = ProviderContainer(
       overrides: [
         ...bookmarkStorage.overrides,
@@ -165,7 +212,7 @@ class FavoriteHarness {
           () => BooruConfigNotifier(initialConfigs: profiles.profiles),
         ),
         bookmarkRepoProvider.overrideWith((ref) => bookmarks),
-        bookmarkGroupRepoProvider.overrideWith((ref) => groups),
+        bookmarkGroupRepoProvider.overrideWith((ref) => groupRepository),
         bookmarkUrlResolverProvider.overrideWith(
           (ref, id) => const DefaultImageUrlResolver(),
         ),
@@ -192,6 +239,7 @@ class FavoriteHarness {
   /// storage, so preservation checks cannot pass from retained memory state.
   Future<void> restart({bool warmLibrary = true}) async {
     container.dispose();
+    if (_unifiedGroups) await groups.close();
     await bookmarkStorage.close();
     await bookmarkBox.close();
     await groupBox.close();
@@ -201,6 +249,7 @@ class FavoriteHarness {
 
   Future<void> close() async {
     container.dispose();
+    if (_unifiedGroups) await groups.close();
     await bookmarkStorage.close();
     await bookmarkBox.close();
     await groupBox.close();

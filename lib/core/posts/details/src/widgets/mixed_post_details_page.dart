@@ -1,7 +1,12 @@
 import 'package:dio/dio.dart';
 
 import '../../../../http/client/coordination.dart';
+import '../../../../../boorus/nhentai/galleries/information.dart';
+import '../../../../../boorus/nhentai/galleries/mapper.dart';
+import '../../../../../boorus/nhentai/galleries/related.dart';
 import '../../../../../boorus/pixiv/works/work_creator_avatar.dart';
+import '../../../../../boorus/rule34video/account/toolbar.dart';
+import '../../../../../boorus/rule34video/viewer/providers.dart';
 
 import 'package:foundation/performance.dart';
 
@@ -26,10 +31,15 @@ import '../../../../artists/types.dart';
 import '../../../../content/groups/group_capability.dart';
 import '../../../../content/groups/group_source_provider.dart';
 import '../../../../content/groups/group_summary.dart';
-import '../../../../content/types.dart' show GroupMetadataKey;
+import '../../../../content/types.dart'
+    show ContentAccessContext, GroupMetadataKey;
 import '../../../../configs/config/types.dart';
+import '../../../../configs/manage/providers.dart';
 import '../../../../navigation/destination_activity.dart';
+import '../../../../local_media/local_media_details.dart';
+import '../../../../local_media/local_media_reference.dart';
 import '../../../../developer_options/providers.dart';
+import '../../../../premiums/providers.dart';
 import 'group_viewer_scope.dart';
 import 'adjacent_group_preparation.dart';
 import 'group_reading_controls.dart';
@@ -86,7 +96,7 @@ typedef PostRecoveryBuilder = PostRecoveryCallback? Function(
   BooruConfig config,
 );
 
-class MixedPostDetailsPage extends StatefulWidget {
+class MixedPostDetailsPage extends ConsumerStatefulWidget {
   const MixedPostDetailsPage({
     required this.posts,
     required this.initialIndex,
@@ -96,6 +106,8 @@ class MixedPostDetailsPage extends StatefulWidget {
     this.fallbackUiBuilderDecorator,
     this.postRecoveryBuilder,
     this.onEntryDisplayed,
+    this.onPageChanged,
+    this.mediaWrapper,
     this.fallbackConfig,
     this.liveSource,
     this.entries,
@@ -121,17 +133,21 @@ class MixedPostDetailsPage extends StatefulWidget {
   fallbackUiBuilderDecorator;
   final PostRecoveryBuilder? postRecoveryBuilder;
   final ValueChanged<ViewerEntry>? onEntryDisplayed;
+  final ValueChanged<int>? onPageChanged;
+  final Widget Function(BuildContext, int, Widget)? mediaWrapper;
   final BooruConfig? fallbackConfig;
   final PostDetailsLiveSource? liveSource;
 
   @override
-  State<MixedPostDetailsPage> createState() => _MixedPostDetailsPageState();
+  ConsumerState<MixedPostDetailsPage> createState() =>
+      _MixedPostDetailsPageState();
 }
 
-class _MixedPostDetailsPageState extends State<MixedPostDetailsPage> {
+class _MixedPostDetailsPageState extends ConsumerState<MixedPostDetailsPage> {
   static const _emptyPageBudget = 3;
   static const _emptyPageCooldown = Duration(milliseconds: 150);
 
+  final _viewerIdentity = Rule34VideoViewerCache();
   late final ViewerEntrySequence? _sequence = widget.entries == null
       ? null
       : ViewerEntrySequence(widget.entries!);
@@ -156,6 +172,7 @@ class _MixedPostDetailsPageState extends State<MixedPostDetailsPage> {
 
   @override
   void dispose() {
+    _viewerIdentity.close();
     widget.liveSource?.changes.removeListener(_onLiveSourceChanged);
     widget.entrySource?.changes.removeListener(_onEntrySourceChanged);
     super.dispose();
@@ -189,6 +206,7 @@ class _MixedPostDetailsPageState extends State<MixedPostDetailsPage> {
   void _loadNearEnd(int index) {
     final pageChanged = index != _currentIndex;
     _currentIndex = index;
+    if (pageChanged) widget.onPageChanged?.call(index);
     if (_needsManualLoadMore && !pageChanged) return;
     if (_needsManualLoadMore) {
       setState(() => _needsManualLoadMore = false);
@@ -266,32 +284,52 @@ class _MixedPostDetailsPageState extends State<MixedPostDetailsPage> {
       mounted && (ModalRoute.of(context)?.isCurrent ?? true);
 
   @override
-  Widget build(BuildContext context) => PerformanceScreenScope(
-    screen: PerfScreen.postViewer,
-    priority: 2,
-    child: PostDetailsScope<Post>(
-      initialIndex: widget.initialIndex,
-      initialThumbnailUrl: widget.initialThumbnailUrl,
-      posts: _posts,
-      sequence: _sequence,
-      dislclaimer: widget.disclaimer,
-      scrollController: widget.scrollController,
-      child: _MixedPostDetailsView(
-        sequence: _sequence,
-        onEntryDisplayed: widget.onEntryDisplayed,
-        fallbackUiBuilderDecorator: widget.fallbackUiBuilderDecorator,
-        postRecoveryBuilder: widget.postRecoveryBuilder,
-        fallbackConfig: widget.fallbackConfig,
-        nextLoading: _searchingForVisiblePost || (_source?.loading() ?? false),
-        nextFailed:
-            (_source?.hasMore() ?? false) && (_source?.failed() ?? false),
-        nextCanLoad: _needsManualLoadMore && (_source?.hasMore() ?? false),
-        onRetryNext: _retryLoading,
-        onLoadMoreNext: _continueLoading,
-        onPageChanged: _loadNearEnd,
+  Widget build(BuildContext context) {
+    ref.listen(booruConfigProvider, (before, after) {
+      final profiles = {for (final profile in after) profile.id: profile};
+      for (final old in before ?? const <BooruConfig>[]) {
+        if (old.auth.booruType != BooruType.rule34video) continue;
+        final current = profiles[old.id];
+        if (current?.auth != old.auth ||
+            current?.search.filter != old.search.filter) {
+          _viewerIdentity.forgetProfile(old.id);
+        }
+      }
+    });
+    return PerformanceScreenScope(
+      screen: PerfScreen.postViewer,
+      priority: 2,
+      child: ProviderScope(
+        overrides: [
+          rule34VideoViewerScopeProvider.overrideWithValue(_viewerIdentity),
+        ],
+        child: PostDetailsScope<Post>(
+          initialIndex: widget.initialIndex,
+          initialThumbnailUrl: widget.initialThumbnailUrl,
+          posts: _posts,
+          sequence: _sequence,
+          dislclaimer: widget.disclaimer,
+          scrollController: widget.scrollController,
+          child: _MixedPostDetailsView(
+            sequence: _sequence,
+            onEntryDisplayed: widget.onEntryDisplayed,
+            fallbackUiBuilderDecorator: widget.fallbackUiBuilderDecorator,
+            postRecoveryBuilder: widget.postRecoveryBuilder,
+            fallbackConfig: widget.fallbackConfig,
+            nextLoading:
+                _searchingForVisiblePost || (_source?.loading() ?? false),
+            nextFailed:
+                (_source?.hasMore() ?? false) && (_source?.failed() ?? false),
+            nextCanLoad: _needsManualLoadMore && (_source?.hasMore() ?? false),
+            onRetryNext: _retryLoading,
+            onLoadMoreNext: _continueLoading,
+            onPageChanged: _loadNearEnd,
+            mediaWrapper: widget.mediaWrapper,
+          ),
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _MixedPostDetailsView extends ConsumerStatefulWidget {
@@ -307,6 +345,7 @@ class _MixedPostDetailsView extends ConsumerStatefulWidget {
     required this.onPageChanged,
     this.sequence,
     this.onEntryDisplayed,
+    this.mediaWrapper,
   });
 
   final PostDetailsUIBuilder Function(PostDetailsUIBuilder, Post)?
@@ -321,6 +360,7 @@ class _MixedPostDetailsView extends ConsumerStatefulWidget {
   final ValueChanged<int> onPageChanged;
   final ViewerEntrySequence? sequence;
   final ValueChanged<ViewerEntry>? onEntryDisplayed;
+  final Widget Function(BuildContext, int, Widget)? mediaWrapper;
 
   @override
   ConsumerState<_MixedPostDetailsView> createState() =>
@@ -575,13 +615,17 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
   }
 
   bool _canShowTimeline(GroupViewerEntry entry, {bool active = true}) {
-    if (entry.contentReference.engine != BooruType.pixiv) return true;
+    final engine = entry.contentReference.engine;
+    if (engine != BooruType.pixiv && engine != BooruType.nhentai) return true;
     final provider = mediaGroupProvider(entry);
     final listedCount = active ? null : entry.summary.memberCount;
     // The active Work owns its metadata read. Neighbors can reuse an existing
     // result or use their listing without starting an offscreen request.
     if (!active && !ref.exists(provider)) return (listedCount ?? 0) > 1;
     final media = ref.read(provider);
+    if (engine == BooruType.nhentai && active) {
+      return !media.failed && (media.members?.members.length ?? 0) > 1;
+    }
     final count =
         media.details?.summary.memberCount ??
         media.members?.sourceTotal ??
@@ -747,8 +791,9 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     final entry = widget.sequence?.entries[_mediaPager!.page];
     if (entry is! GroupViewerEntry ||
         !supportsGroupReading(entry) ||
-        !_hasMediaPager(_mediaPager!.page))
+        !_hasMediaPager(_mediaPager!.page)) {
       return const [];
+    }
     final summary =
         ref.read(mediaGroupProvider(entry)).details?.summary ?? entry.summary;
     final sortable =
@@ -820,6 +865,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
   }
 
   final _isInitPage = ValueNotifier(true);
+  late final _relatedGalleries = NhentaiRelatedGalleryCache(ref);
   final _fallbackReasons = <int, PostPresentationFallbackReason>{};
   final _recovering = <int>{};
   final _recoveryOwners = <int, CancelToken>{};
@@ -840,6 +886,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     }
     _transformController.dispose();
     _isInitPage.dispose();
+    _relatedGalleries.dispose();
     super.dispose();
   }
 
@@ -886,6 +933,8 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
           child: MixedPostDetailsImagePreloader(
             posts: details?.posts ?? const [],
             sequence: widget.sequence,
+            isMediaGroupAt: _hasMediaPager,
+            fallbackConfig: widget.fallbackConfig,
             child: ListenableBuilder(
               listenable: Listenable.merge([
                 pager.currentPage,
@@ -916,13 +965,20 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
                       children: [_buildGroupViewer(context, details)],
                     ),
                   ),
-                  builder: (context, ref, presentation) => _buildViewer(
-                    context,
-                    ref,
-                    activeDetails!,
-                    presentation,
-                    regularDetails: details,
-                  ),
+                  builder: (context, ref, presentation) {
+                    final viewer = _buildViewer(
+                      context,
+                      ref,
+                      activeDetails!,
+                      presentation,
+                      regularDetails: details,
+                    );
+                    return Rule34VideoViewerAccount(
+                      profile: presentation.effectiveConfig,
+                      post: presentation.context.post,
+                      child: viewer,
+                    );
+                  },
                 );
               },
             ),
@@ -1019,9 +1075,15 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     PostDetailsData<Post>? details,
   ) {
     final entry = widget.sequence?.entries[index];
-    final mediaGroup = entry is GroupViewerEntry && _hasMediaPager(index);
+    final groupEntry = entry is GroupViewerEntry ? entry : null;
+    final mediaGroup = groupEntry != null && _hasMediaPager(index);
+    final gallery = groupEntry?.contentReference.engine == BooruType.nhentai;
 
-    Widget buildPage({bool includePrepared = false}) {
+    Widget buildPage({
+      bool includePrepared = false,
+      ContentAccessContext? galleryAccess,
+      Set<DetailsPart>? galleryParts,
+    }) {
       final post = widget.sequence == null
           ? details?.posts.elementAtOrNull(index)
           : widget.sequence!.postAt(index) ??
@@ -1029,26 +1091,30 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
       if (post == null && !mediaGroup) return child;
 
       Widget wrap(BuildContext context, PostPagePresentation? presentation) {
-        final ui = presentation == null
+        final ui = gallery
+            ? nhentaiGalleryDetailsUi
+            : presentation == null
             ? mediaGroup
                   ? _groupSummaryUiBuilder
                   : null
-            : presentation.usesGenericPresentation
-            ? widget.fallbackUiBuilderDecorator?.call(
-                    _genericPostDetailsUiBuilder,
-                    post!,
-                  ) ??
-                  _genericPostDetailsUiBuilder
-            : presentation.context.presentation.detailsBuilder(post!);
+            : _detailsUi(presentation);
         Widget result = PostDetailsPageConfiguration(
           uiBuilder: ui,
           layout: presentation?.effectiveConfig.layout,
+          galleryAccess: galleryAccess,
           // Default Post statistics require an InheritedPost. An unresolved
           // Work has only Group metadata, even when a neighbor already has
           // a fully resolved Post presentation.
-          preferredParts: mediaGroup && post == null
-              ? _groupSummaryDetailsParts
-              : null,
+          canCustomize: gallery
+              ? galleryAccess?.key.profileId != null
+              : presentation?.context.post.booruData is! LocalMediaPostData,
+          preferredParts:
+              galleryParts ??
+              switch (presentation?.context.post.booruData) {
+                LocalMediaPostData() => localMediaDetailsParts,
+                _ when mediaGroup && post == null => _groupSummaryDetailsParts,
+                _ => null,
+              },
           child: child,
         );
         if (mediaGroup) {
@@ -1061,8 +1127,8 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
                     selected: index == _mediaPager?.page,
                   ),
             child: GroupViewerScope(
-              entry: entry,
-              child: MediaGroupActions(entry: entry, child: result),
+              entry: groupEntry,
+              child: MediaGroupActions(entry: groupEntry, child: result),
             ),
           );
           final selected = PostDetailsPageViewScope.of(context).page == index;
@@ -1085,8 +1151,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
       );
     }
 
-    if (!mediaGroup) return buildPage();
-    final groupEntry = entry;
+    if (groupEntry == null || (!mediaGroup && !gallery)) return buildPage();
     // The media-pager itself observes the manifest, but its surrounding
     // Details wrapper otherwise keeps the null Post from the first build.
     // Observe only pages whose media is already eligible for preparation.
@@ -1100,8 +1165,49 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
             pager.page == index ||
             _checkpoint(groupEntry).visited ||
             (automaticLoading && (pager.page - index).abs() <= 1);
-        if (canPrepare) ref.watch(mediaGroupProvider(groupEntry));
-        return buildPage(includePrepared: canPrepare);
+        if (canPrepare && mediaGroup) ref.watch(mediaGroupProvider(groupEntry));
+        if (!gallery) return buildPage(includePrepared: canPrepare);
+        final binding = groupEntry.source;
+        final access = binding == null
+            ? null
+            : ref.watch(viewerSourceAccessProvider(binding));
+        final available = nhentaiGalleryDetailsUi.full.keys.toSet();
+        final owner = access?.key.profileId == null
+            ? null
+            : ref.watch(
+                booruConfigProvider.select(
+                  (profiles) => profiles
+                      .where(
+                        (profile) =>
+                            profile.id == access!.key.profileId &&
+                            profile.auth == access.config?.auth,
+                      )
+                      .firstOrNull,
+                ),
+              );
+        final saved = getLayoutParsedParts(
+          details: owner?.layout?.galleryDetails,
+          hasPremium: ref.watch(hasPremiumLayoutProvider),
+        )?.where(available.contains).toSet();
+        final parts = saved == null || saved.isEmpty ? available : saved;
+        final page = buildPage(
+          includePrepared: canPrepare,
+          galleryAccess: access,
+          galleryParts: parts,
+        );
+        if (access == null || !access.accepts(groupEntry.contentReference)) {
+          return page;
+        }
+        return NhentaiRelatedGalleryWindow(
+          access: access,
+          galleryId: nhentaiIdFromReference(groupEntry.contentReference),
+          cache: _relatedGalleries,
+          prepare:
+              automaticLoading &&
+              NavigationActivity.of(context) &&
+              parts.contains(DetailsPart.galleryRelated),
+          child: page,
+        );
       },
     );
   }
@@ -1118,15 +1224,36 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
       fallbackConfig: widget.fallbackConfig,
       builder: (context, ref, presentation) {
         final config = presentation.effectiveConfig;
-        final resolver = ref.watch(mediaUrlResolverProvider(config.auth));
+        final presentedPost = presentation.context.post;
+        final isLocal = presentedPost.booruData is LocalMediaPostData;
+        if (isLocal && details.controller.postAtPage(index) != presentedPost) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted || !mounted) return;
+            final previous = details.controller.postAtPage(index);
+            if (previous != null &&
+                previous != presentedPost &&
+                postViewerIdentity(previous) ==
+                    postViewerIdentity(presentedPost)) {
+              details.controller.replacePost(index, presentedPost);
+            }
+          });
+        }
+        final resolver = isLocal
+            ? null
+            : ref.watch(mediaUrlResolverProvider(config.auth));
+        final engine = presentation.context.presentation;
         return PostDetailsItem<Post>(
           index: index,
-          post: post,
+          post: presentedPost,
           posts: details.posts,
           transformController: _transformController,
           isInitPageListenable: _isInitPage,
           authConfig: config.auth,
           viewerConfig: config.viewer,
+          detailsImageBuilder: engine is TypedBooruPostPresentation
+              ? engine.detailsImageBuilder
+              : null,
+          presentationConfig: presentation.config,
           gestureConfig: config.postGestures,
           imageCacheManager: null,
           onDisplayed: widget.onEntryDisplayed == null
@@ -1136,15 +1263,30 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
                   if (entry != null) widget.onEntryDisplayed!(entry);
                 },
           detailsController: details.controller,
+          mediaWrapper: widget.mediaWrapper,
           imageUrlBuilder: (post) =>
-              resolver.resolveMediaUrl(post, config.viewer),
+              resolver?.resolveMediaUrl(post, config.viewer) ?? '',
           mediaAspectRatioBuilder: (post) =>
-              resolver.resolveMediaAspectRatio(post, config.viewer),
+              resolver?.resolveMediaAspectRatio(post, config.viewer),
           videoAspectRatioBuilder: (post) =>
-              resolver.resolveVideoAspectRatio(post, config.viewer),
+              resolver?.resolveVideoAspectRatio(post, config.viewer),
         );
       },
     );
+  }
+
+  PostDetailsUIBuilder _detailsUi(PostPagePresentation presentation) {
+    final post = presentation.context.post;
+    if (post.booruData case LocalMediaPostData(:final reference)) {
+      return localMediaDetailsUi(reference);
+    }
+    return presentation.usesGenericPresentation
+        ? widget.fallbackUiBuilderDecorator?.call(
+                _genericPostDetailsUiBuilder,
+                post,
+              ) ??
+              _genericPostDetailsUiBuilder
+        : presentation.context.presentation.detailsBuilder(post);
   }
 
   Widget _buildViewer(
@@ -1161,8 +1303,12 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     final viewer = config.viewer;
     final layout = config.layout;
     final gestures = config.postGestures;
-    final booruRepo = ref.watch(booruRepoProvider(auth));
     final currentPost = currentPresentation.context.post;
+    final local = switch (currentPost.booruData) {
+      final LocalMediaPostData data => data,
+      _ => null,
+    };
+    final booruRepo = local == null ? ref.watch(booruRepoProvider(auth)) : null;
     final currentIndex = controller.currentPage.value;
     final fallbackReason =
         _fallbackReasons[currentIndex] ?? currentPresentation.fallbackReason;
@@ -1203,14 +1349,6 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     }
     final hideWarning =
         startAutomaticRecovery || _recovering.contains(currentIndex);
-    final uiBuilder = currentPresentation.usesGenericPresentation
-        ? widget.fallbackUiBuilderDecorator?.call(
-                _genericPostDetailsUiBuilder,
-                currentPost,
-              ) ??
-              _genericPostDetailsUiBuilder
-        : currentPresentation.context.presentation.detailsBuilder(currentPost);
-
     final scaffold = PostDetailsPageScaffold<Post>(
       key: _viewerScaffoldKey,
       sequence: widget.sequence,
@@ -1232,7 +1370,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
       onLoadMoreNext: widget.onLoadMoreNext,
       onPageChanged: widget.onPageChanged,
       postGestureHandlerBuilder: booruRepo?.handlePostGesture,
-      uiBuilder: uiBuilder,
+      uiBuilder: _detailsUi(currentPresentation),
       gestureConfig: gestures,
       layoutConfig: layout,
       viewerWarning: currentPresentation.usesGenericPresentation && !hideWarning
@@ -1249,20 +1387,22 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
                     ),
             )
           : null,
-      actions: defaultActions(
-        note: currentPresentation.usesGenericPresentation
-            ? null
-            : NoteActionButtonWithProvider(
-                currentPost: controller.currentPost,
-                config: auth,
+      actions: local != null
+          ? const []
+          : defaultActions(
+              note: currentPresentation.usesGenericPresentation
+                  ? null
+                  : NoteActionButtonWithProvider(
+                      currentPost: controller.currentPost,
+                      config: auth,
+                    ),
+              fallbackMoreButton: DefaultFallbackBackupMoreButton<Post>(
+                layoutConfig: layout,
+                controller: controller,
+                authConfig: auth,
+                viewerConfig: viewer,
               ),
-        fallbackMoreButton: DefaultFallbackBackupMoreButton<Post>(
-          layoutConfig: layout,
-          controller: controller,
-          authConfig: auth,
-          viewerConfig: viewer,
-        ),
-      ),
+            ),
       itemBuilder: (context, index) {
         if (widget.sequence != null && widget.sequence!.postAt(index) == null) {
           return _entryItem(context, index);
@@ -1285,7 +1425,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
       post: post,
       viewerConfig: viewer,
       authConfig: auth,
-      enabled: !currentPresentation.usesGenericPresentation,
+      enabled: local == null && !currentPresentation.usesGenericPresentation,
       child: Stack(
         children: [
           scaffold,
@@ -1435,7 +1575,7 @@ class _GroupSummaryTags extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final entry = GroupViewerScope.maybeEntryOf(context);
-    if (entry == null) {
+    if (entry == null || entry.contentReference.engine == BooruType.nhentai) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
     final state = ref.watch(mediaGroupProvider(entry));
@@ -1461,7 +1601,7 @@ class _GroupSummaryTags extends ConsumerWidget {
               runSpacing: 4,
               children: [
                 for (final tag in tags.values)
-                  if ((tag.displayName ?? tag.name) case final name?
+                  if (tag.displayName ?? tag.name case final name?
                       when name.isNotEmpty)
                     KurumiCompactChip(label: name),
               ],

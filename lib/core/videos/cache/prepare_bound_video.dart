@@ -21,6 +21,7 @@ Future<PreparedBoundVideo> prepareBoundVideo({
   required CancelToken cancellation,
   required int? fileSize,
   VideoCacheManager? cache,
+  void Function(CompletedMediaTransfer)? onTransfer,
 }) async {
   bool current() => !cancellation.isCancelled && isCurrent();
   if (!current()) throw StateError('Video access revoked');
@@ -43,6 +44,11 @@ Future<PreparedBoundVideo> prepareBoundVideo({
         await lease.release();
         throw StateError('Video access revoked');
       }
+      try {
+        if (lease.transfer case final transfer?) onTransfer?.call(transfer);
+      } on Object {
+        // Recording optional media facts does not affect playback or its lease.
+      }
       return (
         source: CachedVideoSource(filePath: lease.path, originalUrl: url),
         release: lease.release,
@@ -59,6 +65,7 @@ Future<PreparedBoundVideo> prepareBoundVideo({
     headers: headers,
     isCurrent: current,
     cancellation: cancellation,
+    onTransfer: onTransfer,
   );
   if (!current()) {
     await stream.close();

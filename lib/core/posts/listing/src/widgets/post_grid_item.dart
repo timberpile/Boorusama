@@ -10,6 +10,8 @@ import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
+import '../../../../local_media/local_media_reference.dart';
+import '../../../../local_media/local_media_thumbnail.dart';
 import '../../../../boorus/engine/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../content/content_media_access.dart';
@@ -73,6 +75,7 @@ final class PostGridItemAdditions {
     this.disablePostInteraction = false,
     this.hideScore = false,
     this.imageAspectRatio,
+    this.title,
   });
 
   static const empty = PostGridItemAdditions();
@@ -83,6 +86,7 @@ final class PostGridItemAdditions {
   final bool disablePostInteraction;
   final bool hideScore;
   final double? imageAspectRatio;
+  final String? title;
 }
 
 class PostGridItem extends ConsumerWidget {
@@ -106,6 +110,7 @@ class PostGridItem extends ConsumerWidget {
     this.additions,
     this.disablePostInteraction,
     this.selectionEnabled = true,
+    this.showRelatedBadge = true,
   });
 
   final Post post;
@@ -113,6 +118,7 @@ class PostGridItem extends ConsumerWidget {
   final bool useHero;
   final bool multiSelectEnabled;
   final bool selectionEnabled;
+  final bool showRelatedBadge;
   final BooruConfigAuth config;
   final ValueChanged<GridThumbnailMedia>? onTap;
   final AutoScrollOptions? autoScrollOptions;
@@ -129,11 +135,14 @@ class PostGridItem extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final access = watchContentMediaAccess(
-      ref,
-      imageConfig ?? config,
-      post: post,
-    );
+    final local = post.booruData is LocalMediaPostData;
+    final access = local
+        ? (allowed: true, key: null, context: null)
+        : watchContentMediaAccess(
+            ref,
+            imageConfig ?? config,
+            post: post,
+          );
     if (!access.allowed) return const KurumiImagePlaceholder();
     final publicSource = (imageConfig ?? config).anonymousReadScope?.source;
     bool safeMedia(String url) {
@@ -253,7 +262,11 @@ class PostGridItem extends ConsumerWidget {
         aspectRatio: resolvedMedia.aspectRatio,
       );
     }
-    final resolvedAdditions = additions ?? _resolveAdditions(context, ref);
+    final resolvedAdditions =
+        additions ??
+        (local
+            ? const PostGridItemAdditions(hideScore: true)
+            : _resolveAdditions(context, ref));
     final media = switch (resolvedAdditions.imageAspectRatio) {
       final aspectRatio? => GridThumbnailMedia(
         url: resolvedMedia.url,
@@ -274,6 +287,7 @@ class PostGridItem extends ConsumerWidget {
     )) {
       (true, _, _) => null,
       (false, final Widget quickAction, _) => quickAction,
+      _ when local => null,
       _ => DefaultImagePreviewQuickActions(
         post: post,
         config: config,
@@ -303,6 +317,8 @@ class PostGridItem extends ConsumerWidget {
       index: index,
       config: config,
       multiSelectEnabled: multiSelectEnabled,
+      selectionEnabled: selectionEnabled,
+      showRelatedBadge: showRelatedBadge,
       onTap:
           (disablePostInteraction ?? resolvedAdditions.disablePostInteraction)
           ? null
@@ -310,6 +326,7 @@ class PostGridItem extends ConsumerWidget {
       quickActionButton: effectiveQuickAction,
       autoScrollOptions: autoScrollOptions,
       score: resolvedAdditions.hideScore ? null : post.score,
+      title: resolvedAdditions.title,
       image: image,
       leadingIcons: leadingIcons,
       blockOverlay: effectiveBlockOverlay,
@@ -385,10 +402,12 @@ class PostGridImage extends ConsumerWidget {
     this.cachedImageBytes,
     this.cachedImageAccessKey,
     this.post,
+    this.decodeAtLayoutSize = false,
   });
 
   final GridThumbnailMedia media;
   final Post? post;
+  final bool decodeAtLayoutSize;
   final BorderRadius? borderRadius;
   final bool? forceCover;
   final BoxFit? fit;
@@ -399,6 +418,16 @@ class PostGridImage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (post?.booruData case LocalMediaPostData(:final reference)) {
+      return AspectRatio(
+        aspectRatio: media.aspectRatio ?? 1,
+        child: LocalMediaThumbnail(
+          reference: reference,
+          animateGif: true,
+          fit: this.fit ?? BoxFit.cover,
+        ),
+      );
+    }
     final access = watchContentMediaAccess(ref, config, post: post);
     if (!access.allowed) return const KurumiImagePlaceholder();
     final imageBorderRadius = ref.watch(
@@ -415,10 +444,21 @@ class PostGridImage extends ConsumerWidget {
         (imageListType == ImageListType.classic ? BoxFit.contain : null);
     Widget normal(String url, {bool fallback = false}) => BooruImage(
       config: config,
+      decodeAtLayoutSize: decodeAtLayoutSize,
+      imageWidth: decodeAtLayoutSize ? post?.width : null,
+      imageHeight: decodeAtLayoutSize ? post?.height : null,
       aspectRatio: media.aspectRatio,
       imageUrl: url,
       fallbackUrl: fallback ? null : media.fallbackUrl,
       fallbackUrls: fallback ? const [] : media.fallbackUrls,
+      retainThumbnailOnUpgradeFailure:
+          !fallback &&
+          !media.probeImageFormats &&
+          cachedImageBytes == null &&
+          media.fallbackUrls.isEmpty &&
+          (media.fallbackUrl?.isNotEmpty ?? false) &&
+          media.fallbackUrl == media.placeholderUrl &&
+          media.fallbackUrl != url,
       borderRadius: borderRadius,
       forceCover: cover,
       fit: fit,
@@ -442,29 +482,43 @@ class PostGridImage extends ConsumerWidget {
         ref.watch(
           imageListingSettingsProvider.select((v) => v.imageGridAspectRatio),
         );
-    return BooruImageCandidates(
-      config: config,
-      urls: [media.url, ...media.fallbackUrls],
-      imageCacheManager: imageCacheManager,
-      placeholder: placeholder,
-      builder: (provider) {
-        // Preserve grid sizing while reusing the already decoded provider.
-        // Going through a second network provider would repeat decoding.
-        final image = LayoutBuilder(
-          builder: (context, constraints) => ExtendedImage(
-            image: provider,
-            width: constraints.maxWidth.roundToDouble(),
-            height: constraints.maxHeight.roundToDouble(),
-            fit: fit ?? (cover ? BoxFit.cover : BoxFit.contain),
-            borderRadius: borderRadius,
-            placeholderWidget: placeholder,
-            errorWidget: placeholder,
-          ),
+    Widget candidates(({int? width, int? height})? size) =>
+        BooruImageCandidates(
+          decodeSize: size,
+          config: config,
+          urls: [media.url, ...media.fallbackUrls],
+          imageCacheManager: imageCacheManager,
+          placeholder: placeholder,
+          builder: (provider) {
+            // Preserve grid sizing while reusing the already decoded provider.
+            // Going through a second network provider would repeat decoding.
+            final image = LayoutBuilder(
+              builder: (context, constraints) => ExtendedImage(
+                image: provider,
+                width: constraints.maxWidth.roundToDouble(),
+                height: constraints.maxHeight.roundToDouble(),
+                fit: fit ?? (cover ? BoxFit.cover : BoxFit.contain),
+                borderRadius: borderRadius,
+                placeholderWidget: placeholder,
+                errorWidget: placeholder,
+              ),
+            );
+            return cover || fit == BoxFit.contain || ratio == null
+                ? image
+                : AspectRatio(aspectRatio: ratio, child: image);
+          },
         );
-        return cover || fit == BoxFit.contain || ratio == null
-            ? image
-            : AspectRatio(aspectRatio: ratio, child: image);
-      },
+    if (!decodeAtLayoutSize) return candidates(null);
+    return LayoutBuilder(
+      builder: (context, constraints) => candidates(
+        layoutDecodeSize(
+          layout: constraints.biggest,
+          pixelRatio: MediaQuery.devicePixelRatioOf(context),
+          fit: fit ?? (cover ? BoxFit.cover : BoxFit.contain),
+          imageWidth: post?.width,
+          imageHeight: post?.height,
+        ),
+      ),
     );
   }
 }

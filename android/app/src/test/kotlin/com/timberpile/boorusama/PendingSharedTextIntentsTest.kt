@@ -10,6 +10,7 @@ class PendingSharedTextIntentsTest {
     fun `shares arriving before Dart listens are replayed once in delivery order`() {
         val delivered = mutableListOf<String>()
         val buffer = PendingSharedTextIntents<String> { delivered.add(it) }
+        buffer.attach()
         assertTrue(buffer.enqueueIfWaiting("first"))
         assertTrue(buffer.enqueueIfWaiting("second"))
         assertTrue(delivered.isEmpty())
@@ -23,6 +24,7 @@ class PendingSharedTextIntentsTest {
     fun `a detached receiver holds new shares until its replacement listens`() {
         val delivered = mutableListOf<String>()
         val buffer = PendingSharedTextIntents<String> { delivered.add(it) }
+        buffer.attach()
         buffer.resume()
         buffer.pause()
         assertTrue(buffer.enqueueIfWaiting("next"))
@@ -32,12 +34,16 @@ class PendingSharedTextIntentsTest {
     }
 
     @Test
-    fun `destroying the activity discards its undelivered shares`() {
+    fun `replacing the activity retains Dart readiness and buffered shares`() {
         val delivered = mutableListOf<String>()
         val buffer = PendingSharedTextIntents<String> { delivered.add(it) }
-        buffer.enqueueIfWaiting("old activity")
-        buffer.clear()
+        buffer.attach()
+        assertTrue(buffer.enqueueIfWaiting("first"))
+        buffer.detach()
         buffer.resume()
         assertTrue(delivered.isEmpty())
+        buffer.attach()
+        assertEquals(listOf("first"), delivered)
+        assertFalse(buffer.enqueueIfWaiting("warm"))
     }
 }

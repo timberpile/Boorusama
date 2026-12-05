@@ -34,6 +34,7 @@ class DownloadActivity extends Equatable {
     this.startedAt,
     this.completedAt,
     this.completionSource,
+    this.ownsCompletionNotification = false,
   });
 
   final String id;
@@ -48,6 +49,7 @@ class DownloadActivity extends Equatable {
   final DateTime? startedAt;
   final DateTime? completedAt;
   final DownloadCompletionSource? completionSource;
+  final bool ownsCompletionNotification;
 
   bool get isTerminal => switch (phase) {
     DownloadActivityPhase.completed ||
@@ -71,5 +73,6 @@ class DownloadActivity extends Equatable {
     startedAt,
     completedAt,
     completionSource,
+    ownsCompletionNotification,
   ];
 }

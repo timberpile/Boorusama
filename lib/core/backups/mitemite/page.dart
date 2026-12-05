@@ -18,11 +18,14 @@ import '../../bookmarks/src/routes/route_utils.dart';
 import '../../bookmarks/src/types/bookmark_library_state.dart';
 import '../../bookmarks/src/types/bookmark_group_tree.dart';
 import '../../bookmarks/src/types/bookmark_view.dart';
+import '../export_import/import/import_flow_page.dart';
 import 'actions.dart';
+import 'bookmark_subscription_progress.dart';
 import 'catalog.dart';
 import 'local_events.dart';
 import 'protocol.dart';
 import 'providers.dart';
+import 'receive_units.dart';
 import 'service.dart';
 import 'following_actions.dart';
 import 'location_subtitle.dart';
@@ -36,25 +39,165 @@ export 'actions.dart'
         syncRemovalMessage,
         publishBookmarkGroup;
 
+class MiteMiteHeaderActions extends ConsumerWidget {
+  const MiteMiteHeaderActions({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final service = ref.watch(currentMiteMiteServiceProvider);
+    if (service == null) return const SizedBox.shrink();
+
+    final state = ref.watch(
+      miteMiteChangesProvider.select(
+        (_) => (
+          enabled: service.enabled,
+          canToggle: !service.isActionPending('enabled'),
+          canSync:
+              service.cleanupPending || (service.configured && service.enabled),
+          reconciling: service.isReconciling,
+        ),
+      ),
+    );
+    final t = context.t.mitemite;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Tooltip(
+          message: t.sync_enabled,
+          child: Semantics(
+            label: t.sync_enabled,
+            child: Switch(
+              value: state.enabled,
+              onChanged: state.canToggle
+                  ? (enabled) =>
+                        changeMiteMiteEnabled(context, service, enabled)
+                  : null,
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: t.sync_now,
+          icon: state.reconciling
+              ? SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    semanticsLabel: t.working,
+                  ),
+                )
+              : const Icon(Icons.sync),
+          onPressed: state.canSync
+              ? () =>
+                    runCurrentSyncAction(context, service, service.synchronize)
+              : null,
+        ),
+      ],
+    );
+  }
+}
+
+class _MiteMiteSyncStatus extends StatelessWidget {
+  const _MiteMiteSyncStatus({required this.service});
+
+  final MiteMiteService service;
+
+  @override
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<MiteMiteSyncProgress?>(
+        valueListenable: service.syncProgress,
+        builder: (context, progress, _) {
+          if (progress == null) return const SizedBox.shrink();
+          final t = context.t.mitemite.sync_progress;
+          final (:phase, :completed, :total, :bookmarkProgress) = progress;
+          final label = switch (phase) {
+            MiteMiteSyncPhase.starting => t.starting,
+            MiteMiteSyncPhase.checkingStorage => t.checking_storage,
+            MiteMiteSyncPhase.cleaningUp => t.cleaning_up,
+            MiteMiteSyncPhase.publishing => t.publishing,
+            MiteMiteSyncPhase.finalizingPublication => t.finalizing_publication,
+            MiteMiteSyncPhase.findingDevices => t.finding_devices,
+            MiteMiteSyncPhase.checkingDevice => t.checking_device,
+            MiteMiteSyncPhase.receivingBookmarks => t.receiving_bookmarks,
+            MiteMiteSyncPhase.receivingFollowing => t.receiving_following,
+            MiteMiteSyncPhase.finishing => t.finishing,
+          };
+          final hasTotal = total != null && total > 0;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Semantics(liveRegion: true, child: Text(label)),
+                const SizedBox(height: 8),
+                if (bookmarkProgress == null)
+                  LinearProgressIndicator(
+                    value: hasTotal ? completed / total : null,
+                  )
+                else
+                  ImportProgressIndicator(
+                    progress: bookmarkProgress.total == 0
+                        ? (
+                            phase: bookmarkProgress.phase,
+                            completed: 0,
+                            total: null,
+                          )
+                        : bookmarkProgress,
+                  ),
+                if (hasTotal) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    phase == MiteMiteSyncPhase.publishing
+                        ? t.collections_checked(
+                            completed: completed,
+                            total: total,
+                          )
+                        : t.devices_checked(completed: completed, total: total),
+                    textAlign: TextAlign.end,
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      );
+}
+
 /// All management surfaces observe the same service and durable library. No
 /// screen-local Subscribe toggle can claim a write that has not committed.
 class MiteMitePage extends ConsumerWidget {
-  const MiteMitePage({this.section, this.focusPublisher, super.key});
+  const MiteMitePage({
+    this.section,
+    this.focusPublisher,
+    this.embedded = false,
+    super.key,
+  });
   final String? section;
   final String? focusPublisher;
+  final bool embedded;
+
+  Widget _frame(String title, Widget body) => embedded
+      ? body
+      : Scaffold(
+          appBar: KurumiAppBar(
+            title: Text(title),
+            actions: [if (section == null) const MiteMiteHeaderActions()],
+          ),
+          body: body,
+        );
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => ref
       .watch(miteMiteServiceProvider)
       .unwrapPrevious()
       .when(
-        loading: () => Scaffold(
-          appBar: KurumiAppBar(title: Text(context.t.mitemite.title)),
-          body: const Center(child: CircularProgressIndicator()),
+        loading: () => _frame(
+          context.t.mitemite.title,
+          const Center(child: CircularProgressIndicator()),
         ),
-        error: (error, _) => Scaffold(
-          appBar: KurumiAppBar(title: Text(context.t.mitemite.title)),
-          body: Center(child: Text(syncErrorMessage(context, error))),
+        error: (error, _) => _frame(
+          context.t.mitemite.title,
+          Center(child: Text(syncErrorMessage(context, error))),
         ),
         data: (service) {
           ref.watch(miteMiteManagementViewProvider(section));
@@ -66,8 +209,9 @@ class MiteMitePage extends ConsumerWidget {
             final pinned = service.gate.approvedKey(device.id);
             if (pinned == null ||
                 syncDigest(pinned) != device.fingerprint ||
-                device.catalog?.publicationRoots == null)
+                device.catalog?.publicationRoots == null) {
               continue;
+            }
             pinnedFingerprints[device.id] = device.fingerprint;
             offered.addAll(
               device.catalog!.offeredEntries.map((entry) => entry.id),
@@ -111,6 +255,14 @@ class MiteMitePage extends ConsumerWidget {
 
   Widget _page(BuildContext context, WidgetRef ref, MiteMiteService service) {
     final t = context.t.mitemite;
+    final canChangeDailyCheck =
+        service.enabled &&
+        service.configured &&
+        !service.isActionPending('backgroundSync');
+    final dailyCheckTime = TimeOfDay(
+      hour: service.dailyBackgroundSyncMinute ~/ 60,
+      minute: service.dailyBackgroundSyncMinute % 60,
+    );
     var library = ref.watch(bookmarkProvider).valueOrNull;
     final committed = service.receiverMirrors;
     if (library != null &&
@@ -153,8 +305,13 @@ class MiteMitePage extends ConsumerWidget {
           title: Text(t.maintenance_pending),
           subtitle: Text(t.maintenance_pending_detail),
           trailing: TextButton(
-            onPressed: () =>
-                runCurrentSyncAction(context, service, service.synchronize),
+            onPressed: service.enabled
+                ? () => runCurrentSyncAction(
+                    context,
+                    service,
+                    service.synchronize,
+                  )
+                : null,
             child: Text(context.t.generic.action.retry),
           ),
         ),
@@ -208,16 +365,34 @@ class MiteMitePage extends ConsumerWidget {
                   await chooseSyncFolder(context, ref, service);
                 }),
         ),
-        if (service.failure case final failure?)
+        if (service.cleanupPending)
           ListTile(
             leading: const Icon(Icons.sync_problem),
-            title: Text(syncErrorMessage(context, failure)),
-          )
-        else if (service.followingFailure != null ||
+            title: Text(t.cleanup_pending),
+          ),
+        if (service.failure != null ||
+            service.followingFailure != null ||
             service.deviceFailures.isNotEmpty)
           ListTile(
             leading: const Icon(Icons.sync_problem),
-            title: Text(t.partial),
+            title: Text(
+              switch (service.failure) {
+                final Object failure => syncErrorMessage(context, failure),
+                null => t.partial,
+              },
+            ),
+            subtitle:
+                service.failure == null ||
+                    service.failure is SyncPartialReceiveFailure
+                ? Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton(
+                      onPressed: () =>
+                          _showPartialSyncDetails(context, service),
+                      child: Text(t.view_error_details),
+                    ),
+                  )
+                : null,
           ),
         ListTile(
           title: Text(t.local_identity),
@@ -274,13 +449,54 @@ class MiteMitePage extends ConsumerWidget {
         KurumiSwitchListTile(
           title: Text(t.notifications_label),
           value: service.discoveryNotifications,
-          onChanged: service.isActionPending('notifications')
+          onChanged:
+              !service.enabled || service.isActionPending('notifications')
               ? null
-              : (enabled) => runSyncAction(
+              : (enabled) => runCurrentSyncAction(
                   context,
+                  service,
                   () => service.setDiscoveryNotifications(enabled),
                 ),
         ),
+        if (service.supportsDailyBackgroundSync) ...[
+          KurumiSwitchListTile(
+            title: Text(t.daily_background_sync),
+            value: service.dailyBackgroundSync,
+            onChanged: canChangeDailyCheck
+                ? (enabled) => runCurrentSyncAction(
+                    context,
+                    service,
+                    () => service.setDailyBackgroundSync(enabled),
+                  )
+                : null,
+          ),
+          if (service.dailyBackgroundSync)
+            ListTile(
+              title: Text(t.daily_check_time),
+              trailing: Text(dailyCheckTime.format(context)),
+              onTap: canChangeDailyCheck
+                  ? () async {
+                      final time = await showTimePicker(
+                        context: context,
+                        initialTime: dailyCheckTime,
+                        helpText: t.daily_check_time,
+                      );
+                      if (time == null ||
+                          !context.mounted ||
+                          !service.backgroundSyncEnabled) {
+                        return;
+                      }
+                      await runCurrentSyncAction(
+                        context,
+                        service,
+                        () => service.setDailyBackgroundSyncMinute(
+                          time.hour * 60 + time.minute,
+                        ),
+                      );
+                    }
+                  : null,
+            ),
+        ],
         if (service.outgoingFailure != null)
           ListTile(
             leading: const Icon(Icons.upload),
@@ -357,34 +573,21 @@ class MiteMitePage extends ConsumerWidget {
     } else {
       children.addAll(_activity(context, ref, service, library));
     }
-    return Scaffold(
-      appBar: KurumiAppBar(
-        title: Text(title),
-        actions: [
-          if (section == null)
-            IconButton(
-              tooltip: t.sync_now,
-              icon: service.isReconciling
-                  ? SizedBox.square(
-                      dimension: 24,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        semanticsLabel: t.working,
-                      ),
-                    )
-                  : const Icon(Icons.sync),
-              onPressed: !service.configured
-                  ? null
-                  : () => runCurrentSyncAction(
-                      context,
-                      service,
-                      service.synchronize,
-                    ),
-            ),
-        ],
-      ),
-      body: SafeArea(
-        child: ListView(padding: const EdgeInsets.all(12), children: children),
+    final list = ListView(
+      padding: const EdgeInsets.all(12),
+      children: children,
+    );
+    return _frame(
+      title,
+      SafeArea(
+        child: section == null
+            ? Column(
+                children: [
+                  _MiteMiteSyncStatus(service: service),
+                  Expanded(child: list),
+                ],
+              )
+            : list,
       ),
     );
   }
@@ -402,8 +605,9 @@ class MiteMitePage extends ConsumerWidget {
     final tree = BookmarkGroupTree(local);
     final rows = <Widget>[];
     if (service.publishedRoots.isEmpty &&
-        service.publishedFollowingRoots.isEmpty)
+        service.publishedFollowingRoots.isEmpty) {
       rows.add(ListTile(title: Text(t.empty_publication)));
+    }
     // Only direct rules are managed here. Covered children stay in the payload
     // tree, not as misleading, separately published top-level rows.
     for (final source in service.publishedRoots.toList()..sort()) {
@@ -487,8 +691,9 @@ class MiteMitePage extends ConsumerWidget {
         ),
       );
     }
-    if (service.outgoingFailure != null)
+    if (service.outgoingFailure != null) {
       rows.add(ListTile(title: Text(t.publication_pending)));
+    }
     return rows;
   }
 
@@ -539,15 +744,17 @@ class MiteMitePage extends ConsumerWidget {
       ...?service.receiverFollowing?.mirrors.subscriptions.keys,
       ...service.deviceFailures.keys,
     }.difference(visibleIds);
-    if (visibleIds.isEmpty && offline.isEmpty)
+    if (visibleIds.isEmpty && offline.isEmpty) {
       rows.add(ListTile(title: Text(t.empty_devices)));
+    }
     final devices = service.devices.toList();
-    if (focusPublisher != null)
+    if (focusPublisher != null) {
       devices.sort(
         (a, b) => (a.id == focusPublisher ? 0 : 1).compareTo(
           b.id == focusPublisher ? 0 : 1,
         ),
       );
+    }
     for (final device in devices) {
       final approved = service.gate.approvedKey(device.id) != null;
       final alias = library?.mirrors.aliases[device.id];
@@ -562,8 +769,9 @@ class MiteMitePage extends ConsumerWidget {
           trailing: approved
               ? null
               : TextButton(
-                  child: Text(t.trust),
-                  onPressed: service.isActionPending('trust:${device.id}')
+                  onPressed:
+                      !service.enabled ||
+                          service.isActionPending('trust:${device.id}')
                       ? null
                       : () => runCurrentSyncAction(context, service, () async {
                           if (await confirmSyncAction(
@@ -576,6 +784,7 @@ class MiteMitePage extends ConsumerWidget {
                             await service.approve(device);
                           }
                         }),
+                  child: Text(t.trust),
                 ),
         ),
       ];
@@ -671,14 +880,13 @@ class MiteMitePage extends ConsumerWidget {
             );
           }
         }
-        if (!subscriptions)
+        if (!subscriptions) {
           children.add(
             Wrap(
               alignment: WrapAlignment.end,
               spacing: 8,
               children: [
                 TextButton(
-                  child: Text(context.t.generic.action.edit),
                   onPressed: service.isActionPending('alias:${device.id}')
                       ? null
                       : () async {
@@ -693,24 +901,27 @@ class MiteMitePage extends ConsumerWidget {
                             ),
                           );
                         },
+                  child: Text(context.t.generic.action.edit),
                 ),
                 TextButton(
-                  child: Text(t.forget),
                   onPressed:
                       service.isActionPending('forget:${device.id}') ||
                           library == null
                       ? null
                       : () => _forget(context, service, library, device.id),
+                  child: Text(t.forget),
                 ),
               ],
             ),
           );
+        }
       } else {
         children.add(ListTile(title: Text(t.not_trusted)));
       }
       final error = service.deviceFailures[device.id];
-      if (error != null)
+      if (error != null) {
         children.add(ListTile(title: Text(syncErrorMessage(context, error))));
+      }
       rows.add(
         Card(
           key: ValueKey('sync-device:${device.id}'),
@@ -742,10 +953,10 @@ class MiteMitePage extends ConsumerWidget {
                           false)
               ? null
               : TextButton(
-                  child: Text(t.forget),
                   onPressed: service.isActionPending('forget:$publisher')
                       ? null
                       : () => _forget(context, service, library, publisher),
+                  child: Text(t.forget),
                 ),
         ),
       );
@@ -830,21 +1041,21 @@ class MiteMitePage extends ConsumerWidget {
     bool isNew = false,
   }) {
     final t = context.t.mitemite;
-    final pending = service.isSubscriptionPending(
-      SyncCollectionId(publisher: publisher, kind: sourceKind, source: source),
+    final collection = SyncCollectionId(
+      publisher: publisher,
+      kind: sourceKind,
+      source: source,
     );
+    final pending = service.isSubscriptionPending(collection);
+    final activeImport = service.bookmarkImports[collection];
+    final operation = activeImport?.waitingForProjection ?? false
+        ? null
+        : activeImport;
     final button = TextButton(
-      child: Text(
-        pending
-            ? t.working
-            : subscribed
-            ? t.unsubscribe
-            : t.subscribe,
-      ),
       onPressed:
           pending ||
               library == null ||
-              (!subscribed && !offered) ||
+              (!subscribed && (!offered || !service.enabled)) ||
               (sourceKind == 'following_topics' &&
                   service.followingStore == null)
           ? null
@@ -875,9 +1086,16 @@ class MiteMitePage extends ConsumerWidget {
               } else {
                 // The service unions additions under its operation lock; no
                 // stale full root set is round-tripped from this screen.
-                await service.subscribe(publisher, {source});
+                await service.importBookmarkSubscription(collection);
               }
             }),
+      child: Text(
+        pending
+            ? t.working
+            : subscribed
+            ? t.unsubscribe
+            : t.subscribe,
+      ),
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -901,10 +1119,12 @@ class MiteMitePage extends ConsumerWidget {
                 ),
             ],
           ),
-          subtitle: narrow
+          subtitle: operation != null
+              ? BookmarkSubscriptionProgress(operation: operation)
+              : narrow
               ? Align(alignment: AlignmentDirectional.centerEnd, child: button)
               : null,
-          trailing: narrow ? null : button,
+          trailing: narrow || operation != null ? null : button,
         );
       },
     );
@@ -1042,4 +1262,80 @@ class MiteMitePage extends ConsumerWidget {
         ),
     ];
   }
+}
+
+Future<void> _showPartialSyncDetails(
+  BuildContext context,
+  MiteMiteService service,
+) async {
+  final t = context.t;
+  final details = [
+    if (service.failure case final SyncPartialReceiveFailure failure)
+      _syncErrorDetails(failure),
+    if (service.followingFailure case final failure?)
+      '${t.mitemite.following_category}\n${_syncErrorDetails(failure)}',
+    for (final MapEntry(key: publisher, value: failure)
+        in service.deviceFailures.entries)
+      '${t.mitemite.device_id} $publisher\n${_syncErrorDetails(failure)}',
+  ].join('\n\n');
+  if (details.isEmpty) return;
+
+  await showDialog<void>(
+    context: context,
+    builder: (context) => KurumiDialog(
+      screenInset: 16,
+      semanticLabel: t.mitemite.error_details,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            t.mitemite.error_details,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 16),
+          Flexible(
+            child: SingleChildScrollView(child: SelectableText(details)),
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(t.generic.done),
+              ),
+              FilledButton.icon(
+                onPressed: () =>
+                    Clipboard.setData(ClipboardData(text: details)),
+                icon: const Icon(Icons.copy),
+                label: Text(t.post.action.copy),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+String _syncErrorDetails(Object error) {
+  if (error case SyncPartialReceiveFailure(
+    :final sourceKind,
+    :final failures,
+  )) {
+    return [
+      sourceKind,
+      for (final MapEntry(key: source, value: failure) in failures.entries)
+        '$source\n${_syncErrorDetails(failure)}',
+    ].join('\n');
+  }
+  if (error case FormatException(:final message, :final offset)) {
+    // FormatException.toString can include the original shared document.
+    final location = offset == null ? '' : ' (at offset $offset)';
+    return '${error.runtimeType}: $message$location';
+  }
+  return error.toString();
 }

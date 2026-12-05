@@ -1,12 +1,15 @@
 // Package imports:
 import 'package:flutter_html/flutter_html.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:i18n/i18n.dart';
 import 'package:intl/intl.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../foundation/html.dart';
+import '../../../boorus/rule34video/search/query.dart';
+import '../../boorus/booru/types.dart';
 import '../../configs/config/types.dart';
 import '../../tags/autocompletes/types.dart';
 import '../../tags/metatag/providers.dart';
@@ -22,6 +25,7 @@ class TagSuggestionItem extends StatelessWidget {
     required this.textColor,
     required this.showCount,
     required this.metatagExtractor,
+    this.categoryLabel,
     super.key,
   });
 
@@ -32,6 +36,7 @@ class TagSuggestionItem extends StatelessWidget {
   final Color? textColor;
   final bool showCount;
   final MetatagExtractor? metatagExtractor;
+  final String? categoryLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -52,7 +57,24 @@ class TagSuggestionItem extends StatelessWidget {
         child: Row(
           children: [
             Expanded(
-              child: _buildTitle(),
+              child: categoryLabel == null
+                  ? _buildTitle()
+                  : Wrap(
+                      spacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(tag.label, style: TextStyle(color: textColor)),
+                        Text(
+                          categoryLabel!,
+                          style: Kurumi.themeOf(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: Kurumi.themeOf(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
             ),
             if (showCount)
               Container(
@@ -111,6 +133,9 @@ class DefaultTagSuggestionItem extends ConsumerWidget {
         ? ref.watch(tagColorProvider((config, category)))
         : null;
     final metatagExtractor = ref.watch(metatagExtractorProvider(config));
+    final kind = config.booruType == BooruType.rule34video
+        ? Rule34VideoSearchTerm.parse(tag.value)?.kind
+        : null;
 
     return TagSuggestionItem(
       key: ValueKey(tag.value),
@@ -121,6 +146,10 @@ class DefaultTagSuggestionItem extends ConsumerWidget {
       currentQuery: currentQuery,
       textColor: color,
       metatagExtractor: metatagExtractor,
+      categoryLabel: kind == null
+          ? null
+          : context.t['search_options.ext.labels.rule34video_${kind.name}']
+                as String?,
     );
   }
 }

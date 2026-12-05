@@ -23,7 +23,6 @@ import 'package:boorusama/core/comments/widgets.dart';
 import 'package:boorusama/core/configs/config/providers.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/create/create.dart';
-import 'package:boorusama/core/debug/types.dart';
 import 'package:boorusama/core/developer_options/types.dart';
 import 'package:boorusama/core/downloads/downloader/types.dart';
 import 'package:boorusama/core/downloads/filename/types.dart';
@@ -288,7 +287,6 @@ final class FakeBooruBackend {
         configs: effectiveConfigs,
         settings: effectiveSettings,
         developerOptions: DeveloperOptions.defaults,
-        logOptions: LogOptions.defaults,
       ),
       booruDb: booruDb,
       booruRegistry: registry,

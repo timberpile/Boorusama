@@ -1,9 +1,12 @@
+import 'bookmark_subscription_import.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:equatable/equatable.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../foundation/data_mutation_coordinator.dart';
@@ -39,7 +42,10 @@ final miteMiteActivationProvider = StateProvider<bool>(
     if (raw == null) return false;
     try {
       final settings = jsonDecode(raw);
-      return settings is Map<String, dynamic> && settings['location'] is String;
+      return settings is Map<String, dynamic> &&
+          (settings['location'] is String ||
+              (settings['cleanupPending'] == true &&
+                  settings['pausedLocation'] is String));
     } on FormatException {
       return false;
     }
@@ -97,12 +103,14 @@ final miteMiteServiceProvider = FutureProvider<MiteMiteService>((
     fs: fs,
     identity: identity,
     mutations: mutations,
+    supportsDailyBackgroundSync: android,
     followingStore: () async {
       final repository = await ref.read(
         followingTopicRepositoryProvider.future,
       );
-      if (repository is! FollowingMirrorStore)
+      if (repository is! FollowingMirrorStore) {
         throw StateError('Following mirror storage required');
+      }
       return repository as FollowingMirrorStore;
     },
     profiles: () => [
@@ -120,15 +128,25 @@ final miteMiteServiceProvider = FutureProvider<MiteMiteService>((
     ),
     storageFor: (location) async {
       if (android) return AndroidMiteMiteStorage(location);
-      if (!await Directory(location).exists()) {
+      if (!await fs.directoryExists(location)) {
         throw StateError('Shared directory unavailable');
       }
       return DirectoryMiteMiteStorage(location);
     },
     anonymousPolicy: () => ref.read(anonymousSourcePolicyProvider),
+    onBookmarkSeenApplied: (source, before, revision, mirrors) => ref
+        .read(bookmarkProvider.notifier)
+        .applyMirrorSeenState(
+          source,
+          before,
+          revision,
+          mirrors,
+        ),
     onDomainsApplied: (domains) async {
-      if (domains.contains(SyncDomain.bookmarks))
-        await ref.read(bookmarkProvider.notifier).refresh();
+      if (domains.contains(SyncDomain.bookmarks) &&
+          ref.exists(bookmarkProvider)) {
+        await ref.read(bookmarkProvider.notifier).refreshWithProgress();
+      }
       if (domains.contains(SyncDomain.following) &&
           ref.exists(followingTopicsProvider)) {
         await ref.read(followingTopicsProvider.notifier).reloadFromStorage();
@@ -171,8 +189,9 @@ class MiteMiteChanges extends Notifier<int> {
 final publishedBookmarkRootsProvider = Provider<Set<String>>(
   (ref) {
     if (!ref.watch(miteMiteActivationProvider) &&
-        !ref.exists(miteMiteServiceProvider))
+        !ref.exists(miteMiteServiceProvider)) {
       return const {};
+    }
     final service = ref.watch(currentMiteMiteServiceProvider);
     return ref.watch(
       miteMiteChangesProvider.select(
@@ -235,6 +254,24 @@ final syncCollectionAliasesProvider = Provider<Map<SyncCollectionId, String>>((
   );
 }, dependencies: [currentMiteMiteServiceProvider, miteMiteChangesProvider]);
 
+final bookmarkSubscriptionImportsProvider =
+    Provider<Map<SyncCollectionId, BookmarkSubscriptionImport>>(
+      (ref) {
+        if (!ref.exists(miteMiteServiceProvider)) return const {};
+        final service = ref.watch(currentMiteMiteServiceProvider);
+        return ref.watch(
+          miteMiteChangesProvider.select(
+            (_) => service?.bookmarkImports ?? const {},
+          ),
+        );
+      },
+      dependencies: [
+        currentMiteMiteServiceProvider,
+        miteMiteServiceProvider,
+        miteMiteChangesProvider,
+      ],
+    );
+
 // Operational timestamps must not rebuild collection lists on every poll.
 final miteMiteManagementViewProvider = Provider.autoDispose
     .family<_ManagementView, String?>((ref, section) {
@@ -246,8 +283,12 @@ final miteMiteManagementViewProvider = Provider.autoDispose
       final following = service.receiverFollowing;
       return _ManagementView([
         service.location,
+        service.enabled,
+        service.cleanupPending,
         service.name,
         service.discoveryNotifications,
+        service.dailyBackgroundSync,
+        service.dailyBackgroundSyncMinute,
         service.publishedRoots,
         service.publishedFollowingRoots,
         service.devices,
@@ -265,6 +306,7 @@ final miteMiteManagementViewProvider = Provider.autoDispose
         service.receiverMirrors?.epoch,
         (following?.structureDigest, following?.mirrors.epoch),
         service.pendingActionKeys,
+        service.bookmarkImports,
         if (section == 'receive') ...[
           service.events.unseenOffers.keys.toSet(),
           service.busy,
@@ -300,10 +342,12 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
   StreamSubscription<FileSystemEvent>? _watcher;
   String? _watchedLocation;
   MiteMiteService? _service;
-  bool _foreground = true;
+  var _foreground = true;
   MiteMiteService? _syncingService;
-  bool _requested = false;
-  bool _dirtySource = false;
+  var _requested = false;
+  var _dirtySource = false;
+  ({int? minuteOfDay})? _scheduledBackground;
+  Future<void> _scheduleTail = Future.value();
 
   // Widget rebuilds lag provider disposal. Scheduled callbacks must recheck the
   // source generation even while the previous instance is still attached here.
@@ -327,6 +371,7 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
   void _attach(MiteMiteService? service) {
     if (identical(_service, service)) return;
     _poll?.cancel();
+    _poll = null;
     _dirty?.cancel();
     _stopWatcher();
     _service?.removeListener(_changed);
@@ -334,11 +379,11 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
     _service = service;
     service?.setForeground(_foreground);
     service?.addListener(_changed);
+    if (service != null && service.supportsDailyBackgroundSync) {
+      _scheduleBackground(service.scheduledBackgroundSyncMinute);
+    }
     if (service != null && _foreground) {
-      _poll = Timer.periodic(const Duration(minutes: 1), (_) {
-        _watchDirectory();
-        unawaited(_sync());
-      });
+      _updatePoll();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _foreground && identical(service, _currentService)) {
           ref.invalidate(publishedFollowingRootsProvider);
@@ -349,25 +394,71 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
     }
   }
 
+  void _updatePoll() {
+    if (!_foreground ||
+        !(_currentService?.enabled ?? false) ||
+        _currentService?.location == null) {
+      _poll?.cancel();
+      _poll = null;
+      _dirty?.cancel();
+      return;
+    }
+    _poll ??= Timer.periodic(const Duration(minutes: 1), (_) {
+      _watchDirectory();
+      unawaited(_sync());
+    });
+  }
+
   void _changed() {
+    final service = _currentService;
+    if (service != null && service.supportsDailyBackgroundSync) {
+      _scheduleBackground(service.scheduledBackgroundSyncMinute);
+    }
+    _updatePoll();
     _watchDirectory();
-    if (_requested &&
+    if ((_currentService?.enabled ?? false) &&
+        _requested &&
         !identical(_syncingService, _currentService) &&
-        !(_currentService?.busy ?? true))
+        !(_currentService?.busy ?? true)) {
       _debounce(SyncTrigger.watcher);
+    }
+  }
+
+  void _scheduleBackground(int? minuteOfDay, {bool refresh = false}) {
+    final schedule = (minuteOfDay: minuteOfDay);
+    if (_scheduledBackground == schedule && (!refresh || minuteOfDay == null)) {
+      return;
+    }
+    _scheduledBackground = schedule;
+    _scheduleTail = _scheduleTail.then((_) async {
+      if (!mounted || _scheduledBackground != schedule) return;
+      try {
+        await const MethodChannel('boorusama/mitemite_background')
+            .invokeMethod<void>('schedule', {
+              'enabled': minuteOfDay != null,
+              'minuteOfDay': ?minuteOfDay,
+            });
+      } on PlatformException {
+        if (_scheduledBackground == schedule) _scheduledBackground = null;
+      } on MissingPluginException {
+        // The native scheduler is only available in the Android application.
+      }
+    });
   }
 
   void _debounce([SyncTrigger trigger = SyncTrigger.localChange]) {
+    if (!(_currentService?.enabled ?? false)) return;
     _requested = true;
     if (trigger == SyncTrigger.localChange) _dirtySource = true;
     _dirty?.cancel();
-    if (_foreground)
+    if (_foreground) {
       _dirty = Timer(
         const Duration(milliseconds: 500),
         () => unawaited(
           _sync(_dirtySource ? SyncTrigger.localChange : SyncTrigger.watcher),
         ),
       );
+    }
   }
 
   Future<void> _sync([SyncTrigger trigger = SyncTrigger.poll]) async {
@@ -378,9 +469,18 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
     }
     // A poll/resume during an update joins that update. A real local mutation
     // independently retains _requested through _debounce and its durable epoch.
+    if (!service.enabled && !service.cleanupPending) return;
     if (identical(_syncingService, service) || service.isReconciling) {
       if (trigger == SyncTrigger.resume || trigger == SyncTrigger.startup) {
-        unawaited(service.synchronize(trigger: trigger));
+        try {
+          await service.synchronize(trigger: trigger);
+        } on SyncBackgroundCancelled {
+          if (mounted && _foreground && identical(service, _currentService)) {
+            _debounce(SyncTrigger.watcher);
+          }
+        } catch (_) {
+          /* Localized service state remains visible. */
+        }
       }
       return;
     }
@@ -400,8 +500,9 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
       if (mounted &&
           identical(service, _currentService) &&
           _foreground &&
-          _requested)
+          _requested) {
         _debounce(SyncTrigger.watcher);
+      }
     }
   }
 
@@ -415,6 +516,7 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
     final service = _currentService;
     final location = service?.location;
     if (!_foreground ||
+        !(service?.enabled ?? false) ||
         location == null ||
         ref.read(appPlatformProvider).isAndroid) {
       _stopWatcher();
@@ -432,12 +534,14 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
             (event) {
               if (mounted &&
                   identical(service, _currentService) &&
-                  !event.path.startsWith(ownPrefix))
+                  !event.path.startsWith(ownPrefix)) {
                 _debounce(SyncTrigger.watcher);
+              }
             },
             onError: (Object _) {
-              if (mounted && identical(service, _currentService))
+              if (mounted && identical(service, _currentService)) {
                 _stopWatcher();
+              }
             },
             cancelOnError: true,
           );
@@ -453,13 +557,18 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
     _foreground = state == AppLifecycleState.resumed;
     _currentService?.setForeground(_foreground);
     _poll?.cancel();
+    _poll = null;
     _dirty?.cancel();
     _stopWatcher();
     if (_foreground && _currentService != null) {
-      _poll = Timer.periodic(const Duration(minutes: 1), (_) {
-        _watchDirectory();
-        unawaited(_sync());
-      });
+      final service = _currentService!;
+      if (service.supportsDailyBackgroundSync) {
+        _scheduleBackground(
+          service.scheduledBackgroundSyncMinute,
+          refresh: true,
+        );
+      }
+      _updatePoll();
       _watchDirectory();
       unawaited(_sync(SyncTrigger.resume));
     }
@@ -474,8 +583,9 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
         final after = next.valueOrNull;
         if (before != null &&
             after != null &&
-            hasLocalFollowingSyncChanges(before, after))
+            hasLocalFollowingSyncChanges(before, after)) {
           _localChanged();
+        }
       });
       ref.listen(booruConfigProvider, (previous, next) {
         if (previous != next) _localChanged();
@@ -485,10 +595,12 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
         final before = previous?.valueOrNull;
         final after = next.valueOrNull;
         if (service == null ||
+            !service.enabled ||
             before == null ||
             after == null ||
-            !hasLocalSyncChanges(before, after))
+            !hasLocalSyncChanges(before, after)) {
           return;
+        }
         // Do not drop a real local mutation just because receive/publication is
         // busy. Persist intent and re-run after the current operation finishes.
         unawaited(() async {
@@ -502,13 +614,14 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
       });
     } else {
       _attach(null);
+      if (_scheduledBackground?.minuteOfDay != null) _scheduleBackground(null);
     }
     return widget.child;
   }
 
   void _localChanged() {
     final service = _currentService;
-    if (service == null) return;
+    if (service == null || !service.enabled) return;
     unawaited(() async {
       try {
         await service.markDirty();
@@ -525,6 +638,7 @@ class _MiteMiteLifecycleState extends ConsumerState<MiteMiteLifecycle>
     _service?.removeListener(_changed);
     _service?.setForeground(false);
     _poll?.cancel();
+    _poll = null;
     _dirty?.cancel();
     _stopWatcher();
     super.dispose();

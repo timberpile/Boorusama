@@ -5,7 +5,7 @@ import '../../solver/types.dart';
 import 'protection_poll_log_buffer.dart';
 
 /// Keeps pre-detection context out of the visible log. Entries have already
-/// retained full details and their original timestamps.
+/// retained their permitted details and original timestamps.
 class ProtectionLogBuffer implements LogCaptureBuffer {
   static const _maxAttempts = 64;
   static const _maxEntriesPerAttempt = 16;
@@ -55,6 +55,17 @@ class ProtectionLogBuffer implements LogCaptureBuffer {
       attempt.entries.removeWhere(
         (entry) => entry.level.priority <= level.priority,
       );
+    }
+  }
+
+  @override
+  void removeSensitiveDetails() {
+    _polls.removeSensitiveDetails();
+    for (final attempt in _attempts.values) {
+      for (var index = 0; index < attempt.entries.length; index++) {
+        attempt.entries[index] = attempt.entries[index]
+            .withoutSensitiveDetails();
+      }
     }
   }
 }

@@ -367,16 +367,21 @@ class _PostDetailsPageViewState extends State<PostDetailsPageView>
                 child: widget.mainContentBuilder?.call(context, pager) ?? pager,
               ),
               if (widget.overlayEnabled)
-                PostDetailsOverlay(
-                  controller: _controller,
-                  leftActions: widget.leftActions,
-                  headerActions: widget.headerActions,
-                  actions: widget.actions,
-                  detailsEnabled: widget.detailsEnabled,
-                  isLargeScreen: isLargeScreen,
-                  overlayCurvedAnimation: widget.disableAnimation
-                      ? null
-                      : _overlayAnimation,
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: PostDetailsOverlay(
+                    controller: _controller,
+                    leftActions: widget.leftActions,
+                    headerActions: widget.headerActions,
+                    actions: widget.actions,
+                    detailsEnabled: widget.detailsEnabled,
+                    isLargeScreen: isLargeScreen,
+                    overlayCurvedAnimation: widget.disableAnimation
+                        ? null
+                        : _overlayAnimation,
+                  ),
                 ),
             ],
           ),
@@ -1078,6 +1083,7 @@ class _ViewerPageState extends State<_ViewerPage>
   }
 
   void _endModeTransition(Object? owner) {
+    if (_stableMediaSize != _latestMediaSize) setState(() {});
     if (owner == null) return;
     widget.controller.endModeTransition(owner);
     if (identical(_modeTransitionOwner, owner)) _modeTransitionOwner = null;
@@ -1221,265 +1227,308 @@ class _ViewerPageState extends State<_ViewerPage>
     );
   }
 
+  Size? _stableMediaSize;
+  Size? _decodedImageSize;
+
+  Size? get _latestMediaSize {
+    final size = widget.mediaSize;
+    return widget.controller.videoGeometry.value[widget.index] ??
+        (size != null && size.isFinite && !size.isEmpty
+            ? size
+            : _decodedImageSize);
+  }
+
+  void _reportImageSize(Size size) {
+    if (!size.isFinite || size.isEmpty) return;
+    // Sample and original often differ in resolution but have the same fit.
+    final geometry = Size(size.aspectRatio, 1);
+    void update() {
+      if (!mounted || _decodedImageSize == geometry) return;
+      setState(() => _decodedImageSize = geometry);
+    }
+
+    // A cached image can decode synchronously during the descendant's build.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => update());
+    } else {
+      update();
+    }
+  }
+
   Widget _buildPage(BuildContext context) {
     if (!widget.isPost) return widget.itemBuilder(context);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final padding = MediaQuery.viewPaddingOf(context);
-        final safeWidth = constraints.maxWidth - padding.horizontal;
-        final usable = math.max(0, constraints.maxHeight - padding.vertical);
-        final ceiling = usable * 0.6;
-        // A Work has one stable frame. Fitting each Page happens inside its
-        // horizontal pager so neither its geometry nor swipe travel is scaled
-        // by the cover image.
-        final mediaPager = widget.mediaNavigation() != null;
-        final size = mediaPager ? null : widget.mediaSize;
-        final ratio = size != null && size.width > 0 && size.height > 0
-            ? size.width / size.height
-            : double.nan;
-        final natural = ratio.isFinite && ratio > 0
-            ? safeWidth / ratio
-            : ceiling;
-        final minimum = math.min(
-          ceiling,
-          (usable * 0.2).clamp(158.0, 188.0),
-        );
-        final detailsHeight = natural.clamp(minimum, ceiling);
-        final contentSize = size != null && ratio.isFinite && ratio > 0
-            ? size
-            : constraints.biggest;
-        final immersiveFit = applyBoxFit(
-          BoxFit.contain,
-          contentSize,
-          constraints.biggest,
-        ).destination;
-        final detailsFit = applyBoxFit(
-          BoxFit.contain,
-          contentSize,
-          Size(safeWidth, math.max(1, detailsHeight)),
-        ).destination;
-        final targetScale = immersiveFit.width > 0
-            ? detailsFit.width / immersiveFit.width
-            : 1.0;
-        final targetOffset =
-            Offset(
-              safeWidth / 2,
-              ratio > 3
-                  ? detailsHeight - detailsFit.height / 2
-                  : detailsHeight / 2,
-            ) -
-            Offset(constraints.maxWidth / 2, constraints.maxHeight / 2) *
-                targetScale;
-        _transitionDistance = math.max(
-          1,
-          constraints.maxHeight - padding.top - detailsHeight,
-        );
-        final media = widget.itemBuilder(context);
-        final preview = widget.previewBuilder(context);
-        return AnimatedBuilder(
-          animation: _mode,
-          builder: (context, _) {
-            final progress = _mode.value;
-            return Stack(
-              children: [
-                Positioned(
-                  left: padding.left * progress,
-                  top: padding.top * progress,
-                  right: padding.right * progress,
-                  bottom: padding.bottom * progress,
-                  child: ClipRect(
-                    key: ValueKey(('viewer-safe-viewport', widget.index)),
-                    child: Listener(
-                      behavior: HitTestBehavior.opaque,
-                      onPointerDown: _pointerDown,
-                      onPointerMove: _pointerMove,
-                      onPointerUp: _pointerUp,
-                      onPointerCancel: _pointerCancel,
-                      child: NotificationListener<ScrollNotification>(
-                        onNotification: _onScrollNotification,
-                        child: CustomScrollView(
-                          key: ValueKey((
-                            'viewer-details-scroll',
-                            widget.index,
-                          )),
-                          controller: _scroll,
-                          // Stretching overscroll would add a second transform
-                          // to the same finger-driven top-edge transition.
-                          scrollBehavior: ScrollConfiguration.of(context)
-                              .copyWith(overscroll: false),
-                          physics: _details
-                              ? _ViewerDetailsPhysics(hold: () => _scrubbing)
-                              : const NeverScrollableScrollPhysics(),
-                          slivers: [
-                            SliverToBoxAdapter(
-                              child: _mediaDragSurface(
-                                GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: _details && _current
-                                      ? widget.controller.resetSheet
-                                      : null,
-                                  child: SizedBox(
-                                    key: ValueKey((
-                                      'viewer-media',
-                                      widget.index,
-                                    )),
-                                    height: lerpDouble(
-                                      constraints.maxHeight,
-                                      detailsHeight,
-                                      progress,
-                                    ),
-                                    child: ClipRect(
-                                      child: mediaPager
-                                          ? ViewerMediaViewport(
-                                              viewport: constraints.biggest,
-                                              details: Size(
-                                                safeWidth,
-                                                detailsHeight,
-                                              ),
-                                              progress: progress,
-                                              child:
-                                                  ViewerPresentationTransition(
-                                                    progress: progress,
-                                                    child: _dismissibleMedia(
-                                                      media,
+    return ListenableBuilder(
+      listenable: widget.controller.videoGeometry,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          final padding = MediaQuery.viewPaddingOf(context);
+          final safeWidth = constraints.maxWidth - padding.horizontal;
+          final usable = math.max(0, constraints.maxHeight - padding.vertical);
+          final ceiling = usable * 0.6;
+          // A Work has one stable frame. Fitting each Page happens inside its
+          // horizontal pager so neither its geometry nor swipe travel is scaled
+          // by the cover image.
+          final mediaPager = widget.mediaNavigation() != null;
+          // A decode during the gesture must wait for the frame to settle.
+          if (!_scrubbing && !_mode.isAnimating) {
+            _stableMediaSize = _latestMediaSize;
+          }
+          final size = mediaPager ? null : _stableMediaSize;
+          final ratio = size != null && size.width > 0 && size.height > 0
+              ? size.width / size.height
+              : double.nan;
+          final natural = ratio.isFinite && ratio > 0
+              ? safeWidth / ratio
+              : ceiling;
+          final minimum = math.min(
+            ceiling,
+            (usable * 0.2).clamp(158.0, 188.0),
+          );
+          final detailsHeight = natural.clamp(minimum, ceiling);
+          final contentSize = size != null && ratio.isFinite && ratio > 0
+              ? size
+              : constraints.biggest;
+          final immersiveFit = applyBoxFit(
+            BoxFit.contain,
+            contentSize,
+            constraints.biggest,
+          ).destination;
+          final detailsFit = applyBoxFit(
+            BoxFit.contain,
+            contentSize,
+            Size(safeWidth, math.max(1, detailsHeight)),
+          ).destination;
+          final targetScale = immersiveFit.width > 0
+              ? detailsFit.width / immersiveFit.width
+              : 1.0;
+          final targetOffset =
+              Offset(
+                safeWidth / 2,
+                ratio > 3
+                    ? detailsHeight - detailsFit.height / 2
+                    : detailsHeight / 2,
+              ) -
+              Offset(constraints.maxWidth / 2, constraints.maxHeight / 2) *
+                  targetScale;
+          _transitionDistance = math.max(
+            1,
+            constraints.maxHeight - padding.top - detailsHeight,
+          );
+          final media = widget.itemBuilder(context);
+          final preview = widget.previewBuilder(context);
+          return AnimatedBuilder(
+            animation: _mode,
+            builder: (context, _) {
+              final progress = _mode.value;
+              return Stack(
+                children: [
+                  Positioned(
+                    left: padding.left * progress,
+                    top: padding.top * progress,
+                    right: padding.right * progress,
+                    bottom: padding.bottom * progress,
+                    child: ClipRect(
+                      key: ValueKey(('viewer-safe-viewport', widget.index)),
+                      child: Listener(
+                        behavior: HitTestBehavior.opaque,
+                        onPointerDown: _pointerDown,
+                        onPointerMove: _pointerMove,
+                        onPointerUp: _pointerUp,
+                        onPointerCancel: _pointerCancel,
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: _onScrollNotification,
+                          child: CustomScrollView(
+                            key: ValueKey((
+                              'viewer-details-scroll',
+                              widget.index,
+                            )),
+                            controller: _scroll,
+                            // Stretching overscroll would add a second transform
+                            // to the same finger-driven top-edge transition.
+                            scrollBehavior: ScrollConfiguration.of(context)
+                                .copyWith(overscroll: false),
+                            physics: _details
+                                ? _ViewerDetailsPhysics(hold: () => _scrubbing)
+                                : const NeverScrollableScrollPhysics(),
+                            slivers: [
+                              SliverToBoxAdapter(
+                                child: _mediaDragSurface(
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: _details && _current
+                                        ? widget.controller.resetSheet
+                                        : null,
+                                    child: SizedBox(
+                                      key: ValueKey((
+                                        'viewer-media',
+                                        widget.index,
+                                      )),
+                                      height: lerpDouble(
+                                        constraints.maxHeight,
+                                        detailsHeight,
+                                        progress,
+                                      ),
+                                      child: ClipRect(
+                                        child: mediaPager
+                                            ? ViewerMediaViewport(
+                                                viewport: constraints.biggest,
+                                                details: Size(
+                                                  safeWidth,
+                                                  detailsHeight,
+                                                ),
+                                                progress: progress,
+                                                child:
+                                                    ViewerPresentationTransition(
+                                                      progress: progress,
+                                                      child: _dismissibleMedia(
+                                                        media,
+                                                      ),
                                                     ),
-                                                  ),
-                                            )
-                                          : OverflowBox(
-                                              alignment: Alignment.topLeft,
-                                              minWidth: constraints.maxWidth,
-                                              maxWidth: constraints.maxWidth,
-                                              minHeight: constraints.maxHeight,
-                                              maxHeight: constraints.maxHeight,
-                                              child: Transform(
+                                              )
+                                            : OverflowBox(
                                                 alignment: Alignment.topLeft,
-                                                transform: Matrix4.identity()
-                                                  ..translateByDouble(
-                                                    targetOffset.dx * progress,
-                                                    targetOffset.dy * progress,
-                                                    0,
-                                                    1,
-                                                  )
-                                                  ..scaleByDouble(
-                                                    lerpDouble(
+                                                minWidth: constraints.maxWidth,
+                                                maxWidth: constraints.maxWidth,
+                                                minHeight:
+                                                    constraints.maxHeight,
+                                                maxHeight:
+                                                    constraints.maxHeight,
+                                                child: Transform(
+                                                  alignment: Alignment.topLeft,
+                                                  transform: Matrix4.identity()
+                                                    ..translateByDouble(
+                                                      targetOffset.dx *
+                                                          progress,
+                                                      targetOffset.dy *
+                                                          progress,
+                                                      0,
                                                       1,
-                                                      targetScale,
-                                                      progress,
-                                                    )!,
-                                                    lerpDouble(
+                                                    )
+                                                    ..scaleByDouble(
+                                                      lerpDouble(
+                                                        1,
+                                                        targetScale,
+                                                        progress,
+                                                      )!,
+                                                      lerpDouble(
+                                                        1,
+                                                        targetScale,
+                                                        progress,
+                                                      )!,
                                                       1,
-                                                      targetScale,
-                                                      progress,
-                                                    )!,
-                                                    1,
-                                                    1,
-                                                  ),
-                                                child: _dismissibleMedia(
-                                                  ViewerPresentationTransition(
-                                                    progress: progress,
-                                                    child: media,
+                                                      1,
+                                                    ),
+                                                  child: _dismissibleMedia(
+                                                    ViewerPresentationTransition(
+                                                      progress: progress,
+                                                      onImageSize:
+                                                          _reportImageSize,
+                                                      child: media,
+                                                    ),
                                                   ),
                                                 ),
                                               ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (_mountedDetails)
+                                SliverOffstage(
+                                  offstage: progress == 0,
+                                  sliver: ExcludeFocus(
+                                    excluding: !_details || progress == 0,
+                                    child: SliverOpacity(
+                                      opacity: progress,
+                                      sliver: SliverMainAxisGroup(
+                                        slivers: [
+                                          ...widget.detailsBuilder(context),
+                                          const SliverToBoxAdapter(
+                                            child: SizedBox(
+                                              height: 12,
                                             ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (_mountedDetails)
-                              SliverOffstage(
-                                offstage: progress == 0,
-                                sliver: ExcludeFocus(
-                                  excluding: !_details || progress == 0,
-                                  child: SliverOpacity(
-                                    opacity: progress,
-                                    sliver: SliverMainAxisGroup(
-                                      slivers: [
-                                        ...widget.detailsBuilder(context),
-                                        const SliverToBoxAdapter(
-                                          child: SizedBox(
-                                            height: 12,
                                           ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                if (preview != null && progress < 1)
-                  Align(
-                    alignment: Alignment.bottomCenter,
-                    child: ListenableBuilder(
-                      listenable: Listenable.merge([
-                        widget.controller.bottomSheet,
-                        widget.controller.forceHideBottomSheet,
-                        widget.previewAnimation,
-                      ]),
-                      builder: (context, _) {
-                        final visible =
-                            !widget.controller.forceHideBottomSheet.value &&
-                            widget.controller.bottomSheet.value;
-                        final visibility =
-                            (widget.disableAnimation
-                                ? (visible ? 1.0 : 0.0)
-                                : widget.previewAnimation.value) *
-                            (1 - progress * 2).clamp(0.0, 1.0);
-                        _reportObstruction(visibility);
-                        return IgnorePointer(
-                          ignoring: !visible || _details || visibility == 0,
-                          child: ExcludeFocus(
-                            excluding: !visible || _details || visibility == 0,
-                            child: FractionalTranslation(
-                              translation: Offset(0, 1 - visibility),
-                              child: Listener(
-                                onPointerDown: (event) =>
-                                    _pointerDown(event, fromOverlay: true),
-                                onPointerMove: _pointerMove,
-                                onPointerUp: _pointerUp,
-                                onPointerCancel: _pointerCancel,
-                                child: _ViewerDragSurface(
-                                  controller: widget.controller,
-                                  claimVertical: true,
-                                  child: KurumiMeasureSize(
-                                    onChange: (size) {
-                                      _previewHeight = size.height;
-                                      if (mounted &&
-                                          widget.controller.page ==
-                                              widget.index &&
-                                          !_details) {
-                                        widget
-                                                .controller
-                                                .bottomObstruction
-                                                .value =
-                                            size.height * visibility;
-                                      }
-                                    },
-                                    child: SafeArea(
-                                      top: false,
-                                      bottom: false,
-                                      child: preview,
+                  if (preview != null && progress < 1)
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: ListenableBuilder(
+                        listenable: Listenable.merge([
+                          widget.controller.bottomSheet,
+                          widget.controller.forceHideBottomSheet,
+                          widget.previewAnimation,
+                        ]),
+                        builder: (context, _) {
+                          final visible =
+                              !widget.controller.forceHideBottomSheet.value &&
+                              widget.controller.bottomSheet.value;
+                          final visibility =
+                              (widget.disableAnimation
+                                  ? (visible ? 1.0 : 0.0)
+                                  : widget.previewAnimation.value) *
+                              (1 - progress * 2).clamp(0.0, 1.0);
+                          _reportObstruction(visibility);
+                          return IgnorePointer(
+                            ignoring: !visible || _details || visibility == 0,
+                            child: ExcludeFocus(
+                              excluding:
+                                  !visible || _details || visibility == 0,
+                              child: FractionalTranslation(
+                                translation: Offset(0, 1 - visibility),
+                                child: Listener(
+                                  onPointerDown: (event) =>
+                                      _pointerDown(event, fromOverlay: true),
+                                  onPointerMove: _pointerMove,
+                                  onPointerUp: _pointerUp,
+                                  onPointerCancel: _pointerCancel,
+                                  child: _ViewerDragSurface(
+                                    controller: widget.controller,
+                                    claimVertical: true,
+                                    child: KurumiMeasureSize(
+                                      onChange: (size) {
+                                        _previewHeight = size.height;
+                                        if (mounted &&
+                                            widget.controller.page ==
+                                                widget.index &&
+                                            !_details) {
+                                          widget
+                                                  .controller
+                                                  .bottomObstruction
+                                                  .value =
+                                              size.height * visibility;
+                                        }
+                                      },
+                                      child: SafeArea(
+                                        top: false,
+                                        bottom: false,
+                                        child: preview,
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
-                  ),
-              ],
-            );
-          },
-        );
-      },
+                ],
+              );
+            },
+          );
+        },
+      ),
     );
   }
 }
@@ -1488,18 +1537,23 @@ class _ViewerPageState extends State<_ViewerPage>
 class ViewerPresentationTransition extends InheritedWidget {
   const ViewerPresentationTransition({
     required this.progress,
+    this.onImageSize,
     required super.child,
     super.key,
   });
   final double progress;
-  static double of(BuildContext context) =>
-      context
-          .dependOnInheritedWidgetOfExactType<ViewerPresentationTransition>()
-          ?.progress ??
-      0;
+
+  /// Supplies decoded geometry to the enclosing Details frame for a single image.
+  final ValueChanged<Size>? onImageSize;
+
+  static ViewerPresentationTransition? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<ViewerPresentationTransition>();
+
+  static double of(BuildContext context) => maybeOf(context)?.progress ?? 0;
+
   @override
   bool updateShouldNotify(ViewerPresentationTransition oldWidget) =>
-      progress != oldWidget.progress;
+      progress != oldWidget.progress || onImageSize != oldWidget.onImageSize;
 }
 
 /// Drives one ScrollPosition for the whole gesture. Media chooses the Page or

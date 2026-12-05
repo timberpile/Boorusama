@@ -1,3 +1,6 @@
+import 'package:booru_clients/rule34video.dart';
+import 'package:boorusama/boorus/rule34video/posts.dart';
+
 import 'dart:async';
 
 import 'package:boorusama/core/boorus/booru/types.dart';
@@ -35,6 +38,64 @@ Future<FollowingTopic> _source(
 );
 
 void main() {
+  test('Rule34Video history preserves listing order across overlap, a retry, and dated history', () async {
+    final repository = memorySubscriptionRepository();
+    final videos = await _source(repository, 'video');
+    final dated = await _source(repository, 'dated');
+    Post video(int id) => rule34VideoPostFromItem(
+      Rule34VideoItem(
+        id: id,
+        title: 'Video',
+        detailPath: '/video/$id/fixture/',
+      ),
+    );
+
+    var attempts = 0;
+    final ends = <String, FeedHistoryEnd>{};
+    final session = FeedHistorySession(
+      sources: [videos, dated],
+      recent: [_post(9), video(7)],
+      fetchPage: (source, page) async {
+        if (source == dated) {
+          expect(page, 1);
+          return [_post(8)].toResult(hasMore: false);
+        }
+        if (page == 1) {
+          return [video(7), video(12), video(4)].toResult(hasMore: true);
+        }
+        expect(page, 2);
+        if (++attempts == 1) throw StateError('Offline');
+        return [
+          video(4),
+          video(22),
+          video(15),
+        ].toResult(hasMore: false, maxPage: page);
+      },
+      confirmExhaustion: (source, page, result) =>
+          source == dated ||
+          confirmsFeedHistoryEnd(
+            result,
+            booruType: BooruType.rule34video,
+            siteUrl: 'https://rule34video.com/',
+            page: page,
+            limit: 2,
+          ),
+      onExhausted: (source, end) async => ends[source.id] = end,
+    );
+
+    expect((await session.load(1)).posts.map((post) => post.id), [9, 7]);
+    expect((await session.load(2)).posts.map((post) => post.id), [8, 12, 4]);
+    expect(session.unavailableSourceIds, {videos.id});
+    expect(ends, isNot(contains(videos.id)));
+    session.allowRecovery();
+    expect((await session.load(3)).posts.map((post) => post.id), [22, 15]);
+    final restored = [video(15), video(22), video(4), video(12), _post(8)]
+      ..sort(session.comparePosts);
+    expect(restored.map((post) => post.id), [8, 12, 4, 22, 15]);
+    expect(session.exhausted, isTrue);
+    expect(ends[videos.id]?.oldestPostIdentity, endsWith(':15'));
+  });
+
   test(
     'repeated pages and explicit depth limits stop without permanent ends',
     () async {
@@ -85,10 +146,10 @@ void main() {
             hasMore: false,
           ),
           confirmExhaustion: (_, _, _) => true,
-          onExhausted: (_, _) async {
+          onExhausted: (_, _) => Future.sync(() {
             writes++;
             throw StateError('Storage unavailable');
-          },
+          }),
         );
         final result = await session.load(2);
         expect(result.posts.map((p) => p.id), undated ? isEmpty : [8]);
@@ -188,7 +249,7 @@ void main() {
     'sources finish independently while errors remain recoverable',
     () async {
       final repository = memorySubscriptionRepository();
-      final a = await _source(repository, 'a');
+      final a = await _source(repository);
       final b = await _source(repository, 'b');
       await repository.recordHistoryEnd(
         a,

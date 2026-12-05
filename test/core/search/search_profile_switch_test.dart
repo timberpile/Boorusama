@@ -67,10 +67,12 @@ void main() {
             tester,
             ProviderScope(
               overrides: [
-                booruTagTypeProvider.overrideWith((ref, key) async {
-                  lookups.add(key);
-                  return key.$1 == next.auth ? destinationCategory : null;
-                }),
+                booruTagTypeProvider.overrideWith(
+                  (ref, key) => Future.sync(() {
+                    lookups.add(key);
+                    return key.$1 == next.auth ? destinationCategory : null;
+                  }),
+                ),
                 tagColorProvider.overrideWith(
                   (ref, key) => key.$2 == 'artist' ? Colors.red : Colors.green,
                 ),
@@ -209,7 +211,7 @@ void main() {
       await _settle(tester);
       await tester.tap(find.byIcon(Icons.more_vert));
       await _settle(tester);
-      expect(find.text('Remove All Selected Tags'), findsOneWidget);
+      expect(find.text('Clear Tags'), findsOneWidget);
       expect(find.text('Bulk Download'), findsOneWidget);
       await tester.tap(
         find
@@ -227,7 +229,7 @@ void main() {
       expect(fetches, ['${testProfile.url}|cat|1']);
       await tester.tap(find.byIcon(Icons.more_vert));
       await _settle(tester);
-      await tester.tap(find.text('Remove All Selected Tags'));
+      await tester.tap(find.text('Clear Tags'));
       await _settle(tester);
       expect(controller.tagsController.tags, isEmpty);
       expect(find.byIcon(Icons.more_vert), findsNothing);

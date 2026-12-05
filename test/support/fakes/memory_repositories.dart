@@ -10,7 +10,6 @@ import 'package:boorusama/core/cache/misc_data_store.dart';
 import 'package:boorusama/core/cache/persistent_cache_store.dart';
 import 'package:boorusama/core/configs/config/src/data/booru_config_converter.dart';
 import 'package:boorusama/core/configs/config/types.dart';
-import 'package:boorusama/core/debug/types.dart';
 import 'package:boorusama/core/developer_options/src/developer_options_repository.dart';
 import 'package:boorusama/core/developer_options/types.dart';
 import 'package:boorusama/core/downloads/downloader/types.dart';
@@ -642,18 +641,6 @@ final class MemoryBooruConfigRepository implements BooruConfigRepository {
     final config = data.toBooruConfig(id: id);
     if (config != null) _configs[index] = config;
     return config;
-  }
-}
-
-final class MemoryLogOptionsRepository implements LogOptionsRepository {
-  LogOptions _options = LogOptions.defaults;
-
-  @override
-  Future<LogOptions> load() async => _options;
-
-  @override
-  Future<void> save(LogOptions options) async {
-    _options = options;
   }
 }
 

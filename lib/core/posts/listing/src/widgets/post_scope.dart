@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kurumi/material.dart';
@@ -6,10 +8,14 @@ import 'package:kurumi/material.dart';
 import '../../../../../foundation/loggers.dart';
 import '../../../../blacklists/providers.dart';
 import '../../../../bookmarks/providers.dart';
+import '../../../../boorus/booru/types.dart';
 import '../../../../configs/config/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../settings/providers.dart';
 import '../../../post/types.dart';
+import '../../../filter/src/providers/original_gif_timing.dart';
+import '../../../filter/src/types/post_media_filter.dart';
+import '../../../filter/src/widgets/media_filter_view.dart';
 import '../types/page_mode.dart';
 import 'post_duplicate_checker.dart';
 import 'post_grid_controller.dart';
@@ -20,6 +26,7 @@ typedef PostScopeReader = R Function<R>(ProviderListenable<R> provider);
 PostGridController<T> createScopedPostGridController<T extends Post>({
   required PostScopeReader read,
   required BooruConfigFilter Function() filter,
+  BooruConfigAuth Function()? auth,
   required PostGridFetcher<T> fetcher,
   required PageMode pageMode,
   required bool Function() mounted,
@@ -30,8 +37,13 @@ PostGridController<T> createScopedPostGridController<T extends Post>({
   VoidCallback? onRefresh,
   List<Object> Function(List<T>)? selectionKeysBuilder,
   Map<String, bool> initialFilterSelection = const {},
+  bool retainItemsOnContinuationError = false,
+  bool retainItemsOnRefresh = false,
+  bool cancelRefreshRequests = false,
 }) => PostGridController<T>(
   fetcher: fetcher,
+  readGifTiming: (post) =>
+      readOriginalGifTiming(read, post, activeConfig: auth?.call()),
   duplicateTracker: PostDuplicateTracker<T>(
     mode: duplicateCheckMode,
     identityExtractor: duplicateIdentity,
@@ -58,6 +70,9 @@ PostGridController<T> createScopedPostGridController<T extends Post>({
   selectionKeysBuilder: selectionKeysBuilder,
   onError: (message) => read(loggerProvider).error('Posts', message),
   initialFilterSelection: initialFilterSelection,
+  retainItemsOnContinuationError: retainItemsOnContinuationError,
+  retainItemsOnRefresh: retainItemsOnRefresh,
+  cancelRefreshRequests: cancelRefreshRequests,
 );
 
 class PostScope<T extends Post> extends ConsumerStatefulWidget {
@@ -67,6 +82,9 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
     super.key,
     this.duplicateCheckMode = DuplicateCheckMode.id,
     this.pageMode,
+    this.cancelRefreshRequests = false,
+    this.retainItemsOnRefresh = false,
+    this.nativeMediaQuery,
     this.initialPage,
     this.duplicateIdentity,
     this.onRefresh,
@@ -83,6 +101,11 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
   final VoidCallback? onRefresh;
   final List<Object> Function(List<T>)? selectionKeysBuilder;
   final PageMode? pageMode;
+  final bool cancelRefreshRequests;
+  final bool retainItemsOnRefresh;
+
+  /// Identity of a server-side media query that can change within this scope.
+  final String? nativeMediaQuery;
   final int? initialPage;
   final DuplicateCheckMode duplicateCheckMode;
 
@@ -118,15 +141,24 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
 
 class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
   late final PostGridController<T> _controller;
+  late PostGridFetcher<T> _queryFetcher;
 
   @override
   void initState() {
     super.initState();
 
+    _queryFetcher = widget.fetcher;
     _controller = createScopedPostGridController<T>(
       read: ref.read,
       filter: () => ref.readConfigFilter,
-      fetcher: widget.fetcher,
+      auth: () => ref.readConfigAuth,
+      fetcher: widget.nativeMediaQuery != null
+          ? (page) => _queryFetcher(page)
+          : widget.cancelRefreshRequests
+          ? (page) => widget.fetcher(page)
+          : widget.fetcher,
+      cancelRefreshRequests: widget.cancelRefreshRequests,
+      retainItemsOnRefresh: widget.retainItemsOnRefresh,
       duplicateIdentity: widget.duplicateIdentity,
       duplicateCheckMode: widget.duplicateCheckMode,
       pageMode:
@@ -139,6 +171,8 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
       initialPage: widget.initialPage,
       onRefresh: widget.onRefresh,
       selectionKeysBuilder: widget.selectionKeysBuilder,
+      retainItemsOnContinuationError:
+          ref.readConfigAuth.booruType == BooruType.rule34video,
     );
   }
 
@@ -147,6 +181,35 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
     _controller.dispose();
 
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _applyMediaFilter(
+      context,
+      _controller,
+      () => mounted,
+      retainNativeProjection: widget.nativeMediaQuery != null,
+    );
+  }
+
+  @override
+  void didUpdateWidget(PostScope<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final query = widget.nativeMediaQuery;
+    if (query == null || query == oldWidget.nativeMediaQuery) return;
+    final scope = MediaFilterScope.maybeOf(context);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || query != widget.nativeMediaQuery) return;
+      _queryFetcher = widget.fetcher;
+      unawaited(
+        _controller.replaceQuery(
+          filter: scope?.localFilter ?? const PostMediaFilter(),
+          retainedFilter: scope?.filter ?? const PostMediaFilter(),
+        ),
+      );
+    });
   }
 
   @override
@@ -216,6 +279,7 @@ class _RawPostScopeState<T extends Post>
     extends ConsumerState<RawPostScope<T>> {
   late final _controller = PostGridController<T>(
     fetcher: widget.fetcher,
+    readGifTiming: (post) => readOriginalGifTiming(ref.read, post),
     duplicateTracker: PostDuplicateTracker<T>(
       mode: widget.duplicateCheckMode,
       identityExtractor: widget.duplicateIdentity,
@@ -236,12 +300,35 @@ class _RawPostScopeState<T extends Post>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _applyMediaFilter(context, _controller, () => mounted);
+  }
+
+  @override
   Widget build(BuildContext context) {
     return _PostScope<T>(
       controller: _controller,
       child: widget.builder(context, _controller),
     );
   }
+}
+
+void _applyMediaFilter(
+  BuildContext context,
+  PostGridController<Post> controller,
+  bool Function() mounted, {
+  bool retainNativeProjection = false,
+}) {
+  final scope = MediaFilterScope.maybeOf(context);
+  if (scope == null && !controller.hasLocalMediaFilter) return;
+  final filter = scope?.localFilter ?? const PostMediaFilter();
+  final retainedFilter = retainNativeProjection ? scope?.filter : null;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted()) {
+      controller.setMediaFilter(filter, retainedFilter: retainedFilter);
+    }
+  });
 }
 
 class _PostScope<T extends Post> extends InheritedWidget {

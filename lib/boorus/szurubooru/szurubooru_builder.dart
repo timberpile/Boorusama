@@ -119,8 +119,7 @@ class SzurubooruSearchPage extends ConsumerWidget {
         controller: controller,
       ),
       params: params,
-      fetcher: (page, controller) =>
-          postRepo.getPostsFromController(controller.tagSet, page),
+      fetcher: (page, tags) => postRepo.getPostsFromController(tags, page),
     );
   }
 }

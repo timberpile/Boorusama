@@ -9,6 +9,7 @@ import 'package:clock/clock.dart';
 import 'package:timeago/timeago.dart' as timeago;
 
 // Project imports:
+import '../../../../boorus/booru/types.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../widgets/time_pulse.dart';
 import '../../../../widgets/popup_menu_action_label.dart';
@@ -83,12 +84,14 @@ class FollowingTopicCardMetadata extends StatelessWidget {
     required this.lastPostAt,
     required this.hasBaseline,
     this.leading,
+    this.showLastPost = true,
     super.key,
   });
 
   final String? leading;
   final DateTime? lastPostAt;
   final bool hasBaseline;
+  final bool showLastPost;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -103,17 +106,18 @@ class FollowingTopicCardMetadata extends StatelessWidget {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
-        if (leading != null)
+        if (leading != null && showLastPost)
           const SizedBox(width: followingTopicCardMetadataGap),
-        ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: constraints.maxWidth * (leading == null ? 1 : 2 / 3),
+        if (showLastPost)
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: constraints.maxWidth * (leading == null ? 1 : 2 / 3),
+            ),
+            child: FollowingTopicLastPost(
+              lastPostAt: lastPostAt,
+              hasBaseline: hasBaseline,
+            ),
           ),
-          child: FollowingTopicLastPost(
-            lastPostAt: lastPostAt,
-            hasBaseline: hasBaseline,
-          ),
-        ),
       ],
     ),
   );
@@ -317,13 +321,14 @@ class FollowingTopicCard extends StatelessWidget {
                     auth: config!,
                     fallback: preview,
                   )
-                else if (preview != null)
-                  preview!,
+                else
+                  ?preview,
                 metadata ??
                     FollowingTopicCardMetadata(
                       leading: ownerCaption,
                       lastPostAt: topic.lastPostAt,
                       hasBaseline: topic.hasBaseline,
+                      showLastPost: config?.booruType != BooruType.nhentai,
                     ),
                 if (sourceNotice case final notice?)
                   Text(notice, style: Theme.of(context).textTheme.bodySmall),
@@ -378,9 +383,9 @@ class FollowingSyncStatus extends StatelessWidget {
       if (published && !readOnly)
         Tooltip(
           message: context.t.mitemite.published,
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: const MiteMiteIcon(size: 18),
+          child: const Padding(
+            padding: EdgeInsets.all(4),
+            child: MiteMiteIcon(size: 18),
           ),
         ),
     ],
@@ -398,6 +403,7 @@ class FollowingDefinitionMenu extends StatelessWidget {
     this.onUp,
     this.onDown,
     this.onToggleAutoUpdate,
+    this.onFeedSettings,
     this.autoUpdate = true,
     this.folder = false,
     this.showMoveActions = false,
@@ -405,13 +411,14 @@ class FollowingDefinitionMenu extends StatelessWidget {
   });
   final List<Widget> syncActions;
   final bool readOnly;
-  final VoidCallback? onInfo,
-      onRefresh,
-      onEdit,
-      onDelete,
-      onUp,
-      onDown,
-      onToggleAutoUpdate;
+  final VoidCallback? onInfo;
+  final VoidCallback? onRefresh;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+  final VoidCallback? onUp;
+  final VoidCallback? onDown;
+  final VoidCallback? onToggleAutoUpdate;
+  final VoidCallback? onFeedSettings;
   final bool autoUpdate;
   final bool folder;
   final bool showMoveActions;
@@ -462,6 +469,12 @@ class FollowingDefinitionMenu extends StatelessWidget {
                               ),
                               icon: const Icon(Icons.update),
                               onTap: onToggleAutoUpdate,
+                            ),
+                          if (onFeedSettings != null)
+                            KurumiPopupMenuItem(
+                              title: Text(t.received_feed_settings),
+                              icon: const Icon(Icons.tune),
+                              onTap: onFeedSettings,
                             ),
                           if (!readOnly) ...[
                             KurumiPopupMenuItem(

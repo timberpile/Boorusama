@@ -104,6 +104,7 @@ class TagsTile extends StatelessWidget {
     this.tagColorBuilder,
     this.padding,
     this.onTagTap,
+    this.blacklistValue,
   });
 
   final Post post;
@@ -115,6 +116,7 @@ class TagsTile extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
   final BooruConfigAuth auth;
   final void Function(Tag tag)? onTagTap;
+  final String Function(Tag tag)? blacklistValue;
 
   @override
   Widget build(BuildContext context) {
@@ -137,6 +139,7 @@ class TagsTile extends StatelessWidget {
           tags: tags,
           itemBuilder: (context, tag) => GeneralTagContextMenu(
             tag: tag.rawName,
+            blacklistValue: blacklistValue?.call(tag),
             child: Consumer(
               builder: (_, ref, _) => PostTagListChip(
                 tag: tag,

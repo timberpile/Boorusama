@@ -27,7 +27,7 @@ extension MiteMiteFollowing on MiteMiteService {
     profiles: () => profiles?.call() ?? const [],
     anonymousPolicy: anonymousPolicy,
     now: now,
-    ensureCurrent: _ensureCurrent,
+    ensureCurrent: _storageGuard(storage),
   );
 
   Future<void> publishFollowing(String source) =>
@@ -37,8 +37,9 @@ extension MiteMiteFollowing on MiteMiteService {
         final snapshot = await (await _followingRepository())
             .readMirrorSnapshot();
         if (snapshot.mirrors.isReceived(id) ||
-            !snapshot.organization.folders.any((f) => f.id == id))
+            !snapshot.organization.folders.any((f) => f.id == id)) {
           throw const FollowingMirrorReadOnly();
+        }
         final roots = {...publishedFollowingRoots, id};
         await _save(location, name, publishedRoots, followingRoots: roots);
         publishedFollowingRoots = Set.unmodifiable(roots);
@@ -53,11 +54,12 @@ extension MiteMiteFollowing on MiteMiteService {
         await _save(location, name, publishedRoots, followingRoots: roots);
         publishedFollowingRoots = Set.unmodifiable(roots);
         await _publishFollowingChange();
+        if (enabled) unawaited(_scheduleMaintenance(force: true));
       });
 
   Future<void> _publishFollowingChange() async {
     await markDirty();
-    if (location != null) {
+    if (enabled && location != null) {
       await _sync(await _open(location!));
       if (outgoingFailure != null) throw const SyncPublicationPending();
     }
@@ -65,6 +67,7 @@ extension MiteMiteFollowing on MiteMiteService {
 
   Future<void> subscribeFollowing(String publisher, Set<String> roots) =>
       _subscriptionAction(publisher, 'following_topics', roots, (roots) async {
+        if (!enabled) throw const SyncPublisherUnavailable();
         final storage = await _open(location!);
         final device = devices.singleWhere((d) => d.id == publisher);
         final ticket = await _ticket(storage, device);
@@ -142,8 +145,9 @@ extension MiteMiteFollowing on MiteMiteService {
     final raw = preferences.get(_forgetKey);
     if (raw == null) return {};
     final ids = jsonDecode(raw);
-    if (ids is! List || ids.length > miteMiteMaxEntries)
+    if (ids is! List || ids.length > miteMiteMaxEntries) {
       throw const FormatException('Invalid pending Forget actions');
+    }
     return ids.map(syncUuid).toSet();
   }
 

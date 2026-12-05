@@ -1,3 +1,6 @@
+// Dart imports:
+import 'dart:async';
+
 // Package imports:
 import 'package:equatable/equatable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,8 +15,10 @@ import '../../../foundation/picker.dart';
 import '../../../foundation/platform.dart';
 import '../../search/following_topics/providers.dart';
 import '../../settings/providers.dart';
+import '../auto/alert.dart';
 import '../auto/providers.dart';
 import '../auto/types.dart';
+import '../preparation/preparation_pipeline.dart';
 import '../sources/providers.dart';
 import '../utils/backup_file_picker.dart';
 import 'bulk_backup_service.dart';
@@ -96,7 +101,7 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
 
     if (state.isActive) {
       logger.warn(
-        'Backup.UI',
+        'Backup',
         'Export requested but backup already in progress',
       );
       Kurumi.showErrorToast(
@@ -107,8 +112,8 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
     }
 
     logger.verbose(
-      'Backup.UI',
-      'Starting export for ${sourceIds.length} sources: ${sourceIds.join(', ')}',
+      'Backup',
+      'Starting export for ${sourceIds.length} requested sources',
     );
 
     try {
@@ -119,12 +124,10 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
 
       final path = await _pickExportDirectory(context);
       if (path == null) {
-        logger.info('Backup.UI', 'Export cancelled - no directory selected');
+        logger.verbose('Backup', 'Export cancelled - no directory selected');
         state = state.copyWith(status: BackupStatus.idle);
         return;
       }
-
-      logger.verbose('Backup.UI', 'Exporting to directory: $path');
 
       final service = ref.read(bulkBackupServiceProvider);
       final result = await service.exportToZip(
@@ -142,14 +145,14 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
       );
 
       logger.verbose(
-        'Backup.UI',
+        'Backup',
         'Export completed: ${result.exported.length} exported, ${result.skipped.length} skipped, ${result.failed.length} failed',
       );
 
       if (context.mounted) {
         _showExportResult(context, result);
       }
-    } on Exception catch (e) {
+    } on Exception catch (e, stackTrace) {
       final errorMessage = switch ((
         isPathException: _isPathAccessException(e),
         mounted: context.mounted,
@@ -165,7 +168,12 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
         _ => e.toString(),
       };
 
-      logger.error('Backup.UI', 'Export failed: $errorMessage');
+      logger.handledError(
+        'Backup',
+        'export_zip',
+        error: e,
+        stackTrace: stackTrace,
+      );
 
       state = state.copyWith(
         status: BackupStatus.error,
@@ -190,7 +198,7 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
 
     if (state.isActive) {
       logger.warn(
-        'Backup.UI',
+        'Backup',
         'Import requested but backup already in progress',
       );
       Kurumi.showErrorToast(
@@ -201,9 +209,9 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
     }
 
     final sourceFilter = onlySourceIds != null
-        ? 'filtering for ${onlySourceIds.join(', ')}'
+        ? '${onlySourceIds.length} requested sources'
         : 'all sources';
-    logger.verbose('Backup.UI', 'Starting import with preview - $sourceFilter');
+    logger.verbose('Backup', 'Starting import with preview - $sourceFilter');
 
     try {
       await BackupFilePicker.pickFile(
@@ -216,8 +224,15 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
           await _importWithPreview(context, path, onlySourceIds);
         },
       );
-    } catch (e) {
-      logger.error('Backup.UI', 'Import failed: $e');
+    } catch (e, stackTrace) {
+      if (e is! ImportCancelledException) {
+        logger.handledError(
+          'Backup',
+          'import_zip',
+          error: e,
+          stackTrace: stackTrace,
+        );
+      }
 
       if (context.mounted) {
         Kurumi.showErrorToast(
@@ -237,7 +252,7 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
     final logger = ref.read(loggerProvider);
 
     try {
-      logger.verbose('Backup.UI', 'Previewing zip: $zipPath');
+      logger.verbose('Backup', 'Previewing zip');
 
       // Show loading state for preview
       state = state.copyWith(
@@ -260,7 +275,7 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
       );
 
       if (selectedSourceIds == null || selectedSourceIds.isEmpty) {
-        logger.info('Backup.UI', 'Import cancelled or no sources selected');
+        logger.verbose('Backup', 'Import cancelled or no sources selected');
         return;
       }
 
@@ -270,7 +285,7 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
           : selectedSourceIds;
 
       if (finalSourceIds.isEmpty) {
-        logger.verbose('Backup.UI', 'No matching sources selected for import');
+        logger.verbose('Backup', 'No matching sources selected for import');
         if (context.mounted) {
           Kurumi.showErrorToast(
             context,
@@ -281,8 +296,8 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
       }
 
       logger.verbose(
-        'Backup.UI',
-        'Proceeding with import for sources: ${finalSourceIds.join(', ')}',
+        'Backup',
+        'Proceeding with import for ${finalSourceIds.length} sources',
       );
 
       // Proceed with actual import
@@ -306,15 +321,22 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
       );
 
       logger.verbose(
-        'Backup.UI',
+        'Backup',
         'Import completed: ${result.imported.length} imported, ${result.failed.length} failed, ${result.skipped.length} skipped',
       );
 
       if (context.mounted) {
         _showImportResult(context, result);
       }
-    } catch (e) {
-      logger.error('Backup.UI', 'Import failed: $e');
+    } catch (e, stackTrace) {
+      if (e is! ImportCancelledException) {
+        logger.handledError(
+          'Backup',
+          'import_zip',
+          error: e,
+          stackTrace: stackTrace,
+        );
+      }
 
       state = state.copyWith(
         status: BackupStatus.error,
@@ -336,19 +358,22 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
     final logger = ref.read(loggerProvider);
 
     if (state.isActive) {
-      logger.warn(
-        'Backup.Auto',
+      logger.verbose(
+        'Automatic Backup',
         'Auto backup skipped - backup already in progress',
       );
       return;
     }
 
     if (!settings.shouldBackup(ref.read(appPlatformProvider))) {
-      logger.verbose('Backup.Auto', 'Auto backup skipped - conditions not met');
+      logger.verbose(
+        'Automatic Backup',
+        'Auto backup skipped - conditions not met',
+      );
       return;
     }
 
-    logger.verbose('Backup.Auto', 'Starting automatic backup');
+    logger.verbose('Automatic Backup', 'Starting automatic backup');
     await _performAutoBackup(settings, isManual: false);
   }
 
@@ -357,13 +382,13 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
 
     if (state.isActive) {
       logger.warn(
-        'Backup.Auto',
+        'Automatic Backup',
         'Manual auto backup skipped - backup already in progress',
       );
       return;
     }
 
-    logger.verbose('Backup.Auto', 'Starting manual auto backup');
+    logger.verbose('Automatic Backup', 'Starting manual auto backup');
     await _performAutoBackup(settings, isManual: true);
   }
 
@@ -373,13 +398,17 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
   }) async {
     final keepAlive = ref.keepAlive();
     final failure = ref.read(autoBackupFailureProvider.notifier);
-    failure.clear();
+    final failureRevision = failure.invalidateOlderOperations();
     final logger = ref.read(loggerProvider);
+    bool ownsOutcome() =>
+        failure.revision == failureRevision &&
+        ref.read(settingsProvider).autoBackup.userSelectedPath ==
+            settings.userSelectedPath;
 
     final startTime = DateTime.now();
     final backupType = isManual ? 'manual auto' : 'automatic';
 
-    logger.verbose('Backup.Auto', 'Performing $backupType backup');
+    logger.verbose('Automatic Backup', 'Performing $backupType backup');
 
     try {
       state = state.copyWith(
@@ -397,12 +426,13 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
         },
       );
 
-      if (result.success) {
-        logger.verbose(
-          'Backup.Auto',
-          'Auto backup completed successfully - updating last backup time',
-        );
+      if (!result.success) throw StateError('Backup did not complete');
 
+      logger.verbose(
+        'Automatic Backup',
+        'Auto backup completed successfully - updating last backup time',
+      );
+      try {
         // Merge completion metadata into current settings, not the job snapshot.
         await ref.read(settingsNotifierProvider.notifier).updateWith((s) {
           final current = s.autoBackup;
@@ -416,11 +446,12 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
             ),
           );
         });
-      } else {
-        logger.warn(
-          'Backup.Auto',
-          'Auto backup completed but with no success',
-        );
+      } catch (_) {
+        logger.warn('Automatic Backup', 'Could not save the last backup time');
+      }
+      if (ownsOutcome()) {
+        failure.clear();
+        unawaited(ref.read(autoBackupAlertProvider.notifier).backupSucceeded());
       }
 
       state = state.copyWith(
@@ -428,9 +459,26 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
         exportResult: result,
         progress: 1,
       );
-    } catch (e) {
-      final diagnostic = failure.report(e).diagnostic;
-      logger.error('Backup.Auto', 'Auto backup failed: $diagnostic');
+    } catch (e, stackTrace) {
+      if (!ownsOutcome()) {
+        // A validated directory or newer diagnostic supersedes this operation.
+        state = const BackupState(status: BackupStatus.idle);
+        return;
+      }
+      final reported = failure.report(e, revision: failureRevision);
+      if (!isManual) {
+        unawaited(
+          ref.read(autoBackupAlertProvider.notifier).automaticFailed(reported),
+        );
+      }
+      final diagnostic = reported.diagnostic;
+      logger.handledError(
+        'Automatic Backup',
+        'run_auto_backup',
+        error: e,
+        stackTrace: stackTrace,
+        outcome: diagnostic,
+      );
 
       state = state.copyWith(
         status: BackupStatus.error,
@@ -447,7 +495,7 @@ class BackupNotifier extends AutoDisposeNotifier<BackupState> {
 
       final duration = DateTime.now().difference(startTime);
       logger.verbose(
-        'Backup.Auto',
+        'Automatic Backup',
         'Auto backup process completed in ${duration.inMilliseconds}ms',
       );
       keepAlive.close();

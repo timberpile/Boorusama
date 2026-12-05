@@ -1,7 +1,6 @@
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/cache/providers.dart';
 import 'package:boorusama/core/search/options/providers.dart';
-import 'package:boorusama/core/search/options/labels.dart';
 import 'package:boorusama/core/search/options/search_option.dart';
 import 'package:boorusama/core/search/options/search_options_section.dart';
 import 'package:boorusama/core/search/search/src/views/search_landing_view.dart';
@@ -81,13 +80,9 @@ void main() {
           (640 - kToolbarHeight - 240) / 2,
         ),
       );
-      final age = capabilities.byKey('age')!;
-      final title = find.text(searchOptionTitle(context, age));
-      final description = find.text(searchOptionDescription(context, age));
-      expect(
-        tester.getTopLeft(description).dx,
-        greaterThan(tester.getTopRight(title).dx),
-      );
+      expect(find.text(t.labels.uploaded), findsOneWidget);
+      expect(find.text(t.descriptions.uploaded), findsNothing);
+      expect(find.byTooltip(t.descriptions.uploaded), findsNothing);
       expect(
         tester.getSize(find.byKey(const ValueKey('search-option.age'))).height,
         lessThanOrEqualTo(tester.getSize(list).height),
@@ -123,6 +118,7 @@ void main() {
       await tester.pumpAndSettle();
       // Pin a previously unpinned option; the existing pin remains first.
       final catalogTile = find.widgetWithText(ListTile, t.labels.sort);
+      expect(tester.widget<ListTile>(catalogTile).subtitle, isNull);
       await tester.tap(
         find.descendant(of: catalogTile, matching: find.byTooltip(t.pin)),
       );

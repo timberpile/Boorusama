@@ -1,3 +1,5 @@
+import '../../../../../boorus/rule34video/rule34video_repository.dart';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
@@ -17,6 +19,8 @@ import '../types/topic_organization.dart';
 import '../types/following_topic_sort.dart';
 import '../types/following_topic.dart';
 import 'following_topic_card.dart';
+import '../../../../../boorus/nhentai/galleries/followed_search.dart';
+import '../../../../boorus/booru/types.dart';
 import 'topic_new_posts_badge.dart';
 
 final class FollowingTopicFolderLastPost {
@@ -85,6 +89,7 @@ class FollowingTopicFolderCard extends StatelessWidget {
     required this.canMoveDown,
     required this.onOpen,
     this.onOpenFeed,
+    this.onFeedSettings,
     this.onSelect,
     this.selected = false,
     this.selecting = false,
@@ -111,6 +116,7 @@ class FollowingTopicFolderCard extends StatelessWidget {
   final bool canMoveDown;
   final VoidCallback onOpen;
   final VoidCallback? onOpenFeed;
+  final VoidCallback? onFeedSettings;
   final ValueChanged<FollowingTopicAction> onAction;
   final VoidCallback? onSelect;
   final bool selected;
@@ -191,6 +197,7 @@ class FollowingTopicFolderCard extends StatelessWidget {
                         folder: true,
                         syncActions: syncActions!,
                         readOnly: readOnly,
+                        onFeedSettings: onFeedSettings,
                         onRefresh: canRefresh
                             ? () => onAction(FollowingTopicAction.refresh)
                             : null,
@@ -303,7 +310,30 @@ class _FollowingFolderPreviewStrip extends ConsumerWidget {
       if (config == null || config.anonymousReadScope?.isCurrent == false) {
         continue;
       }
-      if (config.anonymousReadScope == null &&
+      if (config.auth.booruType == BooruType.rule34video &&
+          !rule34VideoAllowsExplicit(config.search.filter)) {
+        continue;
+      }
+      if (config.auth.booruType == BooruType.nhentai) {
+        if (!canFetch) continue;
+        final access = ref.watch(nhentaiTopicCoverAccessProvider(config));
+        if (access == null) continue;
+        candidateCount++;
+        final covers = ref.watch(
+          nhentaiTopicCoversProvider((
+            access,
+            topic.query,
+            topic.lastSuccessfulCheckAt,
+          )),
+        );
+        if (covers.isLoading) {
+          tiles.add(const KurumiImagePlaceholder());
+        } else if (covers case AsyncData(value: [final url, ...])) {
+          tiles.add(
+            BooruImage(imageUrl: url, config: config.auth, fit: BoxFit.cover),
+          );
+        }
+      } else if (config.anonymousReadScope == null &&
           storedUrl != null &&
           storedUrl.isNotEmpty) {
         candidateCount++;

@@ -147,14 +147,15 @@ private final class ExportClipboardChannel {
       }
       switch call.method {
       case "writeExport":
-        guard let text = arguments?["text"] as? String else {
+        guard let text = arguments?["text"] as? String,
+              let sensitive = arguments?["sensitive"] as? Bool else {
           result(FlutterError(code: "invalid_export", message: nil, details: nil))
           return
         }
         UIPasteboard.general.setItems([[
           Self.exportUTI: text,
           "public.utf8-plain-text": text,
-        ]])
+        ]], options: sensitive ? [.localOnly: true] : [:])
         result(nil)
       case "containsExport":
         result(UIPasteboard.general.contains(pasteboardTypes: [Self.exportUTI]))

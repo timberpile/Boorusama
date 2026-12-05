@@ -150,10 +150,18 @@ final class SourceMediaHttpClientAdapter implements HttpClientAdapter {
     final cancellation = cancelled.future.then<bool>((_) => false);
     try {
       while (await Future.any([iterator.moveNext(), cancellation])) {
+        if (cancelled.isCompleted) return;
         check();
         yield iterator.current;
       }
-      check();
+      // Closing the consumer can cancel the subscription as the cancellation
+      // signal wakes this generator. Finish quietly in that case, so there is
+      // no late error to deliver to an already disconnected reader.
+      if (!cancelled.isCompleted) check();
+    } catch (_) {
+      // The adapter may report its own abort error before the cancellation
+      // future wins the race above. A live consumer still sees real errors.
+      if (!cancelled.isCompleted) rethrow;
     } finally {
       await iterator.cancel();
       _finish(cancelled);

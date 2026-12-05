@@ -276,14 +276,17 @@ void main() {
       expect(find.byType(BooruImage), findsNothing);
       expect(find.byType(ExtendedRawImage), findsNothing);
       expect(fixture.adapter.requests, hasLength(1));
-      // The existing image stream reports cancellation after its last listener
-      // detaches. Consume only that expected revoked-request failure.
+      // The image stream reports cancellation after its last listener detaches.
       expect(
         tester.takeException(),
-        isA<StateError>().having(
-          (error) => error.message,
-          'message',
-          'Failed to load ${fixture.url}.',
+        isA<FetchFailure>().having(
+          (error) => error.originalException,
+          'cause',
+          isA<DioException>().having(
+            (error) => error.type,
+            'type',
+            DioExceptionType.cancel,
+          ),
         ),
       );
       expect(tester.takeException(), isNull);

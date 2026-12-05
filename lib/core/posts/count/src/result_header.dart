@@ -4,6 +4,8 @@ import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../configs/config/providers.dart';
+import '../../../search/options/media_filter_query.dart';
+import '../../filter/src/widgets/media_filter_view.dart';
 import '../../listing/providers.dart';
 import '../../post/types.dart';
 import 'post_count_provider.dart';
@@ -141,25 +143,37 @@ class SliverResultHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SliverToBoxAdapter(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          return constraints.maxWidth < 250
-              ? const SizedBox.shrink()
-              : Row(
-                  children: [
-                    ValueListenableBuilder(
-                      valueListenable: selectedTagString,
-                      builder: (context, value, _) => ResultHeaderWithProvider(
-                        cache: true,
-                        selectedTagsString: value,
-                        onRefresh: (maintainPage) => controller.refresh(
-                          maintainPage: maintainPage,
+      child: Builder(
+        builder: (context) {
+          final media = MediaFilterScope.maybeOf(context);
+          if (media?.localFilter.isActive ?? false) {
+            return const SizedBox.shrink();
+          }
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              return constraints.maxWidth < 250
+                  ? const SizedBox.shrink()
+                  : Row(
+                      children: [
+                        ValueListenableBuilder(
+                          valueListenable: selectedTagString,
+                          builder: (context, value, _) =>
+                              ResultHeaderWithProvider(
+                                cache: true,
+                                selectedTagsString: appendMediaFilterTerms(
+                                  value,
+                                  media?.nativeTerms ?? const [],
+                                ),
+                                onRefresh: (maintainPage) => controller.refresh(
+                                  maintainPage: maintainPage,
+                                ),
+                              ),
                         ),
-                      ),
-                    ),
-                    const Spacer(),
-                  ],
-                );
+                        const Spacer(),
+                      ],
+                    );
+            },
+          );
         },
       ),
     );
