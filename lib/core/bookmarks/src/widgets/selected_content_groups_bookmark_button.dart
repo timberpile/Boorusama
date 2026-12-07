@@ -67,7 +67,12 @@ class SelectedContentGroupsBookmarkButton extends ConsumerWidget {
                 groups.every((data) {
                   final id =
                       library.idByContent[data.summary.reference.identity];
-                  return id != null && library.membershipsForId(id).isNotEmpty;
+                  return id != null &&
+                      library
+                          .membershipsForId(id)
+                          .any(
+                            (groupId) => !library.mirrors.isReceived(groupId),
+                          );
                 });
           }),
         );

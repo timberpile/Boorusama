@@ -18,6 +18,8 @@ import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_group_re
 import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_repository.dart';
 import 'package:boorusama/core/bookmarks/src/data/providers.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_provider.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_group.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
 import 'package:boorusama/core/bookmarks/src/types/content_group_bookmark.dart';
 import 'package:boorusama/core/bookmarks/src/types/stored_group_snapshot.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_batch_dialog.dart';
@@ -52,6 +54,8 @@ import 'tag_store_test.dart' show Cache;
 
 const _targetName = 'Local bookmark group';
 const _targetId = '12345678-1234-4234-8234-123456789abc';
+const _receivedName = 'Received bookmark group';
+const _receivedId = '22222222-2222-4222-8222-222222222222';
 const _favoriteIds = {101, 102};
 
 void main() {
@@ -183,21 +187,25 @@ void main() {
         sourceKey: 'gallery:$id',
       );
       final at = DateTime.utc(2026);
+      ContentGroupBookmark draft(int id) => ContentGroupBookmark(
+        id: 0,
+        snapshot: StoredGroupSnapshot(
+          summary: ContentGroupSummary(reference: gallery(id)),
+        ),
+        createdAt: at,
+        observedAt: at,
+      );
+      final receivedGallery = selection.singleWhere(
+        (id) => id != previouslySavedId,
+      );
+      final receivedRecordId = await _storeReceivedGallery(
+        repository,
+        draft(receivedGallery),
+      );
       await container
           .read(bookmarkProvider.notifier)
           .addContentGroupDraftsToGroup(
-            [
-              ContentGroupBookmark(
-                id: 0,
-                snapshot: StoredGroupSnapshot(
-                  summary: ContentGroupSummary(
-                    reference: gallery(previouslySavedId),
-                  ),
-                ),
-                createdAt: at,
-                observedAt: at,
-              ),
-            ],
+            [draft(previouslySavedId)],
             _targetId,
           );
 
@@ -243,12 +251,17 @@ void main() {
         matching: find.byIcon(Symbols.bookmark),
       );
       expect(glyph.hitTestable(), findsOneWidget);
-      expect(tester.widget<Icon>(glyph).fill ?? 0, 0);
+      expect(
+        tester.widget<Icon>(glyph).fill ?? 0,
+        0,
+        reason: 'A received-only Gallery does not count as locally saved',
+      );
 
       await tester.tap(action);
       await tester.pumpAndSettle();
       final dialog = find.byType(BookmarkBatchDialog);
       expect(dialog, findsOneWidget);
+      expect(find.text(_receivedName), findsNothing);
       final target = find
           .descendant(
             of: dialog,
@@ -272,6 +285,9 @@ void main() {
         (await groups.getGroup(_targetId))!.bookmarkIds,
         saved.map((row) => row.id).toSet(),
       );
+      expect((await groups.getGroup(_receivedId))!.bookmarkIds, {
+        receivedRecordId,
+      });
       expect(container.read(remoteState).ids, _favoriteIds);
       expect(accountRequests, [('GET', '/api/v2/favorites', '1')]);
       expect(
@@ -286,6 +302,42 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+}
+
+Future<int> _storeReceivedGallery(
+  BookmarkHiveRepository repository,
+  ContentGroupBookmark draft,
+) async {
+  const publisher = '33333333-3333-4333-8333-333333333333';
+  const source = '44444444-4444-4444-8444-444444444444';
+  final id = (await repository.reserveIds(1)).single;
+  final group = BookmarkGroup(
+    id: _receivedId,
+    name: _receivedName,
+    bookmarkIds: {id},
+    addedAt: {id: draft.createdAt},
+  );
+  await repository.commitMirrorOrganization(
+    expected: const BookmarkMirrorState.empty(),
+    next: BookmarkMirrorState(
+      epoch: 1,
+      owners: {
+        _receivedId: BookmarkMirrorOwner(
+          publisher: publisher,
+          source: source,
+          revision: 1,
+          payloadDigest: 'a' * 64,
+          groupDigest: bookmarkMirrorGroupDigest(group),
+        ),
+      },
+      subscriptions: const {
+        publisher: {source},
+      },
+    ),
+    records: [draft.copyWith(id: id)],
+    groups: [group],
+  );
+  return id;
 }
 
 Future<
