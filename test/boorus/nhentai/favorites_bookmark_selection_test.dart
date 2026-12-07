@@ -1,0 +1,368 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:booru_clients/nhentai.dart';
+import 'package:boorusama/boorus/nhentai/availability.dart';
+import 'package:boorusama/boorus/nhentai/client_provider.dart';
+import 'package:boorusama/boorus/nhentai/favorites/account.dart';
+import 'package:boorusama/boorus/nhentai/favorites/cache.dart';
+import 'package:boorusama/boorus/nhentai/galleries/capability.dart';
+import 'package:boorusama/boorus/nhentai/galleries/listing.dart';
+import 'package:boorusama/boorus/nhentai/galleries/source.dart';
+import 'package:boorusama/boorus/nhentai/search/page.dart';
+import 'package:boorusama/boorus/nhentai/tags/store.dart';
+import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_group_hive_object.dart';
+import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_group_repository_hive.dart';
+import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_hive_object.dart';
+import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_group_repository.dart';
+import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_repository.dart';
+import 'package:boorusama/core/bookmarks/src/data/providers.dart';
+import 'package:boorusama/core/bookmarks/src/providers/bookmark_provider.dart';
+import 'package:boorusama/core/bookmarks/src/types/content_group_bookmark.dart';
+import 'package:boorusama/core/bookmarks/src/types/stored_group_snapshot.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/bookmark_batch_dialog.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/selected_content_groups_bookmark_button.dart';
+import 'package:boorusama/core/boorus/booru/types.dart';
+import 'package:boorusama/core/cache/providers.dart';
+import 'package:boorusama/core/configs/config/types.dart';
+import 'package:boorusama/core/configs/manage/providers.dart';
+import 'package:boorusama/core/content/anonymous_source_policy.dart';
+import 'package:boorusama/core/content/content_access_provider.dart';
+import 'package:boorusama/core/content/nhentai_public_transport.dart';
+import 'package:boorusama/core/content/groups/group_source_provider.dart';
+import 'package:boorusama/core/content/types.dart';
+import 'package:boorusama/core/content/widgets/native_content_grid.dart';
+import 'package:boorusama/core/hive/hive_adapters.dart';
+import 'package:boorusama/core/posts/favorites/widgets.dart';
+import 'package:boorusama/core/posts/pools/pool_grid_item.dart';
+import 'package:boorusama/core/posts/post/types.dart';
+import 'package:boorusama/core/widgets/multi_select_button.dart';
+import 'package:boorusama/foundation/data_mutation_coordinator.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
+import 'package:kurumi/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
+
+import '../../core/search/following_topics/following_topic_test_utils.dart';
+import '../../support/fakes/memory_repositories.dart'
+    show MemoryPersistentCacheStore;
+import 'fixtures.dart';
+import 'tag_store_test.dart' show Cache;
+
+const _targetName = 'Local bookmark group';
+const _targetId = '12345678-1234-4234-8234-123456789abc';
+const _favoriteIds = {101, 102};
+
+void main() {
+  for (final (label, selection, previouslySavedId) in [
+    ('one Gallery', [101], 102),
+    ('multiple Galleries', [101, 102], 101),
+  ]) {
+    testWidgets('Favorites shows saved membership for $label after saving', (
+      tester,
+    ) async {
+      final (coordinator, repository, groups) = await _openBookmarkLibrary();
+      final config = galleryAccess().config!.copyWith(
+        apiKey: 'fixture-gallery-api-key',
+      );
+      final access = ContentAccessContext.profile(
+        config: config,
+        authEpoch: 1,
+        policyEpoch: 1,
+      );
+      final accountRequests = <(String, String, String?)>[];
+      final accountDio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              accountRequests.add((
+                request.method,
+                request.uri.path,
+                request.uri.queryParameters['page'],
+              ));
+              if (request.method != 'GET' ||
+                  request.uri.path != '/api/v2/favorites') {
+                handler.reject(DioException(requestOptions: request));
+                return;
+              }
+              handler.resolve(
+                Response(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: {
+                    'result': [
+                      for (final id in _favoriteIds)
+                        {'id': id, 'english_title': 'Fixture Gallery $id'},
+                    ],
+                    'num_pages': 1,
+                    'total': _favoriteIds.length,
+                    'per_page': _favoriteIds.length,
+                  },
+                ),
+              );
+            },
+          ),
+        );
+      final publicDio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              handler.reject(DioException(requestOptions: request));
+            },
+          ),
+        );
+      publicDio.httpClientAdapter = NhentaiPublicTransport(
+        dio: publicDio,
+        source: const AnonymousSourcePolicy(nhentaiEnabled: true)
+            .resolve(BooruType.nhentai, Uri.parse(config.url))!,
+        current: () => true,
+      );
+      final tags = NhentaiTagCache(
+        store: NhentaiPersistentTagStore(Cache()),
+        lookup: (_, _) async => throw StateError('unexpected tag request'),
+        catalog: (_, _, _, _) async =>
+            throw StateError('unexpected catalog request'),
+      );
+      final source = NhentaiGallerySource(
+        access: access,
+        fetchGallery: (_) async => throw StateError('unexpected Gallery read'),
+        mediaPolicy: () async => galleryPolicy(),
+      );
+      final harness = FollowingTopicHarness(
+        profiles: [config],
+        overrides: [
+          dataMutationCoordinatorProvider.overrideWithValue(coordinator),
+          currentReadOnlyBooruConfigProvider.overrideWithValue(config),
+          contentProfileAccessProvider.overrideWith(
+            () => _ProfileAccess(access),
+          ),
+          contentAccessContextProvider(access.key).overrideWithValue(access),
+          booruGroupCapabilityProvider(BooruType.nhentai).overrideWith(
+            createNhentaiGroupCapability,
+          ),
+          nhentaiAvailableProvider.overrideWithValue(true),
+          persistentCacheStoreProvider.overrideWithValue(
+            MemoryPersistentCacheStore(),
+          ),
+          nhentaiAccountClientProvider(access.key).overrideWithValue(
+            NhentaiAccountClient(dio: accountDio),
+          ),
+          nhentaiDioProvider(config.auth).overrideWithValue(publicDio),
+          nhentaiGalleryListingProvider(access.key).overrideWithValue(
+            NhentaiGalleryListing(
+              source: source,
+              blacklist: const {},
+              cache: tags,
+              current: () => true,
+            ),
+          ),
+          bookmarkRepoProvider.overrideWith((_) => repository),
+          bookmarkGroupRepoProvider.overrideWith((_) => groups),
+          bookmarkUrlResolverProvider.overrideWith(
+            (_, _) => const DefaultImageUrlResolver(),
+          ),
+        ],
+      );
+      addTearDown(() {
+        harness.dispose();
+        source.dispose();
+        tags.dispose();
+        publicDio.close(force: true);
+        accountDio.close(force: true);
+      });
+
+      final container = harness.container;
+      final remoteState = nhentaiFavoriteCacheProvider(
+        nhentaiFavoriteOwner(access),
+      );
+      ContentReference gallery(int id) => const ContentReferenceCodec().parse(
+        engine: BooruType.nhentai,
+        site: Uri.parse(config.url),
+        kind: ContentKind.group,
+        sourceKey: 'gallery:$id',
+      );
+      final at = DateTime.utc(2026);
+      await container
+          .read(bookmarkProvider.notifier)
+          .addContentGroupDraftsToGroup(
+            [
+              ContentGroupBookmark(
+                id: 0,
+                snapshot: StoredGroupSnapshot(
+                  summary: ContentGroupSummary(
+                    reference: gallery(previouslySavedId),
+                  ),
+                ),
+                createdAt: at,
+                observedAt: at,
+              ),
+            ],
+            _targetId,
+          );
+
+      await harness.pump(tester, const NhentaiFavoritesPage());
+      await tester.pumpAndSettle();
+      final grid = tester.element(find.byType(NativeContentGrid));
+      expect(
+        tester
+            .widgetList<QuickFavoriteButton>(find.byType(QuickFavoriteButton))
+            .map((heart) => heart.isFaved),
+        [true, true],
+      );
+
+      Offset cardPoint(int id) {
+        final card = find.byWidgetPredicate(
+          (widget) =>
+              widget is PoolGridItem && widget.name == 'Fixture Gallery $id',
+        );
+        return tester.getTopLeft(card) + const Offset(24, 24);
+      }
+
+      await tester.longPressAt(cardPoint(selection.first));
+      await tester.pumpAndSettle();
+      for (final id in selection.skip(1)) {
+        await tester.tapAt(cardPoint(id));
+        await tester.pumpAndSettle();
+      }
+
+      final control = find.byType(SelectedContentGroupsBookmarkButton);
+      expect(
+        tester
+            .widget<SelectedContentGroupsBookmarkButton>(control)
+            .groups
+            .map((group) => group.summary.reference.identity),
+        unorderedEquals(selection.map((id) => gallery(id).identity)),
+      );
+      final action = find.descendant(
+        of: control,
+        matching: find.byType(MultiSelectButton),
+      );
+      final glyph = find.descendant(
+        of: action,
+        matching: find.byIcon(Symbols.bookmark),
+      );
+      expect(glyph.hitTestable(), findsOneWidget);
+      expect(tester.widget<Icon>(glyph).fill ?? 0, 0);
+
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      final dialog = find.byType(BookmarkBatchDialog);
+      expect(dialog, findsOneWidget);
+      final target = find
+          .descendant(
+            of: dialog,
+            matching: find.byKey(
+              const ValueKey(('bookmark-picker-group', _targetId)),
+            ),
+          )
+          .hitTestable();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+
+      expect(dialog, findsNothing);
+      expect(tester.element(find.byType(NativeContentGrid)), same(grid));
+      final saved = (await repository.readAll())
+          .whereType<ContentGroupBookmark>();
+      expect(
+        saved.map((row) => row.reference.identity),
+        unorderedEquals(_favoriteIds.map((id) => gallery(id).identity)),
+      );
+      expect(
+        (await groups.getGroup(_targetId))!.bookmarkIds,
+        saved.map((row) => row.id).toSet(),
+      );
+      expect(container.read(remoteState).ids, _favoriteIds);
+      expect(accountRequests, [('GET', '/api/v2/favorites', '1')]);
+      expect(
+        tester.widget<Icon>(glyph).fill,
+        1,
+        reason:
+            'Selection shows its saved memberships while Favorites is mounted',
+      );
+      // Let the picker success toast expire after the immediate status check.
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+}
+
+Future<
+  (
+    DataMutationCoordinator,
+    BookmarkHiveRepository,
+    UnifiedBookmarkGroupRepository,
+  )
+>
+_openBookmarkLibrary() async {
+  final hiveRoot = '${Directory.current.parent.path}/memory_hive';
+  Hive.init(hiveRoot);
+  if (!Hive.isAdapterRegistered(4)) {
+    Hive.registerAdapter(BookmarkHiveObjectAdapter());
+  }
+  if (!Hive.isAdapterRegistered(5)) {
+    Hive.registerAdapter(BookmarkGroupHiveObjectAdapter());
+  }
+  addTearDown(Hive.close);
+  Future<Box<T>> open<T>(String name) =>
+      Hive.openBox<T>(name, bytes: Uint8List(0));
+  final postRows = await open<BookmarkHiveObject>('posts');
+  final payloads = await open<dynamic>('payloads');
+  final metadata = await open<dynamic>('metadata');
+  const groupName = 'groups_hierarchy_v2';
+  const organizationName = 'organization_hierarchy_v2';
+  final groupRows = await open<BookmarkGroupHiveObject>(groupName);
+  final organization = await open<dynamic>(organizationName);
+  final coordinator = DataMutationCoordinator();
+  final repository = BookmarkHiveRepository(
+    postRows,
+    groupPayloadBox: payloads,
+    metadataBox: metadata,
+    coordinator: coordinator,
+    syncBoxes: (_) async {},
+  );
+  await repository.readAll();
+  // Declare the hierarchy generation backed by the already-open memory boxes.
+  await metadata.put('activeOrganization', {
+    'version': 2,
+    'hierarchyPlanHash': 'fixture',
+    'generation': {'groups': groupName, 'organization': organizationName},
+  });
+  // The generation check normally confirms both backing files exist.
+  await IOOverrides.runZoned(
+    repository.readAll,
+    createFile: (path) {
+      if (path == '$hiveRoot/$groupName.hive' ||
+          path == '$hiveRoot/$organizationName.hive') {
+        return _PresentGenerationFile();
+      }
+      throw StateError('Unexpected fixture file access: $path');
+    },
+  );
+  final groups = UnifiedBookmarkGroupRepository(
+    bookmarks: repository,
+    reader: BookmarkGroupRepositoryHive(
+      groupRows,
+      organizationBox: organization,
+    ),
+  );
+  await groups.createGroup(_targetName, id: _targetId);
+  return (coordinator, repository, groups);
+}
+
+class _ProfileAccess extends ContentProfileAccess {
+  _ProfileAccess(this.access);
+  final ContentAccessContext access;
+
+  @override
+  ContentAccessContext build(String profileId) => access;
+}
+
+class _PresentGenerationFile implements File {
+  @override
+  Future<bool> exists() async => true;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

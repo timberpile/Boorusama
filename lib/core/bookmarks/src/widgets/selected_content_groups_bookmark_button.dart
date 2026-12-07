@@ -57,10 +57,24 @@ class SelectedContentGroupsBookmarkButton extends ConsumerWidget {
       ref.watch(contentAccessContextProvider(key));
     }
     final container = ProviderScope.containerOf(context, listen: false);
+    final valid = _valid(container, groups);
+    final allSaved =
+        valid &&
+        ref.watch(
+          bookmarkProvider.select((state) {
+            final library = state.valueOrNull;
+            return library != null &&
+                groups.every((data) {
+                  final id =
+                      library.idByContent[data.summary.reference.identity];
+                  return id != null && library.membershipsForId(id).isNotEmpty;
+                });
+          }),
+        );
     return MultiSelectButton(
-      icon: const Icon(Symbols.bookmark),
+      icon: Icon(Symbols.bookmark, fill: allSaved ? 1 : 0),
       name: context.t.post.action.bookmark,
-      onPressed: !_valid(container, groups)
+      onPressed: !valid
           ? null
           : () async {
               final captured = List<GroupBookmarkPresentationData>.unmodifiable(
