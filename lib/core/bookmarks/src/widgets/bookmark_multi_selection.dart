@@ -457,13 +457,8 @@ Future<BookmarkGroupSelectionTarget?> showBookmarkGroupSelectionDialog(
   Set<String>? allowedGroupIds,
 }) {
   if (contentDrafts.isNotEmpty &&
-      (operation != BookmarkMultiSelectionOperation.add ||
-          posts.isNotEmpty ||
-          pools.isNotEmpty ||
-          records.isNotEmpty)) {
-    throw ArgumentError(
-      'Native drafts require an exclusive additive selection',
-    );
+      (posts.isNotEmpty || pools.isNotEmpty || records.isNotEmpty)) {
+    throw ArgumentError('Native drafts require an exclusive selection');
   }
   return showDialog<BookmarkGroupSelectionTarget>(
     context: context,

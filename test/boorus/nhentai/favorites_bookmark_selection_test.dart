@@ -38,7 +38,6 @@ import 'package:boorusama/core/hive/hive_adapters.dart';
 import 'package:boorusama/core/posts/favorites/widgets.dart';
 import 'package:boorusama/core/posts/pools/pool_grid_item.dart';
 import 'package:boorusama/core/posts/post/types.dart';
-import 'package:boorusama/core/widgets/multi_select_button.dart';
 import 'package:boorusama/foundation/data_mutation_coordinator.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,18 +53,32 @@ import 'tag_store_test.dart' show Cache;
 
 const _targetName = 'Local bookmark group';
 const _targetId = '12345678-1234-4234-8234-123456789abc';
+const _otherId = '55555555-5555-4555-8555-555555555555';
 const _receivedName = 'Received bookmark group';
 const _receivedId = '22222222-2222-4222-8222-222222222222';
 const _favoriteIds = {101, 102};
 
 void main() {
-  for (final (label, selection, previouslySavedId) in [
-    ('one Gallery', [101], 102),
-    ('multiple Galleries', [101, 102], 101),
+  for (final (label, selection, previouslySavedId, narrow) in [
+    ('one Gallery', [101], 102, false),
+    ('multiple Galleries', [101, 102], 101, false),
+    (
+      'multiple Galleries at narrow width and enlarged text',
+      [101, 102],
+      101,
+      true,
+    ),
   ]) {
-    testWidgets('Favorites shows saved membership for $label after saving', (
+    testWidgets('Favorites reflects local bookmark membership for $label', (
       tester,
     ) async {
+      if (narrow) {
+        await tester.binding.setSurfaceSize(const Size(320, 800));
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      }
+      final bulk = selection.length > 1;
       final (coordinator, repository, groups) = await _openBookmarkLibrary();
       final config = galleryAccess().config!.copyWith(
         apiKey: 'fixture-gallery-api-key',
@@ -202,12 +215,20 @@ void main() {
         repository,
         draft(receivedGallery),
       );
-      await container
-          .read(bookmarkProvider.notifier)
-          .addContentGroupDraftsToGroup(
-            [draft(previouslySavedId)],
-            _targetId,
-          );
+      if (bulk) {
+        await groups.createGroup('Other local group', id: _otherId);
+      }
+      final notifier = container.read(bookmarkProvider.notifier);
+      await notifier.addContentGroupDraftsToGroup(
+        [draft(previouslySavedId), if (bulk) draft(103)],
+        _targetId,
+      );
+      if (bulk) {
+        await notifier.addContentGroupDraftsToGroup(
+          [draft(previouslySavedId)],
+          _otherId,
+        );
+      }
 
       await harness.pump(tester, const NhentaiFavoritesPage());
       await tester.pumpAndSettle();
@@ -242,24 +263,31 @@ void main() {
             .map((group) => group.summary.reference.identity),
         unorderedEquals(selection.map((id) => gallery(id).identity)),
       );
-      final action = find.descendant(
-        of: control,
-        matching: find.byType(MultiSelectButton),
-      );
       final glyph = find.descendant(
-        of: action,
+        of: control,
         matching: find.byIcon(Symbols.bookmark),
       );
-      expect(glyph.hitTestable(), findsOneWidget);
       expect(
         tester.widget<Icon>(glyph).fill ?? 0,
         0,
         reason: 'A received-only Gallery does not count as locally saved',
       );
 
-      await tester.tap(action);
-      await tester.pumpAndSettle();
       final dialog = find.byType(BookmarkBatchDialog);
+      Future<void> openPicker(String operation, String title) async {
+        await tester.tap(control);
+        await tester.pumpAndSettle();
+        if (bulk) {
+          expect(find.text('Add To'), findsOneWidget);
+          expect(find.text('Remove From'), findsOneWidget);
+          expect(dialog, findsNothing);
+          await tester.tap(find.text(operation));
+          await tester.pumpAndSettle();
+          expect(find.text(title), findsOneWidget);
+        }
+      }
+
+      await openPicker('Add To', 'Add Bookmarks to Group');
       expect(dialog, findsOneWidget);
       expect(find.text(_receivedName), findsNothing);
       final target = find
@@ -279,26 +307,79 @@ void main() {
           .whereType<ContentGroupBookmark>();
       expect(
         saved.map((row) => row.reference.identity),
-        unorderedEquals(_favoriteIds.map((id) => gallery(id).identity)),
+        unorderedEquals([
+          for (final id in _favoriteIds) gallery(id).identity,
+          if (bulk) gallery(103).identity,
+        ]),
       );
+      final addedGroup = (await groups.getGroup(_targetId))!;
       expect(
-        (await groups.getGroup(_targetId))!.bookmarkIds,
+        addedGroup.bookmarkIds,
         saved.map((row) => row.id).toSet(),
       );
       expect((await groups.getGroup(_receivedId))!.bookmarkIds, {
         receivedRecordId,
       });
-      expect(container.read(remoteState).ids, _favoriteIds);
-      expect(accountRequests, [('GET', '/api/v2/favorites', '1')]);
       expect(
         tester.widget<Icon>(glyph).fill,
         1,
         reason:
             'Selection shows its saved memberships while Favorites is mounted',
       );
-      // Let the picker success toast expire after the immediate status check.
+      if (bulk) {
+        expect(find.text('Added 1 bookmarks to $_targetName'), findsOneWidget);
+      }
+      // Advance the controlled clock past the add confirmation.
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
+
+      if (bulk) {
+        final otherGroup = (await groups.getGroup(_otherId))!;
+        final unselected = saved.singleWhere(
+          (row) => row.reference.identity == gallery(103).identity,
+        );
+        await openPicker('Remove From', 'Remove Bookmarks from Group');
+        expect(find.text(_receivedName), findsNothing);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        expect(dialog, findsNothing);
+        expect(tester.element(find.byType(NativeContentGrid)), same(grid));
+        expect(tester.widget<Icon>(glyph).fill, 0);
+        expect((await groups.getGroup(_targetId))!.bookmarkIds, {
+          unselected.id,
+        });
+        expect(await groups.getGroup(_otherId), otherGroup);
+        expect(find.text('Undo'), findsOneWidget);
+        await tester.tap(find.text('Undo'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Icon>(glyph).fill, 1);
+        expect(await groups.getGroup(_targetId), addedGroup);
+        expect(await groups.getGroup(_otherId), otherGroup);
+        expect((await groups.getGroup(_receivedId))!.bookmarkIds, {
+          receivedRecordId,
+        });
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+
+        await openPicker('Remove From', 'Remove Bookmarks from Group');
+        expect(
+          find.descendant(of: target, matching: find.text('2 of 2 selected')),
+          findsOneWidget,
+        );
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+        await openPicker('Remove From', 'Remove Bookmarks from Group');
+        expect(target, findsNothing);
+        expect(find.text('Other local group'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
+
+      expect(tester.element(find.byType(NativeContentGrid)), same(grid));
+      expect(container.read(remoteState).ids, _favoriteIds);
+      expect(accountRequests, [('GET', '/api/v2/favorites', '1')]);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
