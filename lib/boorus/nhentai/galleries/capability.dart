@@ -153,10 +153,12 @@ class NhentaiGroupPresentation
   @override
   List<Widget> buildSelectionActions(
     BuildContext context,
-    List<GroupBookmarkPresentationData> groups,
-  ) => [
+    List<GroupBookmarkPresentationData> groups, {
+    bool showBulkMembershipActions = false,
+  }) => [
     SelectedContentGroupsBookmarkButton(
       groups: groups,
+      showBulkMembershipActions: showBulkMembershipActions,
       supports: (data) =>
           supports(data.summary) && data.access.key.profileId != null,
       request: (_, data) =>

@@ -773,17 +773,20 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
 
   Future<BookmarkGroupRemovalResult> removeSavedRecordsFromGroup(
     Iterable<Bookmark> records,
-    String groupId,
-  ) => _serialize(() async {
-    final removal = await (await _service).removeBookmarksFromGroup(
-      records,
-      groupId,
-    );
-    if (removal.removedCount > 0) await _rememberManualGroup(groupId);
-    _recordRemoval(removal);
-    await _publishCommittedMutation();
-    return removal;
-  });
+    String groupId, {
+    void Function()? beforeCommit,
+  }) => withBookmarkCommitGuard(
+    () => _serialize(() async {
+      final service = await _service;
+      beforeCommit?.call();
+      final removal = await service.removeBookmarksFromGroup(records, groupId);
+      if (removal.removedCount > 0) await _rememberManualGroup(groupId);
+      _recordRemoval(removal);
+      await _publishCommittedMutation();
+      return removal;
+    }),
+    beforeCommit,
+  );
 
   Future<BookmarkToggleOutcome> togglePoolTarget(
     CollectionBookmark draft, {

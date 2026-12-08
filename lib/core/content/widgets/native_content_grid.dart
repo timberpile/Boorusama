@@ -90,6 +90,7 @@ class NativeContentGrid extends ConsumerStatefulWidget {
     this.groupLabel,
     this.showGroupBadgeIcon = true,
     this.groupQuickAction,
+    this.groupSelectionActions,
     super.key,
   });
   static NativeContentController controllerOf(BuildContext context) =>
@@ -113,6 +114,11 @@ class NativeContentGrid extends ConsumerStatefulWidget {
   final String Function(BuildContext, ContentGroupSummary)? groupLabel;
   final bool showGroupBadgeIcon;
   final Widget? Function(BuildContext, ContentGroupSummary)? groupQuickAction;
+  final List<Widget> Function(
+    BuildContext,
+    List<GroupBookmarkPresentationData>,
+  )?
+  groupSelectionActions;
   @override
   ConsumerState<NativeContentGrid> createState() => _NativeContentGridState();
 }
@@ -483,22 +489,23 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                                     ),
                                   if (presentation
                                       is BooruGroupSelectionPresentation)
-                                    ...(presentation!
-                                            as BooruGroupSelectionPresentation)
-                                        .buildSelectionActions(context, [
-                                          for (final (index, entry)
-                                              in _controller.entries.indexed)
-                                            if (entry is GroupContentEntry &&
-                                                selectedKeys.contains(
-                                                  _controller
-                                                      .viewerEntries[index]
-                                                      .occurrenceId,
-                                                ))
-                                              GroupBookmarkPresentationData(
-                                                access: widget.access,
-                                                summary: entry.summary,
-                                              ),
-                                        ]),
+                                    ...(widget.groupSelectionActions ??
+                                        (presentation!
+                                                as BooruGroupSelectionPresentation)
+                                            .buildSelectionActions)(context, [
+                                      for (final (index, entry)
+                                          in _controller.entries.indexed)
+                                        if (entry is GroupContentEntry &&
+                                            selectedKeys.contains(
+                                              _controller
+                                                  .viewerEntries[index]
+                                                  .occurrenceId,
+                                            ))
+                                          GroupBookmarkPresentationData(
+                                            access: widget.access,
+                                            summary: entry.summary,
+                                          ),
+                                    ]),
                                 ],
                               ),
                             ),

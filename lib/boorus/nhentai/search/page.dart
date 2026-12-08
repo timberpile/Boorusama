@@ -34,6 +34,7 @@ import '../client_provider.dart';
 import '../favorites/account.dart';
 import '../favorites/cache.dart';
 import '../favorites/control.dart';
+import '../galleries/capability.dart';
 import '../galleries/listing.dart';
 import '../galleries/mapper.dart';
 import '../tags/providers.dart';
@@ -288,6 +289,14 @@ class _GalleryGridState extends ConsumerState<_GalleryGrid> {
         access: access,
         galleryId: nhentaiIdFromReference(group.reference),
       ),
+      groupSelectionActions: kind == _GalleryListingKind.favorites
+          ? (context, groups) =>
+                const NhentaiGroupPresentation().buildSelectionActions(
+                  context,
+                  groups,
+                  showBulkMembershipActions: true,
+                )
+          : null,
       onRefresh: () {
         _seen.clear();
         source.invalidateAll();
