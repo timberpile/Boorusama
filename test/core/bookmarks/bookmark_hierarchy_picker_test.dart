@@ -13,6 +13,8 @@ import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/posts/related/related_posts_order_value.dart';
+import 'package:boorusama/core/settings/providers.dart';
+import 'package:boorusama/core/settings/types.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -256,6 +258,7 @@ Future<_Fixture> _mount(
   );
   final container = ProviderContainer(
     overrides: [
+      settingsProvider.overrideWithValue(Settings.defaultSettings),
       bookmarkProvider.overrideWith(() => library),
       recentBookmarkGroupsProvider.overrideWith(
         (ref) => Future.sync(() => recentGroups),

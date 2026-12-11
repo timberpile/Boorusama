@@ -24,6 +24,7 @@ class KurumiAnchor extends StatefulWidget {
     this.backdropColor,
     this.reduceAnimation,
     this.constrainToViewport = false,
+    this.retainWhileCovered,
   });
 
   final AnchorController controller;
@@ -43,6 +44,9 @@ class KurumiAnchor extends StatefulWidget {
 
   /// Opt in when the overlay content can scroll within the available viewport.
   final bool constrainToViewport;
+
+  /// Whether to retain the overlay when a child route takes focus.
+  final bool Function()? retainWhileCovered;
 
   @override
   State<KurumiAnchor> createState() => _KurumiAnchorState();
@@ -127,11 +131,14 @@ class _KurumiAnchorState extends State<KurumiAnchor>
     final viewPadding =
         widget.viewPadding ?? EdgeInsets.all(isDesktop ? 4 : 12);
     final view = View.of(context);
+    final route = widget.retainWhileCovered != null
+        ? ModalRoute.of(context)
+        : null;
 
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, child) => KurumiBackHandler(
-        enabled: widget.controller.isShowing,
+        enabled: widget.controller.isShowing && (route?.isCurrent ?? true),
         onBack: widget.onBack ?? widget.controller.hide,
         child: child!,
       ),
@@ -168,7 +175,10 @@ class _KurumiAnchorState extends State<KurumiAnchor>
         overlayBuilder: (context) => FocusScope(
           node: _overlayScope,
           onFocusChange: (hasFocus) {
-            if (!hasFocus && widget.controller.isShowing) {
+            if (!hasFocus &&
+                widget.controller.isShowing &&
+                (route?.isCurrent != false ||
+                    !(widget.retainWhileCovered?.call() ?? false))) {
               widget.controller.hide();
             }
           },

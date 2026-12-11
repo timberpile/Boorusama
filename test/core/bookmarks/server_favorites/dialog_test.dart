@@ -55,6 +55,7 @@ void main() {
     List<BooruConfig>? profiles,
     List<CollectionFolder> folders = const [],
     List<String>? order,
+    bool keepBookmarkPickerOpen = false,
   }) async {
     final groups = MemoryBookmarkGroupRepository();
     folderGroupIds = {
@@ -102,6 +103,7 @@ void main() {
         settingsProvider.overrideWithValue(
           Settings.defaultSettings.copyWith(
             booruConfigIdOrders: order?.join(' ') ?? '',
+            keepBookmarkPickerOpen: keepBookmarkPickerOpen,
           ),
         ),
         settingsNotifierProvider.overrideWith(
@@ -617,6 +619,7 @@ void main() {
     'long lists scroll and nested selections stay as drafts in both pickers',
     (tester) async {
       await prepare(
+        keepBookmarkPickerOpen: true,
         folders: [
           for (var i = 0; i < 16; i++)
             CollectionFolder(

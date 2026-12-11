@@ -226,6 +226,7 @@ class _Library extends BookmarkLibraryNotifier {
     Iterable<Bookmark> records, {
     String? folderId,
     String? parentGroupId,
+    Iterable<Bookmark> drafts = const [],
   }) async {
     events.add('createGroup');
     final parent = parentGroupId ?? folderId;

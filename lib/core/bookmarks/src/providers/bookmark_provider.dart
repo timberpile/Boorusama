@@ -617,12 +617,14 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
     Iterable<Bookmark> records, {
     String? folderId,
     String? parentGroupId,
+    Iterable<Bookmark> drafts = const [],
   }) => _runTrackedMutation(() async {
     final result = await (await _service).createGroupWithSavedRecords(
       name,
       records,
       folderId: folderId,
       parentGroupId: parentGroupId,
+      drafts: drafts,
     );
     if (result.addedCount > 0) await _rememberManualGroup(result.group.id);
     return result;

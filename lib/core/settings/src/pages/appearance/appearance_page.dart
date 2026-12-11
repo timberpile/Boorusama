@@ -95,6 +95,13 @@ class _AppearancePageState extends ConsumerState<AppearancePage> {
           ),
         ),
         KurumiSwitchListTile(
+          title: Text(context.t.settings.appearance.keep_bookmark_picker_open),
+          value: settings.keepBookmarkPickerOpen,
+          onChanged: (value) => notifier.updateWith(
+            (settings) => settings.copyWith(keepBookmarkPickerOpen: value),
+          ),
+        ),
+        KurumiSwitchListTile(
           title: Text(
             context.t.settings.appearance.count_synced_groups_as_bookmarks,
           ),

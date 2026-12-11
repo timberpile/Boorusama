@@ -3,7 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../configs/manage/providers.dart';
 import '../../../configs/config/types.dart';
 import '../../../content/content_access_provider.dart';
+import '../types/bookmark.dart';
+import '../types/bookmark_library_state.dart';
 import '../types/bookmark_picker_request.dart';
+import '../types/bookmark_record_fields.dart';
 import '../types/unified_bookmark_store.dart';
 import '../services/bookmark_library_service.dart';
 import '../types/bookmark_target.dart';
@@ -49,6 +52,39 @@ void watchBookmarkPickerDraft(WidgetRef ref, BookmarkPickerRequest request) {
   }
 }
 
+/// A saved item can lose its local ID when this picker removes its last
+/// membership. Keep the removed snapshot so a later save can use the same
+/// content, and bind to the new ID if it is restored by Undo or another save.
+class BookmarkPickerSavedTarget {
+  BookmarkPickerSavedTarget(this._record);
+
+  Bookmark _record;
+  Bookmark? _removed;
+
+  void _didRemove(BookmarkGroupRemovalResult removal) {
+    _removed = removal.deletedRecords
+        .where(
+          (record) =>
+              record.id == _record.id &&
+              bookmarkContentIdentity(record) != null,
+        )
+        .firstOrNull;
+  }
+
+  int recordId(BookmarkLibraryState? library) {
+    if (_removed case final removed?) {
+      final identity = bookmarkContentIdentity(removed);
+      final restored = library?.byId[library.idByContent[identity]];
+      if (restored != null &&
+          bookmarkEngine(restored) == bookmarkEngine(removed)) {
+        _record = restored;
+        _removed = null;
+      }
+    }
+    return _record.id;
+  }
+}
+
 /// One operation owner per picker, transferred explicitly to group creation.
 /// The presenter supplies ownership, including the anchor's closing animation.
 class BookmarkPickerActions {
@@ -56,7 +92,13 @@ class BookmarkPickerActions {
     required this.container,
     required BookmarkPickerRequest request,
     required this.isActive,
-  }) : request = switch (request) {
+    BookmarkPickerSavedTarget? savedTarget,
+  }) : savedTarget =
+           savedTarget ??
+           (request is SavedBookmarkPickerRequest
+               ? BookmarkPickerSavedTarget(request.record)
+               : null),
+       request = switch (request) {
          PostBookmarkPickerRequest(
            :final config,
            :final post,
@@ -76,6 +118,7 @@ class BookmarkPickerActions {
        };
   final ProviderContainer container;
   final BookmarkPickerRequest request;
+  final BookmarkPickerSavedTarget? savedTarget;
   final bool Function() isActive;
   var _pending = false;
   var _disposed = false;
@@ -180,14 +223,25 @@ class BookmarkPickerActions {
               beforeCommit: _checkOwnership,
             );
       }
-      if (request case SavedBookmarkPickerRequest(:final record)) {
-        return await container
-            .read(bookmarkProvider.notifier)
-            .toggleSavedBookmarkTarget(
-              record,
-              groupId: groupId,
-              onRemoved: onRemoved,
-            );
+      if (savedTarget case final target?) {
+        final notifier = container.read(bookmarkProvider.notifier);
+        target.recordId(container.read(bookmarkProvider).valueOrNull);
+        if (target._removed case final removed?) {
+          await notifier.addBookmarkDraftsToGroup(
+            [removed],
+            groupId,
+            manual: true,
+          );
+          return BookmarkToggleOutcome.added;
+        }
+        return await notifier.toggleSavedBookmarkTarget(
+          target._record,
+          groupId: groupId,
+          onRemoved: (removal) {
+            target._didRemove(removal);
+            onRemoved(removal);
+          },
+        );
       }
       final collection = await _resolveCollection();
       _checkOwnership();
@@ -261,12 +315,17 @@ class BookmarkPickerActions {
             );
         return;
       }
-      if (request case SavedBookmarkPickerRequest(:final record)) {
+      if (savedTarget case final target?) {
+        target.recordId(container.read(bookmarkProvider).valueOrNull);
+        final removed = target._removed;
         await container
             .read(bookmarkProvider.notifier)
-            .createGroupWithSavedRecords(name, [
-              record,
-            ], parentGroupId: parentGroupId);
+            .createGroupWithSavedRecords(
+              name,
+              [if (removed == null) target._record],
+              parentGroupId: parentGroupId,
+              drafts: [?removed],
+            );
         return;
       }
       await container

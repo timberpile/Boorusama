@@ -26,6 +26,8 @@ import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/posts/details_parts/src/toolbars/bookmark_post_button.dart';
 import 'package:boorusama/core/posts/post/types.dart';
+import 'package:boorusama/core/settings/providers.dart';
+import 'package:boorusama/core/settings/types.dart';
 import 'package:boorusama/core/themes/colors/src/colors.dart';
 
 import '../../support/legacy_material_test_scope.dart';
@@ -467,6 +469,7 @@ Future<_Library> _pump(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        settingsProvider.overrideWithValue(Settings.defaultSettings),
         bookmarkProvider.overrideWith(() => notifier),
         booruConfigProvider.overrideWith(
           () => BooruConfigNotifier(initialConfigs: [BooruConfig.empty]),

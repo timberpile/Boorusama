@@ -85,6 +85,11 @@ List<SettingsSearchItem> buildSettingsSearchCatalog(
   add('appearance', 'show_bookmark_count', appearance.show_bookmark_count);
   add(
     'appearance',
+    'keep_bookmark_picker_open',
+    appearance.keep_bookmark_picker_open,
+  );
+  add(
+    'appearance',
     'count_synced_groups_as_bookmarks',
     appearance.count_synced_groups_as_bookmarks,
   );

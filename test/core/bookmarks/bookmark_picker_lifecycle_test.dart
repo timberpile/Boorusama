@@ -17,6 +17,8 @@ import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/posts/related/related_family.dart';
 import 'package:boorusama/core/posts/related/related_posts_order_value.dart';
+import 'package:boorusama/core/settings/providers.dart';
+import 'package:boorusama/core/settings/types.dart';
 import 'package:flutter/material.dart' as legacy;
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
@@ -70,7 +72,105 @@ void main() {
     expect(_request('Series'), _request('Series'));
     expect(_request('Collection'), isNot(_request('Series')));
   });
+  testWidgets('a replaced anchor cannot commit from its creation dialog', (
+    tester,
+  ) async {
+    final request = ValueNotifier(_request('Series'));
+    addTearDown(request.dispose);
+    final fixture = await _mount(
+      tester,
+      request: request.value,
+      dialog: false,
+      keepOpen: true,
+      changingRequest: request,
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('bookmark-picker-create-group')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Wrong item');
+    await tester.tap(find.text('Save'));
+    request.value = _request('Collection');
+    await tester.pump();
+    fixture.gate.complete(_draft('Series'));
+    await tester.pumpAndSettle();
+    expect(fixture.library.creations, isEmpty);
+    expect(find.byType(BookmarkGroupPicker), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<BookmarkGroupPicker>(find.byType(BookmarkGroupPicker))
+          .request,
+      request.value,
+    );
+    await _finish(tester);
+  });
   for (final dialog in [false, true]) {
+    testWidgets(
+      'a failed toggle leaves the picker available (dialog=$dialog)',
+      (
+        tester,
+      ) async {
+        final fixture = await _mount(
+          tester,
+          request: _request('Series'),
+          dialog: dialog,
+          keepOpen: true,
+        );
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        fixture.gate.complete(_draft('Series'));
+        fixture.library.toggleOutcome = BookmarkToggleOutcome.failed;
+        await tester.tap(find.text('Destination'));
+        await tester.pumpAndSettle();
+        expect(find.byType(BookmarkGroupPicker), findsOneWidget);
+        expect(find.text('Bookmark group operation failed'), findsOneWidget);
+        fixture.library.toggleOutcome = BookmarkToggleOutcome.added;
+        await tester.tap(find.text('Destination'));
+        await tester.pumpAndSettle();
+        expect(fixture.library.toggles, hasLength(2));
+        expect(find.byType(BookmarkGroupPicker), findsOneWidget);
+        await _finish(tester);
+      },
+    );
+
+    testWidgets('creation still checks source ownership (dialog=$dialog)', (
+      tester,
+    ) async {
+      final fixture = await _mount(
+        tester,
+        request: _request('Series'),
+        dialog: dialog,
+        keepOpen: true,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('bookmark-picker-create-group')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Stale group');
+      await tester.tap(find.text('Save'));
+      fixture.profiles.replace([_config.copyWith(name: 'Changed source')]);
+      fixture.gate.complete(_draft('Series'));
+      await tester.pumpAndSettle();
+      expect(fixture.library.creations, isEmpty);
+      expect(find.byType(BookmarkGroupNameDialog), findsOneWidget);
+      final cancel = find.descendant(
+        of: find.byType(BookmarkGroupNameDialog),
+        matching: find.text('Cancel'),
+      );
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+      expect(find.byType(BookmarkGroupPicker), findsOneWidget);
+      await _finish(tester);
+    });
+
     for (final kind in ['Series', 'Collection', 'Related']) {
       for (final exit in ['save', 'cancel', 'source change']) {
         testWidgets(
@@ -255,6 +355,8 @@ _mount(
   WidgetTester tester, {
   required BookmarkPickerRequest request,
   required bool dialog,
+  bool keepOpen = false,
+  ValueNotifier<BookmarkPickerRequest>? changingRequest,
   FocusNode? focus,
   TextDirection direction = TextDirection.ltr,
 }) async {
@@ -263,6 +365,9 @@ _mount(
   final profiles = _Profiles();
   final container = ProviderContainer(
     overrides: [
+      settingsProvider.overrideWithValue(
+        Settings.defaultSettings.copyWith(keepBookmarkPickerOpen: keepOpen),
+      ),
       bookmarkProvider.overrideWith(() => library),
       booruConfigProvider.overrideWith(() => profiles),
       recentBookmarkGroupsProvider.overrideWith((ref) => Future.sync(() => [])),
@@ -274,6 +379,14 @@ _mount(
     await tester.pumpWidget(const SizedBox());
     container.dispose();
   });
+  Widget openAnchor(BookmarkPickerRequest target) => BookmarkGroupPickerAnchor(
+    request: target,
+    builder: (context, show) => TextButton(
+      focusNode: focus,
+      onPressed: show,
+      child: const Text('Open'),
+    ),
+  );
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
@@ -297,13 +410,11 @@ _mount(
                             showBookmarkPickerDialog(context, request: request),
                         child: const Text('Open'),
                       )
-                    : BookmarkGroupPickerAnchor(
-                        request: request,
-                        builder: (context, show) => TextButton(
-                          focusNode: focus,
-                          onPressed: show,
-                          child: const Text('Open'),
-                        ),
+                    : changingRequest == null
+                    ? openAnchor(request)
+                    : ValueListenableBuilder(
+                        valueListenable: changingRequest,
+                        builder: (_, target, _) => openAnchor(target),
                       ),
               ),
             ),
@@ -337,6 +448,7 @@ class _Library extends BookmarkLibraryNotifier {
         })
       >[];
   final toggles = <CollectionBookmark>[];
+  var toggleOutcome = BookmarkToggleOutcome.added;
   @override
   FutureOr<BookmarkLibraryState> build() => BookmarkLibraryState(
     bookmarks: const [],
@@ -352,7 +464,7 @@ class _Library extends BookmarkLibraryNotifier {
     void Function(BookmarkGroupRemovalResult)? onRemoved,
   }) async {
     toggles.add(draft);
-    return BookmarkToggleOutcome.added;
+    return toggleOutcome;
   }
 
   @override

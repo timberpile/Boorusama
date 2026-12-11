@@ -37,6 +37,10 @@ void main() {
           searchSettings(catalog, 'Count Synced Groups as Bookmarks').single.id,
           'appearance.count_synced_groups_as_bookmarks',
         );
+        expect(
+          searchSettings(catalog, 'Keep Bookmark Picker Open').single.id,
+          'appearance.keep_bookmark_picker_open',
+        );
         final relatedLabel = locale == 'de-DE'
             ? 'Verwandte Beiträge gruppieren'
             : 'Group Related Posts';

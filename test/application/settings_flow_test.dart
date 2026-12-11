@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart';
 // Package imports:
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kurumi/kurumi.dart';
+import 'package:kurumi/material.dart' show Switch;
 import 'package:material_symbols_icons/symbols.dart';
 
 // Project imports:
@@ -50,4 +52,54 @@ void main() {
       expect(settingsRepository.savedSettings.last.reduceAnimations, isTrue);
     },
   );
+
+  testWidgets('toggles Keep Bookmark Picker Open in Appearance', (
+    tester,
+  ) async {
+    final harness = HeadlessAppHarness();
+    addTearDown(() => harness.teardown(tester));
+    await harness.pump(tester);
+    await harness.settle(tester);
+
+    final settingsIcon = find.byIcon(Symbols.settings);
+    if (settingsIcon.evaluate().isNotEmpty) {
+      await tester.tap(settingsIcon.last);
+    } else {
+      await tester.tap(find.byKey(const Key('nav-menu-toggle')).first);
+      await harness.settle(tester);
+      await tester.tap(find.text('Settings').last);
+    }
+    await harness.settle(tester);
+
+    final appearance = find.text('Appearance');
+    await tester.ensureVisible(appearance);
+    await tester.tap(appearance);
+    await harness.settle(tester);
+    final preference = find.widgetWithText(
+      KurumiSwitchListTile,
+      'Keep Bookmark Picker Open',
+    );
+    if (preference.hitTestable().evaluate().isEmpty) {
+      await tester.scrollUntilVisible(
+        preference,
+        160,
+        scrollable: find.byType(Scrollable).last,
+      );
+    }
+    expect(tester.widget<KurumiSwitchListTile>(preference).value, isFalse);
+    final control = find.descendant(
+      of: preference,
+      matching: find.byType(Switch),
+    );
+    await tester.ensureVisible(control);
+    await tester.pumpAndSettle();
+    expect(control.hitTestable(), findsOneWidget);
+    await tester.tap(control);
+    await harness.settle(tester);
+    expect(tester.widget<KurumiSwitchListTile>(preference).value, isTrue);
+    final repository =
+        harness.runtime.dependencies.settingsRepository
+            as MemorySettingsRepository;
+    expect(repository.savedSettings.last.keepBookmarkPickerOpen, isTrue);
+  });
 }

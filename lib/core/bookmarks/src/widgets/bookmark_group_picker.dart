@@ -10,6 +10,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../../../navigation/app_navigation.dart';
 import '../../../configs/config/types.dart';
 import '../../../posts/post/types.dart';
+import '../../../settings/providers.dart';
 import '../data/bookmark_convert.dart';
 import '../providers/bookmark_provider.dart';
 import '../providers/bookmark_picker_actions.dart';
@@ -53,7 +54,7 @@ class BookmarkGroupPickerDialog extends StatelessWidget {
       title: context.t.bookmark.groups.selector,
       child: BookmarkGroupPicker(
         request: request,
-        isActive: () => route.isCurrent,
+        isActive: () => route.isActive,
         onDismiss: () {
           if (route.isCurrent) {
             navigator.pop();
@@ -91,6 +92,7 @@ class _BookmarkGroupPickerAnchorState extends State<BookmarkGroupPickerAnchor> {
   final _controller = AnchorController();
   final _navigation = BookmarkPickerNavigation();
   BookmarkPickerRequest? _presentedRequest;
+  var _creationDialogOpen = false;
 
   void _show() {
     if (_controller.isShowing) return;
@@ -116,6 +118,8 @@ class _BookmarkGroupPickerAnchorState extends State<BookmarkGroupPickerAnchor> {
     final owner = widget.request;
     return KurumiAnchor(
       controller: _controller,
+      constrainToViewport: true,
+      retainWhileCovered: () => _creationDialogOpen,
       onBack: () {
         if (!_navigation.back()) _controller.hide();
       },
@@ -131,9 +135,13 @@ class _BookmarkGroupPickerAnchorState extends State<BookmarkGroupPickerAnchor> {
             request: _presentedRequest ?? owner,
             navigation: _navigation,
             ownsBack: false,
+            onCreationDialogChanged: (open) {
+              if (mounted) _creationDialogOpen = open;
+            },
             onDismiss: _controller.hide,
             // hide() revokes writes synchronously, before the fade completes.
-            isActive: () => _controller.isShowing && widget.request == owner,
+            isActive: () =>
+                mounted && _controller.isShowing && widget.request == owner,
           ),
         ),
       ),
@@ -220,6 +228,7 @@ class BookmarkGroupPicker extends ConsumerStatefulWidget {
     this.onRootBack,
     this.navigation,
     this.ownsBack = true,
+    this.onCreationDialogChanged,
     super.key,
   });
   final BookmarkPickerRequest request;
@@ -228,6 +237,7 @@ class BookmarkGroupPicker extends ConsumerStatefulWidget {
   final VoidCallback? onRootBack;
   final BookmarkPickerNavigation? navigation;
   final bool ownsBack;
+  final ValueChanged<bool>? onCreationDialogChanged;
   @override
   ConsumerState<BookmarkGroupPicker> createState() =>
       _BookmarkGroupPickerState();
@@ -239,7 +249,9 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
       widget.navigation ?? _localNavigation;
   var _dismissed = false;
   var _creating = false;
-  bool get _active => mounted && !_dismissed && widget.isActive();
+  ModalRoute<dynamic>? _route;
+  bool get _ownsPicker => mounted && !_dismissed && widget.isActive();
+  bool get _active => _ownsPicker && (_route?.isCurrent ?? true);
   late final BookmarkPickerActions _actions;
   @override
   void initState() {
@@ -249,6 +261,12 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
       request: widget.request,
       isActive: () => _active,
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
   }
 
   @override
@@ -264,7 +282,7 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
     watchBookmarkPickerDraft(ref, request);
     final library = ref.watch(bookmarkProvider).valueOrNull;
     final identity = request.collectionIdentity;
-    final savedRecordId = request.savedRecordId;
+    final savedRecordId = _actions.savedTarget?.recordId(library);
     final Set<String> memberships;
     if (savedRecordId != null) {
       memberships = library?.membershipsForId(savedRecordId) ?? const {};
@@ -362,7 +380,6 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
               ],
             ),
       onCreateGroup: _create,
-      createGroupEnabled: !_creating,
     );
   }
 
@@ -370,6 +387,7 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
     if (!_active || _creating) return;
     final navigator = Navigator.of(context, rootNavigator: true);
     final notifier = ref.read(bookmarkProvider.notifier);
+    final keepOpen = ref.read(settingsProvider).keepBookmarkPickerOpen;
     try {
       final outcome = await _actions.toggle(
         groupId,
@@ -381,30 +399,44 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
       );
       if (outcome == null) return;
       final completed = _handleToggleOutcome(navigator, outcome);
-      if (completed && _active) _dismiss();
+      if (completed && !keepOpen && _active) _dismiss();
     } catch (_) {
       if (_active) _showPickerError(navigator);
     }
   }
 
-  void _create(String? folderId) {
+  Future<void> _create(String? folderId) async {
     if (!_active || _creating || _actions.pending) return;
+    final keepOpen = ref.read(settingsProvider).keepBookmarkPickerOpen;
+    // Keep the initiating control focusable while the modal owns input, so
+    // the navigator can restore keyboard focus to it when the modal closes.
     _creating = true;
     final navigator = Navigator.of(context, rootNavigator: true);
     final request = _actions.request;
-    // Install the next owner before releasing this anchor or dialog. Its
-    // immutable request and ProviderContainer survive the old widget's disposal.
-    final result = showDialog<String>(
-      context: navigator.context,
-      builder: (_) => BookmarkPickerGroupCreation(
-        request: request,
-        parentGroupId: folderId,
-      ),
-    );
-    _dismiss();
-    result.then((name) {
+    final onCreationDialogChanged = widget.onCreationDialogChanged;
+    // The creation route owns the write. When the picker stays open, the route
+    // also checks that the original item and presenter still own the workflow.
+    try {
+      if (keepOpen) onCreationDialogChanged?.call(true);
+      final result = showDialog<String>(
+        context: keepOpen ? context : navigator.context,
+        useRootNavigator: !keepOpen,
+        builder: (_) => BookmarkPickerGroupCreation(
+          request: request,
+          parentGroupId: folderId,
+          isOriginActive: keepOpen ? () => _ownsPicker : null,
+          savedTarget: _actions.savedTarget,
+        ),
+      );
+      if (!keepOpen) _dismiss();
+      final name = await result;
       if (name != null) _showPickerSuccess(navigator, added: true);
-    });
+    } finally {
+      if (keepOpen) {
+        onCreationDialogChanged?.call(false);
+        if (_ownsPicker) _creating = false;
+      }
+    }
   }
 
   void _dismiss() {

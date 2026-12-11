@@ -1639,6 +1639,128 @@ void main() {
     });
   }
 
+  testWidgets(
+    'Back cancels creation before closing a retained context picker',
+    (
+      tester,
+    ) async {
+      final library = _Library(
+        _state(
+          groups: [
+            _group('parent', 'Artists'),
+            _group('child', 'Sketches', parent: 'parent'),
+          ],
+          bookmarks: [_bookmark],
+        ),
+      );
+      await _pump(
+        tester,
+        library,
+        home: _Launcher(entry: 'context', post: _bookmark.toPost()),
+        keepBookmarkPickerOpen: true,
+      );
+      await tester.longPress(find.text('Open picker'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Bookmark'));
+      await tester.pumpAndSettle();
+      await _openPickerGroup(tester, 'Artists');
+      final picker = find.byType(BookmarkGroupPicker);
+      final state = tester.state(picker);
+      await _tapPickerCreateGroup(tester);
+      await tester.pumpAndSettle();
+      expect(find.byType(BookmarkGroupNameDialog), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(BookmarkGroupNameDialog), findsNothing);
+      expect(tester.state(picker), same(state));
+      expect(
+        tester.widget<Text>(find.byKey(const Key('bookmark-picker-path'))).data,
+        'Artists',
+      );
+      expect(library.library.groups, hasLength(2));
+    },
+  );
+
+  for (final entry in ['anchored', 'dialog']) {
+    testWidgets('$entry retains nested layout and focus after creation', (
+      tester,
+    ) async {
+      final library = _Library(
+        _state(
+          groups: [
+            _group('parent', 'Artists'),
+            for (var index = 0; index < 12; index++)
+              _group('child-$index', 'Sketch $index', parent: 'parent'),
+          ],
+          bookmarks: [_bookmark],
+        ),
+      );
+      await _pump(
+        tester,
+        library,
+        home: _Launcher(entry: entry, post: _bookmark.toPost()),
+        keepBookmarkPickerOpen: true,
+        size: const Size(400, 640),
+      );
+      await tester.tap(find.text('Open picker'));
+      await tester.pumpAndSettle();
+      await _openPickerGroup(tester, 'Artists');
+      final picker = find.byType(BookmarkGroupPicker);
+      final pickerState = tester.state(picker);
+      final hierarchy = find.byKey(const Key('bookmark-picker-hierarchy'));
+      final initialHeight = tester.getSize(hierarchy).height;
+      final create = find.descendant(
+        of: find.byKey(const Key('bookmark-picker-create-group')),
+        matching: find.text('Group'),
+      );
+      final focus = Focus.of(tester.element(create));
+      for (var presses = 0; !focus.hasPrimaryFocus && presses < 16; presses++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+      }
+      expect(focus.hasPrimaryFocus, isTrue);
+
+      final editor = find.byType(BookmarkGroupNameDialog);
+      for (final save in [false, true]) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(editor, findsOneWidget);
+        await tester.enterText(
+          find.descendant(of: editor, matching: find.byType(TextField)),
+          'New sketch group',
+        );
+        tester.view.viewInsets = const FakeViewPadding(bottom: 160);
+        await tester.pumpAndSettle();
+        if (save) {
+          await tester.tap(find.text('Save').hitTestable());
+        } else {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        }
+        await tester.pumpAndSettle();
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+
+        expect(editor, findsNothing);
+        expect(tester.state(picker), same(pickerState));
+        expect(find.text('Artists'), findsOneWidget);
+        expect(tester.getSize(hierarchy).height, closeTo(initialHeight, 0.1));
+        expect(focus.hasPrimaryFocus, isTrue);
+        final created = library.library.groups.where(
+          (group) => group.name == 'New sketch group',
+        );
+        if (save) {
+          expect(created.single.parentGroupId, _id('parent'));
+        } else {
+          expect(created, isEmpty);
+        }
+      }
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('bulk picker does not infer membership from descendant groups', (
     tester,
   ) async {
@@ -1909,6 +2031,7 @@ Future<GoRouter> _pump(
   Set<String>? publishedRoots,
   double textScale = 1,
   Size size = const Size(400, 1000),
+  bool keepBookmarkPickerOpen = false,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -1946,7 +2069,11 @@ Future<GoRouter> _pump(
           (ref, _) => BooruConfig.empty,
         ),
         pagePresentationProfileProvider.overrideWithValue(null),
-        settingsProvider.overrideWithValue(Settings.defaultSettings),
+        settingsProvider.overrideWithValue(
+          Settings.defaultSettings.copyWith(
+            keepBookmarkPickerOpen: keepBookmarkPickerOpen,
+          ),
+        ),
         miscDataStoreProvider.overrideWithValue(_MemoryMiscDataStore()),
         automaticMediaLoadingEnabledProvider.overrideWithValue(false),
         selectionOptionsProvider.overrideWithValue(

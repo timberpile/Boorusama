@@ -73,6 +73,7 @@ class Settings extends Equatable {
     this.autoHideMainNavigation = true,
     this.postLongPressContextMenu = false,
     this.showBookmarkCount = false,
+    this.keepBookmarkPickerOpen = false,
     required this.searchBarPosition,
     required this.hapticFeedbackLevel,
     required this.autoBackup,
@@ -149,6 +150,7 @@ class Settings extends Equatable {
       autoHideMainNavigation = json['autoHideMainNavigation'] as bool? ?? true,
       postLongPressContextMenu = json['postLongPressContextMenu'] == true,
       showBookmarkCount = json['showBookmarkCount'] == true,
+      keepBookmarkPickerOpen = json['keepBookmarkPickerOpen'] == true,
       searchBarScrollBehavior = SearchBarScrollBehavior.parse(
         json['searchBarScrollBehavior'],
       ),
@@ -320,6 +322,7 @@ class Settings extends Equatable {
   final bool autoHideMainNavigation;
   final bool postLongPressContextMenu;
   final bool showBookmarkCount;
+  final bool keepBookmarkPickerOpen;
 
   final SearchBarPosition searchBarPosition;
 
@@ -373,6 +376,7 @@ class Settings extends Equatable {
     bool? autoHideMainNavigation,
     bool? postLongPressContextMenu,
     bool? showBookmarkCount,
+    bool? keepBookmarkPickerOpen,
     SearchBarPosition? searchBarPosition,
     HapticFeedbackLevel? hapticFeedbackLevel,
     AutoBackupSettings? autoBackup,
@@ -434,6 +438,8 @@ class Settings extends Equatable {
     postLongPressContextMenu:
         postLongPressContextMenu ?? this.postLongPressContextMenu,
     showBookmarkCount: showBookmarkCount ?? this.showBookmarkCount,
+    keepBookmarkPickerOpen:
+        keepBookmarkPickerOpen ?? this.keepBookmarkPickerOpen,
     searchBarScrollBehavior:
         searchBarScrollBehavior ?? this.searchBarScrollBehavior,
     searchBarPosition: searchBarPosition ?? this.searchBarPosition,
@@ -489,6 +495,7 @@ class Settings extends Equatable {
       'autoHideMainNavigation': autoHideMainNavigation,
       'postLongPressContextMenu': postLongPressContextMenu,
       'showBookmarkCount': showBookmarkCount,
+      'keepBookmarkPickerOpen': keepBookmarkPickerOpen,
       'searchBarScrollBehavior': searchBarScrollBehavior.toData(),
       'searchBarPosition': searchBarPosition.toData(),
       'hapticFeedbackLevel': hapticFeedbackLevel.toData(),
@@ -541,6 +548,7 @@ class Settings extends Equatable {
     autoHideMainNavigation,
     postLongPressContextMenu,
     showBookmarkCount,
+    keepBookmarkPickerOpen,
     searchBarPosition,
     hapticFeedbackLevel,
     autoBackup,

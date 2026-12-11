@@ -315,7 +315,9 @@ class _KurumiContextMenuState extends State<KurumiContextMenu> {
       childBuilder: (context) => ListenableBuilder(
         listenable: _controller,
         builder: (context, child) => KurumiBackHandler(
-          enabled: _controller.isShowing,
+          enabled:
+              _controller.isShowing &&
+              (ModalRoute.isCurrentOf(context) ?? true),
           onBack: _controller.hide,
           child: child!,
         ),

@@ -6,15 +6,19 @@ import '../providers/bookmark_picker_actions.dart';
 import '../types/bookmark_picker_request.dart';
 import 'bookmark_group_name_dialog.dart';
 
-/// Creation owns metadata and cancellation after the originating picker closes.
+/// The creation route owns preparation, cancellation and the group write.
 class BookmarkPickerGroupCreation extends ConsumerStatefulWidget {
   const BookmarkPickerGroupCreation({
     required this.request,
     this.parentGroupId,
+    this.isOriginActive,
+    this.savedTarget,
     super.key,
   });
   final BookmarkPickerRequest request;
   final String? parentGroupId;
+  final bool Function()? isOriginActive;
+  final BookmarkPickerSavedTarget? savedTarget;
   @override
   ConsumerState<BookmarkPickerGroupCreation> createState() =>
       _BookmarkPickerGroupCreationState();
@@ -30,7 +34,11 @@ class _BookmarkPickerGroupCreationState
     _actions = BookmarkPickerActions(
       container: ProviderScope.containerOf(context, listen: false),
       request: widget.request,
-      isActive: () => mounted && (ModalRoute.of(context)?.isCurrent ?? false),
+      savedTarget: widget.savedTarget,
+      isActive: () =>
+          mounted &&
+          (ModalRoute.of(context)?.isCurrent ?? false) &&
+          (widget.isOriginActive?.call() ?? true),
     );
   }
 
