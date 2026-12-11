@@ -101,7 +101,13 @@ bool isCompleteGridGif(Uint8List bytes) {
   while (offset < bytes.length) {
     switch (bytes[offset++]) {
       case 0x3b:
-        return images > 0 && offset == bytes.length;
+        // Some complete GIF files are zero-padded after the trailer. The
+        // encoded length still includes that padding for original-size checks.
+        if (images == 0) return false;
+        while (offset < bytes.length) {
+          if (bytes[offset++] != 0) return false;
+        }
+        return true;
       case 0x21:
         if (offset >= bytes.length) return false;
         offset++; // Extension label; its payload is a sequence of sub-blocks.

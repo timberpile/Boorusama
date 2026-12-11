@@ -11,6 +11,7 @@ import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
 import '../../../../../foundation/info/device_info.dart';
+import '../../../../configs/config/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/network/providers.dart';
 import '../../../../content/content_access_provider.dart';
@@ -166,45 +167,108 @@ class ProgressivePostImage extends ConsumerWidget {
     final overrideDio = needsOverride && access.key == null
         ? ref.watch(mediaOverrideDioProvider(config))
         : dio;
+    final profileId =
+        access.key?.profileId ??
+        ((post?.hasOriginalMedia ?? false) &&
+                (post?.detailFacts.originalFormat == null ||
+                    post?.detailFacts.originalByteSize == null)
+            ? _activeProfileId(ref.watchConfig)
+            : null);
     final target = post == null
         ? null
         : OriginalMediaTarget.fromPost(
             post!,
             config,
-            profileId: access.key?.profileId,
+            profileId: profileId,
           );
     Future<void> rememberOriginal(
       Uint8List bytes,
-      CompletedMediaTransfer? transfer,
-    ) async {
+      CompletedMediaTransfer? transfer, {
+      bool fromCache = false,
+    }) async {
+      final original = target;
+      if (original == null) return;
+
       bool current() {
-        if (!context.mounted) return false;
+        if (!context.mounted ||
+            !(config.anonymousReadScope?.isCurrent ?? true) ||
+            !ref.read(automaticMediaLoadingEnabledProvider)) {
+          return false;
+        }
+        final key =
+            config.anonymousReadScope?.key ??
+            ref.read(currentContentAccessKeyProvider);
+        if (key != access.key ||
+            (key == null && ref.read(contentAccessRequiredProvider)) ||
+            (key == null &&
+                (fromCache || original.format == null) &&
+                (profileId == null ||
+                    profileId != _activeProfileId(ref.readConfig))) ||
+            (key != null &&
+                post != null &&
+                ref
+                        .read(
+                          contentPostVisibilityProvider((
+                            access: key,
+                            post: post!,
+                          )),
+                        )
+                        .valueOrNull !=
+                    true)) {
+          return false;
+        }
         final widget = context.widget;
         return widget is ProgressivePostImage &&
+            widget.mediaIdentity == mediaIdentity &&
             widget.config == config &&
             widget.post == post &&
-            (access.key == null ||
+            (key == null ||
                 identical(
-                  ref.read(contentAccessContextProvider(access.key!)),
+                  ref.read(contentAccessContextProvider(key)),
                   access.context,
                 ));
       }
 
       if (!current()) return;
+      int? checksumSize;
+      if (fromCache ||
+          (original.format == null && original.canVerifyCachedContent)) {
+        // A shared disk receipt identifies the URL, not the writer. Use only a
+        // source checksum that matches the actual bytes owned by this decode.
+        if (original.format == null && transfer == null) return;
+        checksumSize = await original.sizeFromResidentBytes(bytes);
+        if (checksumSize == null || !current()) return;
+      }
       final sizes = ref.read(originalMediaSizesProvider.notifier);
-      final size = target!.sizeFromTransfer(transfer);
-      if (size != null) {
-        await sizes.remember(target, size);
+      if (original.format == null) {
+        final facts = original.factsFromDecodedImage(bytes, transfer);
+        if (facts != null) {
+          sizes.rememberDecodedImage(original, access.key, facts);
+        }
         return;
       }
-      if (ref.read(originalMediaSizesProvider).containsKey(target.key)) return;
-      final verified = await target.sizeFromResidentBytes(bytes);
-      if (current()) await sizes.remember(target, verified);
+      // For a known format, the verified bytes establish size even if the
+      // optional cache receipt cannot establish it.
+      final size = original.sizeFromTransfer(transfer) ?? checksumSize;
+      if (size != null) {
+        await sizes.remember(original, size);
+        return;
+      }
+      if (fromCache ||
+          ref.read(originalMediaSizesProvider).containsKey(original.key)) {
+        return;
+      }
+      final verified = await original.sizeFromResidentBytes(bytes);
+      if (current()) await sizes.remember(original, verified);
     }
 
     return RawProgressivePostImage(
       originalTarget: target,
       onOriginalBytes: target == null ? null : rememberOriginal,
+      onCachedOriginalBytes: !(target?.canVerifyCachedContent ?? false)
+          ? null
+          : (bytes, transfer) =>
+                rememberOriginal(bytes, transfer, fromCache: true),
       resolveRequest: (url) {
         final request = network.resolveMedia(
           url,
@@ -239,6 +303,10 @@ class ProgressivePostImage extends ConsumerWidget {
       intermediateImageUrls: effectiveIntermediate,
     );
   }
+
+  String? _activeProfileId(BooruConfig active) {
+    return active.auth == config ? active.id : null;
+  }
 }
 
 class RawProgressivePostImage extends StatefulWidget {
@@ -254,6 +322,7 @@ class RawProgressivePostImage extends StatefulWidget {
     this.resolveRequest,
     this.originalTarget,
     this.onOriginalBytes,
+    this.onCachedOriginalBytes,
     this.fit,
     this.controller,
     this.platform,
@@ -267,6 +336,11 @@ class RawProgressivePostImage extends StatefulWidget {
   final OriginalMediaTarget? originalTarget;
   final Future<void> Function(Uint8List, CompletedMediaTransfer?)?
   onOriginalBytes;
+  final Future<void> Function(
+    Uint8List bytes,
+    CompletedMediaTransfer? transfer,
+  )?
+  onCachedOriginalBytes;
 
   final ({String url, Dio dio, Map<String, String> headers}) Function(String)?
   resolveRequest;
@@ -518,19 +592,28 @@ class _RawProgressivePostImageState extends State<RawProgressivePostImage> {
     Uint8List? originalBytes;
     CompletedMediaTransfer? originalTransfer;
     final original = widget.originalTarget;
-    final observe = widget.onOriginalBytes;
+    final isOriginal =
+        original != null &&
+        original.acceptsUrl(url) &&
+        original.acceptsUrl(request.url);
+    final observe = isOriginal ? widget.onOriginalBytes : null;
+    final observeCached = isOriginal ? widget.onCachedOriginalBytes : null;
+    var fromCache = false;
     final provider = ExtendedImage.network(
       request.url,
-      onBytes:
-          original != null &&
-              original.acceptsUrl(url) &&
-              original.acceptsUrl(request.url) &&
-              observe != null
-          ? (bytes, transfer) {
+      onBytes: observe == null
+          ? null
+          : (bytes, transfer) {
               originalBytes = bytes;
               originalTransfer = transfer;
-            }
-          : null,
+            },
+      onCachedBytes: observeCached == null
+          ? null
+          : (bytes, transfer) {
+              originalBytes = bytes;
+              originalTransfer = transfer;
+              fromCache = true;
+            },
       dio: request.dio,
       headers: request.headers,
       cancelToken: token,
@@ -558,7 +641,8 @@ class _RawProgressivePostImageState extends State<RawProgressivePostImage> {
         if (originalBytes case final bytes?) {
           originalBytes = null;
           if (!token.isCancelled && widget.originalTarget == original) {
-            unawaited(observe!(bytes, originalTransfer));
+            final observer = fromCache ? observeCached : observe;
+            if (observer != null) unawaited(observer(bytes, originalTransfer));
           }
         }
         final size = Size(

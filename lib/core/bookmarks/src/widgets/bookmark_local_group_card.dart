@@ -128,15 +128,6 @@ class _BookmarkLocalGroupCardState
     if (bookmark.post.booruData case LocalMediaPostData(:final reference)) {
       return LocalMediaThumbnail(reference: reference);
     }
-    final settings = ref.watch(imageListingSettingsProvider);
-    final autoplayGif =
-        settings.animatedPostsDefaultState ==
-        AnimatedPostsDefaultState.autoplay;
-    final isGif = _bookmarkGroupPreviewIsGif(bookmark);
-    final preview = bookmarkGroupPreviewUrl(bookmark, autoplayGif: autoplayGif);
-    if (isGif && preview.isEmpty) {
-      return null;
-    }
     final access = ref.watch(
       bookmarkReadAccessProvider(BookmarkReaderRequest(bookmark.post.origin)),
     );
@@ -151,8 +142,20 @@ class _BookmarkLocalGroupCardState
     ).allowed) {
       return null;
     }
-    // Preserve the established GIF sample/poster contract while static source
-    // thumbnails use the same quality and fallback policy as the timeline.
+    final settings = ref.watch(imageListingSettingsProvider);
+    final autoplayGif =
+        settings.animatedPostsDefaultState ==
+        AnimatedPostsDefaultState.autoplay;
+    final isGif = _bookmarkGroupPreviewIsGif(bookmark);
+    final preview = isGif
+        ? bookmarkGroupPreviewUrl(
+            bookmark,
+            autoplayGif: autoplayGif,
+            allowsUrl: (url) => _allowsCoverUrl(profile, url),
+          )
+        : '';
+    // GIF covers have their own sample/poster policy. Other covers use the
+    // source adapter’s normal grid quality and fallback policy.
     final media = isGif
         ? GridThumbnailMedia(url: preview, aspectRatio: null)
         : ref
@@ -517,18 +520,28 @@ class BookmarkGroupPreviewGrid extends StatelessWidget {
 String bookmarkGroupPreviewUrl(
   PostBookmark bookmark, {
   bool autoplayGif = true,
+  bool Function(String url)? allowsUrl,
 }) {
   if (bookmark.post.requiresDetailLookup) return bookmark.thumbnailUrl;
   if (bookmark.isVideo) return bookmark.thumbnailUrl;
   final isGif = _bookmarkGroupPreviewIsGif(bookmark);
-  if (autoplayGif || !isGif) return bookmark.sampleUrl;
+  if (!isGif) return bookmark.sampleUrl;
+
+  // A folder cover must not start a GIF download outside the grid's normal
+  // size admission rule. The saved source can already have a static poster.
+  if (autoplayGif && isWithinGridGifDownloadSize(bookmark.post.fileSize)) {
+    return bookmark.sampleUrl;
+  }
 
   // Never fetch an animation just to display its first frame. Extensionless
   // and potentially animated WebP/AVIF variants are not proven static posters.
   for (final url in [bookmark.thumbnailUrl, bookmark.sampleUrl]) {
     if (url.isEmpty || url == bookmark.originalUrl) continue;
     final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
-    if (['.jpg', '.jpeg', '.png', '.bmp'].any(path.endsWith)) return url;
+    if (['.jpg', '.jpeg', '.png', '.bmp'].any(path.endsWith) &&
+        (allowsUrl?.call(url) ?? true)) {
+      return url;
+    }
   }
   return '';
 }

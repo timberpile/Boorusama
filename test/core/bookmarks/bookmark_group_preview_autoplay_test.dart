@@ -1,3 +1,7 @@
+import 'package:boorusama/core/posts/listing/types.dart';
+
+import '../../support/fakes/test_post.dart';
+
 import 'package:boorusama/core/bookmarks/src/pages/bookmark_group_browser_page.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,9 +14,34 @@ void main() {
     originalUrl: 'https://example.test/original.gif',
   );
 
-  test('disabled autoplay chooses the static poster without changing enabled behavior', () {
-    expect(bookmarkGroupPreviewUrl(gif), gif.sampleUrl);
+  test('unknown size selects the static poster even with autoplay', () {
+    expect(bookmarkGroupPreviewUrl(gif), gif.thumbnailUrl);
     expect(bookmarkGroupPreviewUrl(gif, autoplayGif: false), gif.thumbnailUrl);
+  });
+
+  test('a known-size GIF within the cap keeps the animated sample', () {
+    final post = gif.copyWith(
+      post: TestPost(
+        id: gif.post.id,
+        origin: gif.post.origin,
+        format: 'gif',
+        fileSize: maxAutoplayGridGifBytes,
+        thumbnailImageUrl: gif.thumbnailUrl,
+        sampleImageUrl: gif.sampleUrl,
+        originalImageUrl: gif.originalUrl,
+      ),
+    );
+    expect(bookmarkGroupPreviewUrl(post), gif.sampleUrl);
+    expect(bookmarkGroupPreviewUrl(post, autoplayGif: false), gif.thumbnailUrl);
+  });
+
+  test('unknown size never uses an original aliased as the sample', () {
+    final post = gif.copyWith(sampleUrl: gif.originalUrl);
+    expect(bookmarkGroupPreviewUrl(post), gif.thumbnailUrl);
+    expect(
+      bookmarkGroupPreviewUrl(post.copyWith(thumbnailUrl: '')),
+      isEmpty,
+    );
   });
 
   test('a static sample can replace an animated thumbnail', () {

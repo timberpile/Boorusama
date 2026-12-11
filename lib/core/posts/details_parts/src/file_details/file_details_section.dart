@@ -42,12 +42,12 @@ class FileDetailsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final apiSize = post.detailFacts.originalByteSize;
-    if (apiSize != null ||
+    final apiFormat = post.detailFacts.originalFormat;
+    if ((apiSize != null && apiFormat != null) ||
         !post.hasOriginalMedia ||
         post.origin.sourceHost.isEmpty ||
-        post.detailFacts.originalFormat == null ||
         InheritedPost.maybeOf<Post>(context) != post) {
-      return _frame(context, apiSize);
+      return _frame(context, apiSize, apiFormat);
     }
     return Consumer(
       builder: (context, ref, _) {
@@ -60,24 +60,24 @@ class FileDetailsSection extends StatelessWidget {
                 profileId: access.key?.profileId ?? config.id,
               )
             : null;
-        final size = target == null
-            ? null
-            : ref.watch(
-                    originalMediaSizesProvider.select(
-                      (sizes) => sizes[target.key],
-                    ),
-                  ) ??
-                  (target.sharedCache
-                      ? ref
-                            .watch(cachedOriginalMediaSizeProvider(target))
-                            .valueOrNull
-                      : null);
-        return _frame(context, size);
+        if (target == null) return _frame(context, apiSize, apiFormat);
+        if (apiFormat == null) {
+          final facts = ref.watch(
+            decodedOriginalImageFactsProvider.select(
+              (images) => images[(target: target.key, access: access.key)],
+            ),
+          );
+          return _frame(context, apiSize ?? facts?.byteLength, facts?.format);
+        }
+        final size = ref.watch(
+          originalMediaSizesProvider.select((sizes) => sizes[target.key]),
+        );
+        return _frame(context, size, apiFormat);
       },
     );
   }
 
-  Widget _frame(BuildContext context, int? size) {
+  Widget _frame(BuildContext context, int? size, String? format) {
     return DetailsWidgetSeparator(
       child: Theme(
         data: Kurumi.themeOf(context).copyWith(
@@ -90,19 +90,18 @@ class FileDetailsSection extends StatelessWidget {
           dividerColor: Colors.transparent,
         ),
         child: RemoveLeftPaddingOnLargeScreen(
-          child: _buildTile(size),
+          child: _buildTile(size, format),
         ),
       ),
     );
   }
 
-  Widget _buildTile(int? size) {
+  Widget _buildTile(int? size, String? format) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final facts = post.detailFacts;
         final width = facts.originalWidth;
         final height = facts.originalHeight;
-        final format = facts.originalFormat;
         final siteId = switch (post.sitePostId?.trim()) {
           null || '' || '0' => null,
           final value => value,

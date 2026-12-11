@@ -109,6 +109,7 @@ class ExtendedImage extends StatefulWidget {
     int? androidVersion,
     ImageCacheManager? cacheManager,
     ImageBytesObserver? onBytes,
+    ImageBytesObserver? onCachedBytes,
   }) : assert(cacheWidth == null || cacheWidth > 0),
        assert(cacheHeight == null || cacheHeight > 0),
        image = CacheUsageImageProvider.wrap(
@@ -125,6 +126,7 @@ class ExtendedImage extends StatefulWidget {
                    headers: headers,
                    cacheManager: cacheManager,
                    onBytes: onBytes,
+                   onCachedBytes: onCachedBytes,
                    cache: cache,
                    dio: dio,
                    cancelToken: cancelToken,
@@ -149,6 +151,7 @@ class ExtendedImage extends StatefulWidget {
                    fetchStrategy: fetchStrategy,
                    cacheManager: cacheManager,
                    onBytes: onBytes,
+                   onCachedBytes: onCachedBytes,
                  ),
            compressionRatio: compressionRatio,
            maxBytes: maxBytes,

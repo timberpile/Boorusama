@@ -13,6 +13,19 @@ typedef SharedImageResult = ({
 final class SharedImageRead {
   static final _clients =
       Expando<Map<(ImageCacheManager, String, String), _Read>>();
+  static Future<SharedImageResult?> readCache(
+    ImageCacheManager manager,
+    String key, {
+    required Duration? maxAge,
+    required bool includeTransfer,
+  }) async {
+    if (includeTransfer && manager is ImageCacheTransferReader) {
+      return manager.readCachedImage(key, maxAge: maxAge);
+    }
+    final bytes = await manager.getCachedFileBytes(key, maxAge: maxAge);
+    return bytes == null ? null : (bytes: bytes, transfer: null);
+  }
+
   static Future<SharedImageResult> run({
     required Dio dio,
     required ImageCacheManager manager,

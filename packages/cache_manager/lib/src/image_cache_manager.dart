@@ -16,7 +16,10 @@ import 'completed_media_transfer.dart';
 import 'memory_cache.dart';
 
 class DefaultImageCacheManager
-    implements ManagedImageCacheManager, ImageTransferCache {
+    implements
+        ManagedImageCacheManager,
+        ImageTransferCache,
+        ImageCacheTransferReader {
   DefaultImageCacheManager({
     this.cacheDirName = 'cacheimage',
     this.enableLogging = false,
@@ -374,7 +377,22 @@ class DefaultImageCacheManager
   );
 
   @override
-  Future<Uint8List?> getCachedFileBytes(String key, {Duration? maxAge}) async {
+  Future<Uint8List?> getCachedFileBytes(String key, {Duration? maxAge}) async =>
+      (await _readCachedImage(
+        key,
+        maxAge: maxAge,
+        includeTransfer: false,
+      ))?.bytes;
+
+  @override
+  Future<CachedImageRead?> readCachedImage(String key, {Duration? maxAge}) =>
+      _readCachedImage(key, maxAge: maxAge, includeTransfer: true);
+
+  Future<CachedImageRead?> _readCachedImage(
+    String key, {
+    required Duration? maxAge,
+    required bool includeTransfer,
+  }) async {
     final performanceSpan = performanceRecorder.begin(
       PerfOperation.cacheRead,
       PerfSpanKind.asyncWall,
@@ -385,27 +403,45 @@ class DefaultImageCacheManager
       // Validate and pin in one queue slot. Disk I/O remains outside the queue;
       // clear/eviction may retire the generation but cannot delete this lease.
       final cached =
-          await _run<({Uint8List? bytes, ImageCacheFileLease? lease})>(
-            () async {
-              final generation = await _valid(key, maxAge);
-              if (generation == null) return (bytes: null, lease: null);
-              final bytes = _memoryCache?.get(key);
-              if (bytes != null) {
-                await _recordUse(generation);
-                return (bytes: bytes, lease: null);
-              }
-              return (bytes: null, lease: await _pinForRead(generation));
-            },
-          );
-      if (cached.bytes case final bytes?) return bytes;
-      final lease = cached.lease;
-      if (lease == null) return null;
+          await _run<
+            ({
+              Uint8List? bytes,
+              ImageCacheFileLease? lease,
+              CompletedMediaTransfer? transfer,
+            })?
+          >(() async {
+            final generation = await _valid(key, maxAge);
+            if (generation == null) return null;
+            final transfer = includeTransfer ? generation.entry.transfer : null;
+            final bytes = _memoryCache?.get(key);
+            if (bytes != null) {
+              await _recordUse(generation);
+              return (bytes: bytes, lease: null, transfer: transfer);
+            }
+            final lease = await _pinForRead(generation);
+            return (bytes: null, lease: lease, transfer: transfer);
+          });
+      if (cached == null) return null;
+      if (cached.bytes case final bytes?) {
+        return (
+          bytes: bytes,
+          transfer: cached.transfer?.byteLength == bytes.lengthInBytes
+              ? cached.transfer
+              : null,
+        );
+      }
+      final lease = cached.lease!;
       try {
         final bytes = await File(lease.path).readAsBytes();
         await _run(() async {
           if (_current[key]?.path == lease.path) _memoryCache?.put(key, bytes);
         });
-        return bytes;
+        return (
+          bytes: bytes,
+          transfer: cached.transfer?.byteLength == bytes.lengthInBytes
+              ? cached.transfer
+              : null,
+        );
       } on FileSystemException {
         return null;
       } finally {

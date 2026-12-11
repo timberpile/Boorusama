@@ -13,7 +13,13 @@ import 'package:dio/dio.dart';
 import 'package:extended_image/src/image/raw_image.dart';
 
 import '../posts/details/progressive_image_test_utils.dart'
-    show ControlledImageAdapter, portraitPng, pumpUntil, TestImageCache;
+    show
+        ControlledImageAdapter,
+        lowerPng,
+        portraitPng,
+        pumpUntil,
+        TestImageCache,
+        waitForPixel;
 
 import 'package:boorusama/core/images/types.dart';
 
@@ -306,7 +312,14 @@ Future<void> _close(WidgetTester tester, _Mounted mounted) async {
   mounted.scope?.dispose();
 }
 
-BookmarkPostEntry _mosaicPost(int id) {
+BookmarkPostEntry _mosaicPost(
+  int id, {
+  String? thumbnail,
+  String? sample,
+  String original = '',
+  String format = '.jpg',
+  int fileSize = 1024,
+}) {
   final post = TestPost(
     id: id,
     booruData: const LegacyPostData(typeKey: 'legacy_danbooru', custom: {}),
@@ -315,8 +328,11 @@ BookmarkPostEntry _mosaicPost(int id) {
       booruId: BooruType.danbooru.id,
       source: _publicSite,
     ),
-    thumbnailImageUrl: _cover.thumbnail,
-    sampleImageUrl: _cover.sample,
+    thumbnailImageUrl: thumbnail ?? _cover.thumbnail,
+    sampleImageUrl: sample ?? _cover.sample,
+    originalImageUrl: original,
+    format: format,
+    fileSize: fileSize,
   );
   return BookmarkPostEntry(
     PostBookmark.fromSnapshot(
@@ -1222,6 +1238,78 @@ void main() {
       expect(readers.last.anonymousReadScope, isNull);
     },
   );
+  for (final (label, fileSize) in [
+    ('unknown-size', 0),
+    ('oversized', maxAutoplayGridGifBytes + 1),
+  ]) {
+    testWidgets('anonymous $label GIF cover uses an allowed static sample', (
+      tester,
+    ) async {
+      const thumbnail = 'https://blocked.example.test/thumbnail.jpg';
+      final sample = 'https://cdn.donmai.us/sample/gif-poster-$fileSize.jpg';
+      const original = 'https://cdn.donmai.us/original/animation.gif';
+      final entry = _mosaicPost(
+        19,
+        thumbnail: thumbnail,
+        sample: sample,
+        original: original,
+        format: 'gif',
+        fileSize: fileSize,
+      );
+      final adapter = ControlledImageAdapter();
+      final dio = Dio()..httpClientAdapter = adapter;
+      addTearDown(() => dio.close(force: true));
+      final mounted = await _pumpCover(
+        tester,
+        pool: _pool(site: _publicSite),
+        listing: Settings.defaultSettings.listing.copyWith(
+          animatedPostsDefaultState: AnimatedPostsDefaultState.autoplay,
+        ),
+        coverBuilder: (_) => _folderMosaic([entry]),
+        additionalOverrides: [
+          automaticMediaLoadingEnabledProvider.overrideWithValue(true),
+          contentMediaDioProvider.overrideWith((ref, key) => dio),
+          deviceInfoProvider.overrideWithValue(DeviceInfo.empty()),
+          defaultImageCacheManagerProvider.overrideWithValue(
+            TestImageCache({}),
+          ),
+          httpHeadersProvider.overrideWith((ref, config) => const {}),
+        ],
+      );
+      addTearDown(() => _close(tester, mounted));
+      final source = mounted.scope!.source;
+      expect(source.allowsMedia(Uri.parse(thumbnail)), isFalse);
+      expect(source.allowsMedia(Uri.parse(sample)), isTrue);
+      expect(source.allowsMedia(Uri.parse(original)), isTrue);
+      final cover = find.descendant(
+        of: find.byType(BookmarkGroupPreviewGrid),
+        matching: find.byType(BooruImage),
+      );
+      expect(cover, findsOneWidget);
+      final image = tester.widget<BooruImage>(cover);
+      expect(image.config.anonymousReadScope, same(mounted.scope));
+      expect(image.imageUrl, sample);
+
+      await tester.runAsync(() async {
+        await pumpUntil(
+          tester,
+          () => adapter.pending.containsKey(sample),
+          reason: 'authorized static sample request',
+        );
+        adapter.complete(sample, lowerPng);
+        await waitForPixel(
+          tester,
+          [255, 0, 0, 255],
+          within: find.byType(BookmarkGroupPreviewGrid),
+        );
+      });
+      expect(adapter.requests.map((request) => request.uri.toString()), [
+        sample,
+      ]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'approved public native cover uses the access-scoped image path',
     (

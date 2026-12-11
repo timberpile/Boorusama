@@ -93,4 +93,71 @@ void main() {
       expect(await cache.getCompletedTransfer(key), isNull);
     },
   );
+
+  for (final memory in [false, true]) {
+    test(
+      'paired committed reads preserve generation through eviction (memory=$memory)',
+      () async {
+        final directory = await Directory.systemTemp.createTemp(
+          'paired-image-',
+        );
+        var cache = DefaultImageCacheManager(
+          cacheRootPathProvider: () => directory.path,
+          memoryCache: memory ? LRUMemoryCache() : null,
+        );
+        addTearDown(() async {
+          await cache.dispose();
+          await directory.delete(recursive: true);
+        });
+        const firstBytes = [1, 2, 3];
+        const nextBytes = [4, 5, 6];
+        final firstReceipt = CompletedMediaTransfer.fromResponse(
+          _response(),
+          3,
+        )!;
+        final nextReceipt = CompletedMediaTransfer.fromResponse(
+          _response(
+            headers: {
+              'content-type': ['image/gif'],
+              'content-length': ['3'],
+            },
+          ),
+          3,
+        )!;
+        final key = cache.generateCacheKey('$_uri');
+
+        final staged = await cache.beginFileWrite(key);
+        (staged as ImageTransferWrite).recordCompletedTransfer(firstReceipt);
+        await File(staged.stagedPath).writeAsBytes(firstBytes);
+        expect(await cache.readCachedImage(key), isNull);
+        final lease = await staged.commit();
+        await lease.release();
+
+        // Reopen over persisted index evidence, then optionally prime the RAM path.
+        await cache.dispose();
+        cache = DefaultImageCacheManager(
+          cacheRootPathProvider: () => directory.path,
+          memoryCache: memory ? LRUMemoryCache() : null,
+        );
+        if (memory) expect(await cache.getCachedFileBytes(key), firstBytes);
+        final reading = cache.readCachedImage(key);
+        await cache.clearCache(key);
+        final first = await reading;
+        expect(first?.bytes, firstBytes);
+        expect(first?.transfer?.toJson(), firstReceipt.toJson());
+        expect(await cache.readCachedImage(key), isNull);
+
+        final replacement = await cache.beginFileWrite(key);
+        (replacement as ImageTransferWrite).recordCompletedTransfer(
+          nextReceipt,
+        );
+        await replacement.saveBytes(Uint8List.fromList(nextBytes));
+        final next = await cache.readCachedImage(key);
+        expect(next?.bytes, nextBytes);
+        expect(next?.transfer?.toJson(), nextReceipt.toJson());
+        expect(first?.bytes, firstBytes);
+        expect(first?.transfer?.toJson(), firstReceipt.toJson());
+      },
+    );
+  }
 }

@@ -20,6 +20,13 @@ abstract interface class ImageTransferCache {
   Future<CompletedMediaTransfer?> getCompletedTransfer(String key);
 }
 
+typedef CachedImageRead = ({Uint8List bytes, CompletedMediaTransfer? transfer});
+
+/// Optional read of bytes and transfer evidence from one committed generation.
+abstract interface class ImageCacheTransferReader implements ImageCacheManager {
+  Future<CachedImageRead?> readCachedImage(String key, {Duration? maxAge});
+}
+
 abstract class ImageCacheFileLease {
   String get path;
   bool get isRetained;

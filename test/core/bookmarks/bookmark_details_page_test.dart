@@ -514,26 +514,30 @@ void main() {
             );
             final adapter = ControlledImageAdapter();
             final dio = Dio()..httpClientAdapter = adapter;
-            final bookmark = PostBookmark(
+            final post = TestPost(
               id: 42,
-              postId: 42,
-              createdAt: DateTime(2026),
-              updatedAt: DateTime(2026),
+              origin: postOriginFromConfig(_config),
               width: 1200,
               height: 1200,
-              md5: '',
-              tags: const {},
-              realSourceUrl: null,
               format: 'gif',
-              metadata: const {},
-              imageUrlResolver: const DefaultImageUrlResolver(),
-              booruId: _config.booruId,
-              sourceUrl: _config.url,
-              thumbnailUrl: hasPoster
+              fileSize: 64 * 1024,
+              booruData: const LegacyPostData(
+                typeKey: 'legacy_gelbooruV2',
+                custom: {},
+              ),
+              thumbnailImageUrl: hasPoster
                   ? 'https://preview.test/poster.jpg'
                   : 'https://preview.test/poster.gif',
-              sampleUrl: 'https://preview.test/sample.gif',
-              originalUrl: 'https://preview.test/original.gif',
+              sampleImageUrl: 'https://preview.test/sample.gif',
+              originalImageUrl: 'https://preview.test/original.gif',
+            );
+            final bookmark = PostBookmark.fromSnapshot(
+              id: 42,
+              postId: post.id,
+              createdAt: DateTime(2026),
+              updatedAt: DateTime(2026),
+              snapshot: const StoredPostCodec().encode(post),
+              post: post,
             );
             final library = BookmarkLibraryState(
               bookmarks: [bookmark],

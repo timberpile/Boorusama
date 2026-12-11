@@ -2,6 +2,8 @@ import 'package:boorusama/core/blacklists/providers.dart';
 import 'package:boorusama/core/blacklists/src/types/blacklisted_tag.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
+import 'package:boorusama/core/configs/manage/providers.dart'
+    show currentReadOnlyBooruConfigProvider;
 import 'package:boorusama/core/content/anonymous_read_scope.dart';
 import 'package:boorusama/core/content/anonymous_source_policy.dart';
 import 'package:boorusama/core/content/content_access.dart';
@@ -88,6 +90,7 @@ void main() {
         final container = ProviderContainer(
           overrides: [
             globalBlacklistedTagsProvider.overrideWith(_Blacklist.new),
+            currentReadOnlyBooruConfigProvider.overrideWithValue(config),
             contentAccessContextProvider.overrideWith((ref, key) => access),
             automaticMediaLoadingEnabledProvider.overrideWithValue(true),
             settingsProvider.overrideWithValue(Settings.defaultSettings),

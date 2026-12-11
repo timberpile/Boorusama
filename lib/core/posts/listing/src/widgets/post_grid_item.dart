@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:cache_manager/cache_manager.dart';
 import 'package:extended_image/extended_image.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
@@ -169,14 +170,14 @@ class PostGridItem extends ConsumerWidget {
             settings: thumbnailSettings,
           );
     final passiveGallery = GroupViewerScope.maybeOf(context)?.passive ?? false;
+    bool staticMedia(String url) =>
+        url != post.originalImageUrl &&
+        safeMedia(url) &&
+        RegExp(
+          r'\.(jpg|jpeg|png|bmp)$',
+          caseSensitive: false,
+        ).hasMatch(Uri.tryParse(url)?.path ?? '');
     if (passiveGallery) {
-      bool staticMedia(String url) =>
-          url != post.originalImageUrl &&
-          safeMedia(url) &&
-          RegExp(
-            r'\.(jpg|jpeg|png|bmp)$',
-            caseSensitive: false,
-          ).hasMatch(Uri.tryParse(url)?.path ?? '');
       final columns = calculateGridCount(
         MediaQuery.sizeOf(context).width,
         thumbnailSettings.gridSize,
@@ -193,13 +194,19 @@ class PostGridItem extends ConsumerWidget {
         aspectRatio: resolvedMedia.aspectRatio,
       );
     }
+    final originalGif = isOriginalGridGif(post);
+    final cacheOnlyGif =
+        originalGif && !isWithinGridGifDownloadSize(post.fileSize);
+    final sourceConfig = imageConfig ?? config;
+    GridThumbnailMedia? cachedPlaybackMedia;
+    CachedGridGifRequest? cacheProbe;
     Uint8List? cachedGif;
+    Uint8List? cachedOriginalFallback;
     if (access.allowed &&
         !passiveGallery &&
         imageUrl == null &&
         imageBuilder == null &&
-        isOriginalGridGif(post) &&
-        post.fileSize > maxAutoplayGridGifBytes &&
+        cacheOnlyGif &&
         thumbnailSettings.animatedPostsDefaultState ==
             AnimatedPostsDefaultState.autoplay &&
         ref.watch(automaticMediaLoadingEnabledProvider) &&
@@ -212,21 +219,20 @@ class PostGridItem extends ConsumerWidget {
           animatedPostsDefaultState:
               thumbnailSettings.animatedPostsDefaultState,
           gridSize: thumbnailSettings.gridSize,
-          allowLargeCachedGif: true,
+          resolveGifCacheCandidate: true,
         ),
       );
       if (candidate.url.isNotEmpty &&
           safeMedia(candidate.url) &&
           (candidate.url != resolvedMedia.url ||
               candidate.url == post.originalImageUrl)) {
-        final sourceConfig = imageConfig ?? config;
-        final request = ref
-            .watch(networkSettingsProvider(sourceConfig))
-            .resolveMedia(
-              candidate.url,
-              headers: ref.watch(httpHeadersProvider(sourceConfig)),
-              sourceUrl: sourceConfig.url,
-            );
+        final network = ref.watch(networkSettingsProvider(sourceConfig));
+        final headers = ref.watch(httpHeadersProvider(sourceConfig));
+        final request = network.resolveMedia(
+          candidate.url,
+          headers: headers,
+          sourceUrl: sourceConfig.url,
+        );
         final fallbackManager = ref.watch(defaultImageCacheManagerProvider);
         final delegate = imageCacheManager ?? fallbackManager;
         final manager = access.key == null
@@ -237,26 +243,46 @@ class PostGridItem extends ConsumerWidget {
                   access: access.key!,
                 )),
               );
-        cachedGif = ref
-            .watch(
-              cachedGridGifProvider((
-                manager: manager,
-                url: request.url,
-                originalSize: candidate.url == post.originalImageUrl
-                    ? post.fileSize
-                    : null,
-              )),
-            )
-            .valueOrNull;
+        final originalUrl = post.originalImageUrl;
+        final originalSize = post.fileSize > 0 ? post.fileSize : null;
+        final probe = cacheProbe = (
+          manager: manager,
+          url: request.url,
+          originalSize: candidate.url == originalUrl ? originalSize : null,
+        );
+        final selected = ref.watch(cachedGridGifProvider(probe));
+        cachedGif = selected.valueOrNull;
         if (cachedGif != null) {
-          resolvedMedia = candidate;
+          cachedPlaybackMedia = candidate;
+        } else if (selected is AsyncData &&
+            candidate.url != originalUrl &&
+            request.url != originalUrl &&
+            (Uri.tryParse(candidate.url)?.path.toLowerCase().endsWith('.gif') ??
+                false) &&
+            originalUrl.isNotEmpty &&
+            safeMedia(originalUrl)) {
+          final originalRequest = network.resolveMedia(
+            originalUrl,
+            headers: headers,
+            sourceUrl: sourceConfig.url,
+          );
+          if (originalRequest.url == originalUrl) {
+            // Keep the static URL for fetching and navigation. The fallback
+            // can play only from the locally owned and validated original.
+            cachedOriginalFallback = ref
+                .watch(
+                  cachedGridGifProvider((
+                    manager: manager,
+                    url: originalRequest.url,
+                    originalSize: originalSize,
+                  )),
+                )
+                .valueOrNull;
+          }
         }
       }
     }
-    if (cachedGif == null &&
-        isOriginalGridGif(post) &&
-        post.fileSize > maxAutoplayGridGifBytes &&
-        resolvedMedia.url == post.originalImageUrl) {
+    if (cacheOnlyGif && resolvedMedia.url == post.originalImageUrl) {
       resolvedMedia = GridThumbnailMedia(
         url: '',
         aspectRatio: resolvedMedia.aspectRatio,
@@ -267,19 +293,21 @@ class PostGridItem extends ConsumerWidget {
         (local
             ? const PostGridItemAdditions(hideScore: true)
             : _resolveAdditions(context, ref));
-    final media = switch (resolvedAdditions.imageAspectRatio) {
-      final aspectRatio? => GridThumbnailMedia(
-        url: resolvedMedia.url,
-        aspectRatio: aspectRatio,
-        fallbackUrl: resolvedMedia.fallbackUrl,
-        fallbackUrls: resolvedMedia.fallbackUrls,
-        probeImageFormats: resolvedMedia.probeImageFormats,
-        placeholderUrl: resolvedMedia.placeholderUrl,
-        placeholderAspectRatio: resolvedMedia.placeholderAspectRatio,
-        placeholderFit: resolvedMedia.placeholderFit,
-      ),
-      null => resolvedMedia,
-    };
+    GridThumbnailMedia withLayout(GridThumbnailMedia media) =>
+        switch (resolvedAdditions.imageAspectRatio) {
+          final aspectRatio? => GridThumbnailMedia(
+            url: media.url,
+            aspectRatio: aspectRatio,
+            fallbackUrl: media.fallbackUrl,
+            fallbackUrls: media.fallbackUrls,
+            probeImageFormats: media.probeImageFormats,
+            placeholderUrl: media.placeholderUrl,
+            placeholderAspectRatio: media.placeholderAspectRatio,
+            placeholderFit: media.placeholderFit,
+          ),
+          null => media,
+        };
+    final media = withLayout(resolvedMedia);
     final effectiveQuickAction = switch ((
       multiSelectEnabled,
       quickActionButton,
@@ -296,21 +324,77 @@ class PostGridItem extends ConsumerWidget {
     };
     final effectiveBlockOverlay =
         blockOverlay ?? resolvedAdditions.blockOverlay;
-    final image =
-        (passiveGallery && media.url.isEmpty
-            ? AspectRatio(
-                aspectRatio: media.aspectRatio ?? 1,
-                child: const KurumiImagePlaceholder(),
-              )
-            : imageBuilder?.call(media)) ??
-        PostGridImage(
-          post: post,
-          media: media,
-          imageCacheManager: imageCacheManager,
-          config: imageConfig ?? config,
-          cachedImageBytes: cachedGif,
-          cachedImageAccessKey: access.key,
-        );
+    final retainNetworkGifPoster =
+        originalGif &&
+        !cacheOnlyGif &&
+        !passiveGallery &&
+        imageUrl == null &&
+        thumbnailSettings.animatedPostsDefaultState ==
+            AnimatedPostsDefaultState.autoplay &&
+        (media.url == post.originalImageUrl ||
+            (Uri.tryParse(media.url)?.path.toLowerCase().endsWith('.gif') ??
+                false)) &&
+        media.placeholderUrl != null &&
+        staticMedia(media.placeholderUrl!);
+    Widget gridImage(
+      GridThumbnailMedia media, {
+      Uint8List? bytes,
+      ExtendedImageController? controller,
+    }) => PostGridImage(
+      post: post,
+      media: media,
+      imageCacheManager: imageCacheManager,
+      config: sourceConfig,
+      cachedImageBytes: bytes,
+      cachedImageAccessKey: access.key,
+      controller: controller,
+      retainGifPoster: retainNetworkGifPoster,
+    );
+    final bytes = cachedGif ?? cachedOriginalFallback;
+    final playbackMedia = cachedPlaybackMedia == null
+        ? media
+        : withLayout(cachedPlaybackMedia);
+    // A thumbnail can itself be animated, including through a fallback.
+    // Only a proven static rendition may remain mounted during GIF decoding.
+    bool canRetainPoster() =>
+        staticMedia(media.url) &&
+        !media.probeImageFormats &&
+        [
+          ?media.placeholderUrl,
+          ?media.fallbackUrl,
+          ...media.fallbackUrls,
+        ].where((url) => url.isNotEmpty).every(staticMedia);
+    final Widget image;
+    if (passiveGallery && media.url.isEmpty) {
+      image = AspectRatio(
+        aspectRatio: media.aspectRatio ?? 1,
+        child: const KurumiImagePlaceholder(),
+      );
+    } else if (imageBuilder case final builder?) {
+      image = builder(media);
+    } else if (cacheProbe case final probe? when canRetainPoster()) {
+      image = _GridGifPosterTransition(
+        key: _GridGifPosterKey((
+          post.id,
+          post.origin,
+          post.originalImageUrl,
+          sourceConfig,
+          access.key,
+          thumbnailSettings,
+          probe,
+          media.url,
+        )),
+        bytes: bytes,
+        poster: gridImage(media),
+        playback: (controller) => gridImage(
+          playbackMedia,
+          bytes: bytes,
+          controller: controller,
+        ),
+      );
+    } else {
+      image = gridImage(playbackMedia, bytes: bytes);
+    }
 
     final item = SliverPostGridImageGridItem(
       post: post,
@@ -390,6 +474,96 @@ class PostGridItem extends ConsumerWidget {
 }
 
 /// Shared source-resolved image rendering for grid cells and saved group covers.
+// Keep the already mounted poster until the existing image stream has
+// produced a frame. Only the displayed GIF image owns a playback decoder.
+class _GridGifPosterTransition extends StatefulWidget {
+  const _GridGifPosterTransition({
+    required super.key,
+    required this.bytes,
+    required this.poster,
+    required this.playback,
+  });
+
+  final Uint8List? bytes;
+  final Widget poster;
+  final Widget Function(ExtendedImageController) playback;
+
+  @override
+  State<_GridGifPosterTransition> createState() =>
+      _GridGifPosterTransitionState();
+}
+
+class _GridGifPosterTransitionState extends State<_GridGifPosterTransition> {
+  late var _controller = _newController();
+  var _loadState = LoadState.loading;
+
+  ExtendedImageController _newController() =>
+      ExtendedImageController()..loadState.addListener(_playbackStateChanged);
+
+  void _playbackStateChanged() {
+    final controller = _controller;
+    void update() {
+      if (!mounted || !identical(controller, _controller)) return;
+      final state = controller.loadState.value;
+      if (_loadState != state) setState(() => _loadState = state);
+    }
+
+    // A cached image stream can deliver its first frame during child build.
+    final binding = WidgetsBinding.instance;
+    if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      binding.addPostFrameCallback((_) => update());
+    } else {
+      update();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_GridGifPosterTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.bytes != null && !identical(oldWidget.bytes, widget.bytes)) {
+      final previous = _controller;
+      previous.loadState.removeListener(_playbackStateChanged);
+      _controller = _newController();
+      _loadState = LoadState.loading;
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = _loadState == LoadState.completed;
+    final playing =
+        widget.bytes != null &&
+        _loadState != LoadState.failed &&
+        _loadState != LoadState.cancelled;
+    return Stack(
+      children: [
+        if (!ready)
+          KeyedSubtree(key: const ValueKey('poster'), child: widget.poster),
+        if (playing)
+          Offstage(
+            key: ObjectKey(_controller),
+            offstage: !ready,
+            child: widget.playback(_controller),
+          ),
+      ],
+    );
+  }
+}
+
+class _GridGifPosterKey extends ValueKey<Object> {
+  const _GridGifPosterKey(super.value);
+
+  @override
+  String toString() => '[grid GIF poster]';
+}
+
 class PostGridImage extends ConsumerWidget {
   const PostGridImage({
     required this.media,
@@ -401,6 +575,8 @@ class PostGridImage extends ConsumerWidget {
     this.imageCacheManager,
     this.cachedImageBytes,
     this.cachedImageAccessKey,
+    this.controller,
+    this.retainGifPoster = false,
     this.post,
     this.decodeAtLayoutSize = false,
   });
@@ -414,6 +590,8 @@ class PostGridImage extends ConsumerWidget {
   final ImageCacheManager? imageCacheManager;
   final Uint8List? cachedImageBytes;
   final ContentAccessKey? cachedImageAccessKey;
+  final ExtendedImageController? controller;
+  final bool retainGifPoster;
   final BooruConfigAuth config;
 
   @override
@@ -429,7 +607,10 @@ class PostGridImage extends ConsumerWidget {
       );
     }
     final access = watchContentMediaAccess(ref, config, post: post);
-    if (!access.allowed) return const KurumiImagePlaceholder();
+    if (!access.allowed ||
+        (cachedImageBytes != null && access.key != cachedImageAccessKey)) {
+      return const KurumiImagePlaceholder();
+    }
     final imageBorderRadius = ref.watch(
       imageListingSettingsProvider.select((v) => v.imageBorderRadius),
     );
@@ -442,6 +623,8 @@ class PostGridImage extends ConsumerWidget {
     final fit =
         this.fit ??
         (imageListType == ImageListType.classic ? BoxFit.contain : null);
+    final fallbackUrl =
+        media.fallbackUrl ?? (retainGifPoster ? media.placeholderUrl : null);
     Widget normal(String url, {bool fallback = false}) => BooruImage(
       config: config,
       decodeAtLayoutSize: decodeAtLayoutSize,
@@ -449,16 +632,16 @@ class PostGridImage extends ConsumerWidget {
       imageHeight: decodeAtLayoutSize ? post?.height : null,
       aspectRatio: media.aspectRatio,
       imageUrl: url,
-      fallbackUrl: fallback ? null : media.fallbackUrl,
+      fallbackUrl: fallback ? null : fallbackUrl,
       fallbackUrls: fallback ? const [] : media.fallbackUrls,
       retainThumbnailOnUpgradeFailure:
           !fallback &&
           !media.probeImageFormats &&
           cachedImageBytes == null &&
           media.fallbackUrls.isEmpty &&
-          (media.fallbackUrl?.isNotEmpty ?? false) &&
-          media.fallbackUrl == media.placeholderUrl &&
-          media.fallbackUrl != url,
+          (fallbackUrl?.isNotEmpty ?? false) &&
+          fallbackUrl == media.placeholderUrl &&
+          fallbackUrl != url,
       borderRadius: borderRadius,
       forceCover: cover,
       fit: fit,
@@ -468,6 +651,7 @@ class PostGridImage extends ConsumerWidget {
       imageCacheManager: imageCacheManager,
       cachedImageBytes: cachedImageBytes,
       cachedImageAccessKey: cachedImageAccessKey,
+      controller: controller,
     );
     if (!media.probeImageFormats || cachedImageBytes != null) {
       return normal(media.url);

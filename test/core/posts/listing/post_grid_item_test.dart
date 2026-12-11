@@ -8,6 +8,14 @@ import 'package:boorusama/core/bookmarks/src/widgets/bookmark_seen_filter.dart';
 import 'dart:async';
 import 'dart:io';
 
+import 'package:booru_clients/danbooru.dart' as danbooru_api;
+import 'package:booru_clients/gelbooru.dart' as gelbooru_api;
+import 'package:boorusama/boorus/danbooru/posts/post/src/converter.dart';
+import 'package:boorusama/boorus/gelbooru/common/grid_thumbnail_url.dart';
+import 'package:boorusama/boorus/gelbooru/posts/parser.dart';
+import 'package:boorusama/boorus/gelbooru/posts/types.dart';
+import 'package:boorusama/boorus/gelbooru_v2/posts/parser.dart';
+import 'package:boorusama/boorus/gelbooru_v2/posts/types.dart';
 import 'package:cache_manager/cache_manager.dart';
 import 'package:dio/dio.dart';
 import 'package:boorusama/core/images/booru_image.dart';
@@ -20,11 +28,18 @@ import 'package:boorusama/foundation/info/device_info.dart';
 
 import '../../../support/fakes/test_post.dart';
 import '../details/progressive_image_test_utils.dart'
-    show DrainingImageCacheManager, lowerPng, pumpUntil;
+    show
+        DrainingImageCacheManager,
+        lowerPng,
+        pumpUntil,
+        targetPng,
+        waitForPixel;
+import 'grid_gif_handoff_test_utils.dart';
 import 'large_grid_gif_fixture.dart';
 
 import 'package:boorusama/core/posts/listing/src/providers/cached_grid_gif.dart';
 
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:boorusama/core/configs/gesture/types.dart';
@@ -42,11 +57,18 @@ import 'package:selection_mode/selection_mode.dart';
 // Project imports:
 import 'package:boorusama/boorus/danbooru/posts/favorites/widgets.dart';
 import 'package:boorusama/boorus/danbooru/posts/listing/widgets.dart';
+import 'package:boorusama/boorus/danbooru/posts/listing/types.dart';
 import 'package:boorusama/boorus/danbooru/posts/post/types.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/boorus/engine/providers.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
+import 'package:boorusama/core/content/groups/group_source_provider.dart';
+import 'package:boorusama/core/content/groups/group_members_provider.dart';
+import 'package:boorusama/core/content/types.dart';
+import 'package:boorusama/core/posts/details/src/providers/media_group_provider.dart';
+import 'package:boorusama/core/posts/details/src/widgets/group_media_timeline.dart';
+import 'package:boorusama/core/posts/details/src/types/viewer_entry.dart';
 import 'package:boorusama/core/developer_options/providers.dart';
 import 'package:boorusama/core/posts/listing/providers.dart';
 import 'package:boorusama/core/posts/listing/types.dart';
@@ -61,6 +83,7 @@ import 'package:boorusama/core/settings/types.dart';
 import 'package:boorusama/core/themes/colors/types.dart';
 
 void main() {
+  final binding = GridDecodeBinding();
   for (final grouping in [false, true]) {
     for (final (familyEvidence, parentId) in [
       (false, null),
@@ -294,10 +317,240 @@ void main() {
     );
   }
 
-  for (final cacheState in ['valid', 'missing', 'partial', 'invalid']) {
+  for (final mode in [
+    'cache',
+    'animated thumbnail',
+    'decode error',
+    'replacement',
+    'network',
+    'network error',
+  ]) {
+    testWidgets('GIF poster handoff paints every phase: $mode', (tester) async {
+      await tester.runAsync(() async {
+        const original = 'https://grid-transition.test/original.gif';
+        final animatedThumbnail = mode == 'animated thumbnail';
+        final thumbnail = animatedThumbnail
+            ? 'https://grid-transition.test/animated-thumbnail.gif'
+            : 'https://grid-transition.test/poster.png';
+        final directory = await Directory.systemTemp.createTemp('gif-handoff-');
+        final cache = HeldGridReadCache(() => directory.path, original);
+        final network = mode.startsWith('network');
+        final bytes = largeGridGif(
+          frameCount: 2,
+          distinctFrames: true,
+          minimumBytes: network ? 0 : maxAutoplayGridGifBytes + 256,
+        )..setAll(13, [255, 255, 0, 0, 255, 0]);
+        final adapter = _RecordingGridImageAdapter(gif: network ? bytes : null);
+        final dio = Dio()..httpClientAdapter = adapter;
+        const boundary = ValueKey('gif-handoff-pixels');
+        final codecGate = GridCodecGate(
+          bytes.length,
+          fail: mode.endsWith('error'),
+        );
+        binding.codecGate = codecGate;
+        try {
+          final thumbnailBytes = animatedThumbnail
+              ? (largeGridGif(
+                  frameCount: 2,
+                  minimumBytes: 0,
+                  distinctFrames: true,
+                )..setAll(13, [255, 0, 0, 0, 0, 255]))
+              : lowerPng;
+          await cache.saveFile(
+            cache.generateCacheKey(thumbnail),
+            thumbnailBytes,
+          );
+          if (network) {
+            cache.releaseRead.complete();
+          } else {
+            await cache.saveFile(cache.generateCacheKey(original), bytes);
+          }
+          final post = TestPost(
+            id: 42,
+            thumbnailImageUrl: thumbnail,
+            sampleImageUrl: original,
+            originalImageUrl: original,
+            fileSize: network ? bytes.length : 0,
+            format: 'gif',
+          );
+          final displayed = ValueNotifier<Post>(post);
+          addTearDown(displayed.dispose);
+          String? viewerThumbnail;
+          await tester.pumpWidget(
+            _TestApp(
+              automaticMediaLoading: true,
+              thumbnailGenerator: const DefaultGridThumbnailUrlGenerator(),
+              thumbnailSettings: const GridThumbnailSettings(
+                imageQuality: ImageQuality.highest,
+                animatedPostsDefaultState: AnimatedPostsDefaultState.autoplay,
+                gridSize: GridSize.normal,
+              ),
+              mediaOverrides: [
+                defaultImageCacheManagerProvider.overrideWithValue(cache),
+                dioForWidgetProvider.overrideWith((ref, _) => dio),
+                mediaOverrideDioProvider.overrideWith((ref, _) => dio),
+                httpHeadersProvider.overrideWith((ref, _) => const {}),
+                deviceInfoProvider.overrideWithValue(DeviceInfo.empty()),
+              ],
+              child: Center(
+                child: RepaintBoundary(
+                  key: boundary,
+                  child: SizedBox.square(
+                    dimension: 160,
+                    child: ValueListenableBuilder(
+                      valueListenable: displayed,
+                      builder: (_, post, _) => PostGridItem(
+                        post: post,
+                        index: 0,
+                        useHero: false,
+                        multiSelectEnabled: false,
+                        config: _config.auth,
+                        onTap: (media) => viewerThumbnail = media.url,
+                        additions: PostGridItemAdditions.empty,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          final grid = find.byType(PostGridItem);
+          await waitForPixel(tester, [255, 0, 0, 255], within: grid);
+          if (animatedThumbnail) {
+            await waitForPixel(tester, [0, 0, 255, 255], within: grid);
+          } else {
+            expect(await _gridCenterPixel(tester, boundary), [255, 0, 0, 255]);
+          }
+          if (!network) cache.releaseRead.complete();
+          await pumpUntil(
+            tester,
+            () => codecGate.started,
+            reason: 'GIF playback decoder callback held after admission',
+          );
+          if (animatedThumbnail) {
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is ExtendedImage && widget.image is MemoryImage,
+                skipOffstage: false,
+              ),
+              findsOneWidget,
+            );
+            expect(
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is BooruRawImage &&
+                    widget.imageUrl == thumbnail &&
+                    widget.cachedImageBytes == null,
+                skipOffstage: false,
+              ),
+              findsNothing,
+              reason: 'the animated thumbnail must leave before original playback starts',
+            );
+          } else {
+            for (var phase = 0; phase < 3; phase++) {
+              await tester.pump(const Duration(milliseconds: 16));
+              expect(
+                await _gridCenterPixel(tester, boundary),
+                [255, 0, 0, 255],
+                reason:
+                    'the same poster must paint while the GIF decode is held',
+              );
+            }
+          }
+          if (!network) {
+            tester
+                .widget<SliverPostGridImageGridItem>(
+                  find.byType(SliverPostGridImageGridItem),
+                )
+                .onTap
+                ?.call();
+            expect(viewerThumbnail, thumbnail);
+            await cache.clearCache(cache.generateCacheKey(original));
+          }
+          if (mode == 'replacement') {
+            const replacement = 'https://grid-transition.test/replacement.png';
+            await cache.saveFile(
+              cache.generateCacheKey(replacement),
+              targetPng,
+            );
+            displayed.value = TestPost(
+              id: 43,
+              thumbnailImageUrl: replacement,
+              sampleImageUrl: replacement,
+            );
+            await tester.pump();
+            await waitForPixel(tester, [0, 0, 255, 255], within: grid);
+          }
+          codecGate.release.complete();
+          if (mode == 'replacement' || mode.endsWith('error')) {
+            await pumpUntil(
+              tester,
+              () => codecGate.finished,
+              reason: 'released playback decode callback',
+            );
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 150));
+            expect(
+              await _gridCenterPixel(tester, boundary),
+              mode == 'replacement' ? [0, 0, 255, 255] : [255, 0, 0, 255],
+            );
+          } else {
+            await pumpUntil(
+              tester,
+              () async => listEquals(
+                await _gridCenterPixel(tester, boundary),
+                [255, 255, 0, 255],
+              ),
+              reason: 'painted yellow first GIF frame',
+            );
+            await pumpUntil(
+              tester,
+              () async => listEquals(
+                await _gridCenterPixel(tester, boundary),
+                [0, 255, 0, 255],
+              ),
+              reason: 'painted green next GIF frame',
+            );
+            if (!network) {
+              tester
+                  .widget<SliverPostGridImageGridItem>(
+                    find.byType(SliverPostGridImageGridItem),
+                  )
+                  .onTap
+                  ?.call();
+              expect(viewerThumbnail, thumbnail);
+            }
+          }
+          expect(adapter.requests, network ? [original] : isEmpty);
+        } finally {
+          if (!codecGate.release.isCompleted) codecGate.release.complete();
+          if (!cache.releaseRead.isCompleted) cache.releaseRead.complete();
+          binding.codecGate = null;
+          await tester.pumpWidget(const SizedBox());
+          dio.close(force: true);
+          await cache.drain();
+          await cache.dispose();
+          await directory.delete(recursive: true);
+        }
+      });
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final (label, knownSize, danbooru, cacheState) in [
+    for (final (label, knownSize, danbooru) in [
+      ('large original', true, false),
+      ('unknown-size original', false, false),
+      ('unknown-size Danbooru sample', false, true),
+    ])
+      for (final cacheState in ['valid', 'missing', 'partial', 'invalid'])
+        (label, knownSize, danbooru, cacheState),
+  ]) {
     for (final autoplay in [false, true]) {
       testWidgets(
-        'large GIF grid uses owned cache bytes: $cacheState / autoplay=$autoplay',
+        '$label GIF grid uses owned cache bytes: $cacheState / autoplay=$autoplay',
         (tester) async {
           await tester.runAsync(() async {
             final directory = await Directory.systemTemp.createTemp(
@@ -308,41 +561,58 @@ void main() {
             );
             final adapter = _RecordingGridImageAdapter();
             final dio = Dio()..httpClientAdapter = adapter;
-            final bytes = largeGridGif();
+            final bytes = largeGridGif(frameCount: 2);
             const original = 'https://grid-cache.test/original.gif';
             const thumbnail = 'https://grid-cache.test/thumb.png';
+            const sample = 'https://grid-cache.test/sample.gif';
+            final selected = danbooru ? sample : original;
             await cache.saveFile(cache.generateCacheKey(thumbnail), lowerPng);
             ImageCacheWriteSession? partial;
             switch (cacheState) {
               case 'valid':
-                await cache.saveFile(cache.generateCacheKey(original), bytes);
+                await cache.saveFile(cache.generateCacheKey(selected), bytes);
+              case 'missing':
+                if (danbooru) {
+                  // Only the original is available for a cache-only fallback.
+                  await cache.saveFile(cache.generateCacheKey(original), bytes);
+                }
               case 'invalid':
                 await cache.saveFile(
-                  cache.generateCacheKey(original),
+                  cache.generateCacheKey(selected),
                   Uint8List(bytes.length),
                 );
               case 'partial':
                 partial = await cache.beginFileWrite(
-                  cache.generateCacheKey(original),
+                  cache.generateCacheKey(selected),
                 );
                 await File(partial.stagedPath)
                     .writeAsBytes(bytes.sublist(0, 100));
             }
+            final fileSize = knownSize
+                ? bytes.length
+                : danbooru
+                ? -1
+                : 0;
             final post = TestPost(
               id: 42,
+              booruData: danbooru
+                  ? _danbooruData
+                  : const EmptyPostData(typeKey: 'test'),
               thumbnailImageUrl: thumbnail,
-              sampleImageUrl: original,
+              sampleImageUrl: selected,
               originalImageUrl: original,
               format: 'gif',
-              fileSize: bytes.length,
+              fileSize: fileSize,
             );
             try {
               await tester.pumpWidget(
                 _TestApp(
                   automaticMediaLoading: true,
-                  thumbnailGenerator: const DefaultGridThumbnailUrlGenerator(),
+                  thumbnailGenerator: danbooru
+                      ? const DanbooruGridThumbnailUrlGenerator()
+                      : const DefaultGridThumbnailUrlGenerator(),
                   thumbnailSettings: GridThumbnailSettings(
-                    imageQuality: ImageQuality.high,
+                    imageQuality: ImageQuality.highest,
                     animatedPostsDefaultState: autoplay
                         ? AnimatedPostsDefaultState.autoplay
                         : AnimatedPostsDefaultState.static,
@@ -351,8 +621,12 @@ void main() {
                   mediaOverrides: [
                     defaultImageCacheManagerProvider.overrideWithValue(cache),
                     dioForWidgetProvider.overrideWith((ref, config) => dio),
-                    mediaOverrideDioProvider.overrideWith((ref, config) => dio),
-                    httpHeadersProvider.overrideWith((ref, config) => const {}),
+                    mediaOverrideDioProvider.overrideWith(
+                      (ref, config) => dio,
+                    ),
+                    httpHeadersProvider.overrideWith(
+                      (ref, config) => const {},
+                    ),
                     deviceInfoProvider.overrideWithValue(DeviceInfo.empty()),
                   ],
                   child: Center(
@@ -371,14 +645,16 @@ void main() {
                   ),
                 ),
               );
-              final shouldAnimate = autoplay && cacheState == 'valid';
+              final originalFallback = danbooru && cacheState == 'missing';
+              final shouldAnimate =
+                  autoplay && (cacheState == 'valid' || originalFallback);
               final container = ProviderScope.containerOf(
                 tester.element(find.byType(PostGridItem)),
               );
               final request = (
                 manager: cache as ImageCacheManager,
-                url: original,
-                originalSize: bytes.length,
+                url: selected,
+                originalSize: knownSize ? bytes.length : null,
               );
               expect(
                 container.exists(cachedGridGifProvider(request)),
@@ -404,10 +680,23 @@ void main() {
                 find.byType(BooruRawImage),
               );
               expect(image.cachedImageBytes != null, shouldAnimate);
-              expect(image.imageUrl, shouldAnimate ? original : thumbnail);
+              expect(
+                image.imageUrl,
+                shouldAnimate && !originalFallback ? selected : thumbnail,
+              );
               expect(adapter.requests, isEmpty);
               if (shouldAnimate) {
-                await cache.clearCache(cache.generateCacheKey(original));
+                final playback = find.byWidgetPredicate(
+                  (widget) =>
+                      widget is ExtendedImage && widget.image is MemoryImage,
+                );
+                expect(playback, findsOneWidget);
+                expect(tester.getSize(playback), const Size.square(160));
+                await cache.clearCache(
+                  cache.generateCacheKey(
+                    originalFallback ? original : selected,
+                  ),
+                );
                 await tester.pump();
                 expect(
                   tester
@@ -450,6 +739,370 @@ void main() {
         },
       );
     }
+  }
+
+  for (final (engine, kib, fileSize, rendition, cached, animated) in [
+    ('Rule34', 23 * 1024, 'unknown', 'padded original', 'original', true),
+    ('Rule34', 17 * 1024, 'unknown', 'padded original', 'original', true),
+    ('Rule34', 23 * 1024, 'exact', 'gif', 'sample', true),
+    ('Rule34', 23 * 1024, 'exact', 'gif', 'original', true),
+    ('Rule34', 23 * 1024, 'unknown', 'gif', 'original', true),
+    ('Rule34', 23 * 1024, 'exact', 'gif', 'both', true),
+    ('Rule34', 23 * 1024, 'wrong', 'gif', 'original', false),
+    ('Rule34', 23 * 1024, 'exact', 'jpeg', 'original', true),
+    ('Rule34', 23 * 1024, 'wrong', 'jpeg', 'original', false),
+    ('Rule34', 23 * 1024, 'unknown', 'jpeg', 'original', true),
+    ('Gelbooru', 500, 'unknown', 'gif', 'sample', true),
+    ('Gelbooru', 10 * 1024, 'unknown', 'gif', 'staged', false),
+    ('Gelbooru', 10 * 1024, 'unknown', 'gif', 'miss', false),
+    ('Gelbooru', 10 * 1024, 'unknown', 'gif', 'other cache', false),
+    ('Gelbooru', 23 * 1024, 'unknown', 'gif', 'sample', true),
+    ('Gelbooru', 23 * 1024, 'unknown', 'jpeg', 'alias', false),
+    ('Danbooru', 10 * 1024, 'exact', 'padded original', 'original', true),
+    ('Danbooru', 10 * 1024, 'unknown', 'video', 'original', true),
+    ('Danbooru', 500, 'exact', 'gif', 'sample', true),
+    ('Danbooru', 10 * 1024, 'exact', 'gif', 'sample', true),
+  ]) {
+    testWidgets(
+      '$engine $kib KiB $fileSize $rendition $cached Timeline frames',
+      (
+        tester,
+      ) async {
+        await tester.runAsync(() async {
+          final directory = await Directory.systemTemp.createTemp(
+            'gif-forensics-',
+          );
+          final adapter = _RecordingGridImageAdapter();
+          final dio = Dio()..httpClientAdapter = adapter;
+          final baseUrl = switch (engine) {
+            'Rule34' => 'https://rule34.xxx',
+            'Gelbooru' => 'https://gelbooru.com',
+            _ => 'https://danbooru.donmai.us',
+          };
+          final host = switch (engine) {
+            'Rule34' => 'https://api-cdn.rule34.xxx',
+            'Gelbooru' => 'https://img3.gelbooru.com',
+            _ => 'https://cdn.donmai.us',
+          };
+          final original = '$host/images/ab/cd/original.gif';
+          final thumbnail = '$host/thumbnails/ab/cd/thumbnail.jpg';
+          final padding = rendition == 'padded original'
+              ? (kib == 23 * 1024 ? 739 : 326497)
+              : 0;
+          final sample = rendition == 'padded original'
+              ? original
+              : '$host/samples/ab/cd/sample.${switch (rendition) {
+                  'jpeg' => 'jpg',
+                  'video' => 'webm',
+                  _ => 'gif',
+                }}';
+          final heldGroup =
+              engine == 'Danbooru' && rendition == 'gif' && kib > 500;
+          final heldCache = heldGroup
+              ? HeldGridReadCache(() => directory.path, sample)
+              : null;
+          final cache =
+              heldCache ??
+              DrainingImageCacheManager(
+                cacheRootPathProvider: () => directory.path,
+              );
+          final gif = largeGridGif(
+            frameCount: 2,
+            minimumBytes: kib * 1024,
+            distinctFrames: true,
+          );
+          final bytes = padding == 0
+              ? gif
+              : (Uint8List(gif.length + padding)..setAll(0, gif));
+          final gate = heldGroup
+              ? GridCodecGate(bytes.length, fail: false)
+              : null;
+          if (gate != null) {
+            bytes.setAll(13, [255, 255, 0, 0, 255, 0]);
+            binding.codecGate = gate;
+          }
+          final reported = switch (fileSize) {
+            'exact' => bytes.length,
+            'wrong' => bytes.length + 1,
+            _ => null,
+          };
+          final parsed = switch (engine) {
+            'Rule34' => gelbooruV2PostDtoToGelbooruPostNoMetadata(
+              gelbooru_api.PostV2Dto.fromJson({
+                'id': 42,
+                'file_url': original,
+                'sample_url': sample,
+                'preview_url': thumbnail,
+                if (reported != null) 'file_size': '$reported',
+              }, baseUrl),
+              const GelbooruV2ImageUrlResolver(),
+            ),
+            'Gelbooru' => gelbooruPostDtoToGelbooruPostNoMetadata(
+              gelbooru_api.PostDto(
+                id: 42,
+                fileUrl: original,
+                sampleUrl: sample,
+                previewUrl: thumbnail,
+              ),
+            ),
+            _ => postDtoToPost(
+              danbooru_api.PostDto.fromJson({
+                'id': 42,
+                'file_url': original,
+                'large_file_url': sample,
+                'preview_file_url': thumbnail,
+                'file_ext': 'gif',
+                'file_size': ?reported,
+              }),
+              null,
+            ),
+          };
+          final post = parsed.copyWith(
+            origin: PostOrigin.fromSource(
+              booruType: parsed.origin.booruType,
+              booruId: parsed.origin.booruType.id,
+              source: baseUrl,
+            ),
+          );
+          final config = BooruConfig.defaultConfig(
+            booruType: post.origin.booruType,
+            url: baseUrl,
+            customDownloadFileNameFormat: null,
+          );
+          const codec = ContentReferenceCodec();
+          final member = codec.parse(
+            engine: post.origin.booruType,
+            site: Uri.parse(baseUrl),
+            kind: ContentKind.post,
+            sourceKey: 'id:42',
+          );
+          final entry = engine == 'Danbooru'
+              ? GroupViewerEntry(
+                  summary: ContentGroupSummary(
+                    reference: codec.parse(
+                      engine: post.origin.booruType,
+                      site: Uri.parse(baseUrl),
+                      kind: ContentKind.group,
+                      sourceKey: 'pool:1',
+                    ),
+                    title: '$engine fixture',
+                    memberCount: 1,
+                  ),
+                  occurrenceId: 'cached-gif-timeline',
+                  source: null,
+                )
+              : null;
+          final group = entry == null
+              ? null
+              : MediaGroupState(
+                  access: ContentAccessContext.profile(
+                    config: BooruConfig.fromJson({
+                      ...config.toJson(),
+                      'id': '11111111-1111-4111-8111-111111111111',
+                    }),
+                    authEpoch: 0,
+                    policyEpoch: 0,
+                  ),
+                  details: ContentGroupDetails(summary: entry.summary),
+                  members: GroupMembersState(
+                    members: [
+                      GroupMember(
+                        reference: member,
+                        memberKey: 'fixture-member',
+                        availability: MemberAvailability.available,
+                      ),
+                    ],
+                    resolved: {
+                      member.identity: PostContentEntry(
+                        reference: member,
+                        post: post,
+                      ),
+                    },
+                    generation: 1,
+                  ),
+                );
+          final resolvedSample =
+              engine == 'Rule34' && sample.contains('/samples/')
+              ? sample.replaceFirst('api-cdn.', 'wimg.')
+              : sample;
+          final candidate = rendition == 'gif' ? resolvedSample : original;
+          final cachedUrl = switch (cached) {
+            'sample' || 'both' => resolvedSample,
+            'alias' => const GelbooruImageUrlResolver().resolveImageUrl(
+              original,
+            ),
+            'staged' || 'other cache' => candidate,
+            _ => original,
+          };
+          final otherCache = cached == 'other cache'
+              ? DefaultImageCacheManager(
+                  cacheRootPathProvider: () => '${directory.path}/other',
+                )
+              : null;
+          ImageCacheWriteSession? staged;
+          try {
+            expect(post.format, 'gif');
+            expect(post.fileSize, reported ?? 0);
+            expect(post.originalImageUrl, original);
+            expect(post.sampleImageUrl, resolvedSample);
+            expect(post.thumbnailImageUrl, thumbnail);
+            if (cachedUrl != candidate) {
+              expect(
+                cache.generateCacheKey(cachedUrl),
+                isNot(cache.generateCacheKey(candidate)),
+              );
+            }
+            await cache.saveFile(cache.generateCacheKey(thumbnail), lowerPng);
+            if (cached == 'staged') {
+              staged = await cache.beginFileWrite(
+                cache.generateCacheKey(cachedUrl),
+              );
+              await File(staged.stagedPath).writeAsBytes(bytes);
+            } else if (cached != 'miss') {
+              final owner = otherCache ?? cache;
+              final key = owner.generateCacheKey(cachedUrl);
+              await owner.saveFile(key, bytes);
+              if (otherCache != null) {
+                expect(key, cache.generateCacheKey(cachedUrl));
+                expect(cache.cacheDomain, isNot(otherCache.cacheDomain));
+                expect(await cache.getCachedFileBytes(key), isNull);
+              }
+            }
+            if (cached == 'both') {
+              await cache.saveFile(cache.generateCacheKey(original), bytes);
+            }
+            await tester.pumpWidget(
+              _TestApp(
+                automaticMediaLoading: true,
+                thumbnailGenerator: engine == 'Danbooru'
+                    ? const DanbooruGridThumbnailUrlGenerator()
+                    : const DefaultGridThumbnailUrlGenerator(
+                        mediaMapper: gelbooruGridThumbnailMedia,
+                      ),
+                thumbnailSettings: const GridThumbnailSettings(
+                  imageQuality: ImageQuality.highest,
+                  animatedPostsDefaultState: AnimatedPostsDefaultState.autoplay,
+                  gridSize: GridSize.normal,
+                ),
+                mediaOverrides: [
+                  booruGroupCapabilityProvider.overrideWith((ref, _) => null),
+                  if (group != null)
+                    mediaGroupProvider.overrideWith((ref, _) => group),
+                  booruPostPresentationProvider.overrideWith(
+                    (ref, _) => const GenericPostPresentation(),
+                  ),
+                  defaultImageCacheManagerProvider.overrideWithValue(cache),
+                  dioForWidgetProvider.overrideWith((ref, config) => dio),
+                  mediaOverrideDioProvider.overrideWith((ref, config) => dio),
+                  httpHeadersProvider.overrideWith((ref, config) => const {}),
+                  deviceInfoProvider.overrideWithValue(DeviceInfo.empty()),
+                ],
+                child: entry != null
+                    ? BooruLocalization(child: GroupMediaTimeline(entry: entry))
+                    : Center(
+                        child: SizedBox.square(
+                          dimension: 160,
+                          child: PostGridItem(
+                            post: post,
+                            index: 0,
+                            useHero: false,
+                            multiSelectEnabled: true,
+                            config: config.auth,
+                            onTap: (_) {},
+                            additions: PostGridItemAdditions.empty,
+                          ),
+                        ),
+                      ),
+              ),
+            );
+            final timeline = find.byType(GroupMediaTimeline);
+            final grid = entry == null
+                ? find.byType(PostGridItem)
+                : find.descendant(
+                    of: timeline,
+                    matching: find.byType(PostGridItem),
+                  );
+            expect(grid.hitTestable(), findsOneWidget);
+            final bounds = tester.getSize(grid);
+            expect(bounds, Size.square(entry == null ? 160 : 190));
+            if (heldCache != null && gate != null) {
+              await waitForPixel(tester, [255, 0, 0, 255], within: grid);
+              heldCache.releaseRead.complete();
+              await pumpUntil(
+                tester,
+                () => gate.started,
+                reason: 'Danbooru group sample display decoder',
+              );
+              await tester.pump(const Duration(milliseconds: 16));
+              await waitForPixel(tester, [255, 0, 0, 255], within: grid);
+              gate.release.complete();
+            }
+            if (reported == null || reported > maxAutoplayGridGifBytes) {
+              final request = (
+                manager: cache as ImageCacheManager,
+                url: candidate,
+                originalSize: candidate == original ? reported : null,
+              );
+              final container = ProviderScope.containerOf(tester.element(grid));
+              expect(container.exists(cachedGridGifProvider(request)), isTrue);
+              final admitted = await container.read(
+                cachedGridGifProvider(request).future,
+              );
+              final originalFallback =
+                  candidate != original && cached == 'original';
+              expect(admitted != null, animated && !originalFallback);
+              await tester.pump();
+            }
+            if (animated) {
+              await waitForPixel(
+                tester,
+                heldGroup ? [255, 255, 0, 255] : [0, 0, 0, 255],
+                within: grid,
+              );
+              await waitForPixel(
+                tester,
+                heldGroup ? [0, 255, 0, 255] : [255, 255, 255, 255],
+                within: grid,
+              );
+              expect(tester.getSize(grid), bounds);
+              expect(
+                tester
+                    .widget<BooruRawImage>(find.byType(BooruRawImage))
+                    .imageUrl,
+                candidate != original && cached == 'original'
+                    ? thumbnail
+                    : candidate,
+              );
+            } else {
+              await tester.pumpAndSettle();
+              expect(
+                tester
+                    .widget<BooruRawImage>(find.byType(BooruRawImage))
+                    .imageUrl,
+                thumbnail,
+              );
+            }
+            expect(adapter.requests, isEmpty);
+            expect(tester.takeException(), isNull);
+          } finally {
+            if (gate != null && !gate.release.isCompleted) {
+              gate.release.complete();
+            }
+            if (heldCache != null && !heldCache.releaseRead.isCompleted) {
+              heldCache.releaseRead.complete();
+            }
+            binding.codecGate = null;
+            await tester.pumpWidget(const SizedBox());
+            await staged?.abort();
+            dio.close(force: true);
+            await cache.drain();
+            await cache.dispose();
+            await otherCache?.dispose();
+            await directory.delete(recursive: true);
+          }
+        });
+      },
+    );
   }
 
   testWidgets(
@@ -1003,6 +1656,9 @@ class _GestureRepository implements BooruRepository {
 }
 
 class _RecordingGridImageAdapter implements HttpClientAdapter {
+  _RecordingGridImageAdapter({this.gif});
+
+  final Uint8List? gif;
   final requests = <String>[];
   @override
   Future<ResponseBody> fetch(
@@ -1011,15 +1667,30 @@ class _RecordingGridImageAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add(options.uri.toString());
+    final animation = options.uri.path.endsWith('.gif') ? gif : null;
     return ResponseBody.fromBytes(
-      lowerPng,
+      animation ?? lowerPng,
       200,
       headers: {
-        Headers.contentTypeHeader: ['image/png'],
+        Headers.contentTypeHeader: [
+          animation == null ? 'image/png' : 'image/gif',
+        ],
       },
     );
   }
 
   @override
   void close({bool force = false}) {}
+}
+
+Future<List<int>> _gridCenterPixel(WidgetTester tester, Key key) async {
+  final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
+  final image = await boundary.toImage();
+  try {
+    final data = (await image.toByteData())!;
+    final offset = (image.width * (image.height ~/ 2) + image.width ~/ 2) * 4;
+    return data.buffer.asUint8List(offset, 4).toList();
+  } finally {
+    image.dispose();
+  }
 }

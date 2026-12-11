@@ -19,7 +19,7 @@ GridThumbnailMedia defaultGridThumbnailMedia(
   final sampleAspectRatio = isGif && sampleUrl == post.originalImageUrl
       ? post.effectiveOriginalAspectRatio
       : post.effectiveSampleAspectRatio;
-  if (isGif && !shouldAutoplayGridGif(post, settings)) {
+  if (isGif && !shouldSelectAnimatedGridGif(post, settings)) {
     return GridThumbnailMedia(
       url: post.thumbnailImageUrl,
       aspectRatio: post.effectiveThumbnailAspectRatio,
@@ -172,11 +172,14 @@ String gridGifSampleUrl(Post post, String sampleUrl) {
       : sampleUrl;
 }
 
-bool shouldAutoplayGridGif(Post post, GridThumbnailSettings settings) =>
+bool isWithinGridGifDownloadSize(int bytes) =>
+    bytes > 0 && bytes <= maxAutoplayGridGifBytes;
+
+bool shouldSelectAnimatedGridGif(Post post, GridThumbnailSettings settings) =>
     isOriginalGridGif(post) &&
     settings.animatedPostsDefaultState == AnimatedPostsDefaultState.autoplay &&
-    post.fileSize > 0 &&
-    (post.fileSize <= maxAutoplayGridGifBytes || settings.allowLargeCachedGif);
+    (isWithinGridGifDownloadSize(post.fileSize) ||
+        settings.resolveGifCacheCandidate);
 
 GridThumbnailMedia _thumbnailOnlyGridThumbnailMedia(
   Post post,

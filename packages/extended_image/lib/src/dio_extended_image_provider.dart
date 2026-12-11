@@ -36,6 +36,7 @@ class DioExtendedNetworkImageProvider
     this.fetchStrategy,
     this.cacheManager,
     this.onBytes,
+    this.onCachedBytes,
   });
 
   /// The [Dio] client that'll be used to make image fetch requests.
@@ -90,6 +91,7 @@ class DioExtendedNetworkImageProvider
   /// Custom cache manager for caching images
   final ImageCacheManager? cacheManager;
   final ImageBytesObserver? onBytes;
+  final ImageBytesObserver? onCachedBytes;
 
   @override
   int get retries => fetchStrategy?.maxAttempts ?? 3;
@@ -173,22 +175,25 @@ class DioExtendedNetworkImageProvider
       customKey: cacheKey,
     );
 
-    Uint8List? cachedBytes;
+    SharedImageResult? cached;
     try {
-      final cachedBytesResult = manager.getCachedFileBytes(
+      cached = await SharedImageRead.readCache(
+        manager,
         effectiveCacheKey,
         maxAge: cacheMaxAge,
+        includeTransfer: onCachedBytes != null,
       );
-      cachedBytes = cachedBytesResult is Future<Uint8List?>
-          ? await cachedBytesResult
-          : cachedBytesResult;
     } on Object {
       // Cache availability is optional; the transport still owns display bytes.
     }
 
-    if (cachedBytes != null && cachedBytes.isNotEmpty) {
-      onBytes?.call(cachedBytes, null);
-      return cachedBytes;
+    if (cached != null && cached.bytes.isNotEmpty) {
+      if (onCachedBytes case final observe?) {
+        observe(cached.bytes, cached.transfer);
+      } else {
+        onBytes?.call(cached.bytes, null);
+      }
+      return cached.bytes;
     }
 
     final result = await SharedImageRead.run(

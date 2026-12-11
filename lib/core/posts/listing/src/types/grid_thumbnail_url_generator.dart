@@ -98,13 +98,17 @@ class GridThumbnailSettings extends Equatable {
     required this.imageQuality,
     required this.animatedPostsDefaultState,
     required this.gridSize,
-    this.allowLargeCachedGif = false,
+    this.resolveGifCacheCandidate = false,
   });
 
   final ImageQuality imageQuality;
   final AnimatedPostsDefaultState animatedPostsDefaultState;
   final GridSize gridSize;
-  final bool allowLargeCachedGif;
+
+  /// Selects the animated rendition for a cache-only probe when its size
+  /// would prevent autoplay over the network. The caller must validate and
+  /// retain the cached bytes before using the candidate for playback.
+  final bool resolveGifCacheCandidate;
 
   // GIF Auto retains each generator's existing animation policy.
   ImageQuality get resolvedImageQuality =>
@@ -121,6 +125,6 @@ class GridThumbnailSettings extends Equatable {
     imageQuality,
     animatedPostsDefaultState,
     gridSize,
-    allowLargeCachedGif,
+    resolveGifCacheCandidate,
   ];
 }

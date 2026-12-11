@@ -1,3 +1,15 @@
+import 'package:boorusama/core/content/content_media_dio.dart';
+import 'package:boorusama/core/http/client/providers.dart';
+import 'package:boorusama/core/images/providers.dart';
+import 'package:boorusama/foundation/info/device_info.dart';
+import 'package:dio/dio.dart';
+
+import 'package:booru_clients/danbooru.dart' show PostDto;
+import 'package:boorusama/boorus/danbooru/posts/post/src/converter.dart';
+import 'package:boorusama/boorus/danbooru/posts/post/src/danbooru_post_codec.dart';
+
+import '../posts/details/progressive_image_test_utils.dart';
+
 import 'package:boorusama/boorus/gelbooru_v2/posts/grid_thumbnail_url.dart';
 import 'package:boorusama/core/blacklists/providers.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark.dart';
@@ -86,6 +98,100 @@ void main() {
       );
     }
   }
+  for (final (label, fileSize, autoplay) in [
+    ('stored oversized GIF', maxAutoplayGridGifBytes + 1, true),
+    ('legacy GIF with unknown size', 0, true),
+    ('oversized GIF with autoplay off', maxAutoplayGridGifBytes + 1, false),
+  ]) {
+    testWidgets(
+      '$label paints its static folder poster without GIF transport',
+      (
+        tester,
+      ) async {
+        final profile = fileSize == 0
+            ? config
+            : BooruConfig.fromJson({
+                ...config.toJson(),
+                'booruId': BooruType.danbooru.id,
+                'booruIdHint': BooruType.danbooru.id,
+                'url': 'https://danbooru.donmai.us',
+              });
+        final bookmark = _preview(profile).copyWith(
+          format: () => 'gif',
+          thumbnailUrl: '${profile.url}/${fileSize}_${autoplay}_poster.png',
+          sampleUrl: '${profile.url}/sample.gif',
+          originalUrl: '${profile.url}/original.gif',
+        );
+        var stored = bookmark;
+        if (fileSize != 0) {
+          final post = postDtoToPostNoMetadata(
+            PostDto.fromJson({
+              'id': bookmark.post.id,
+              'file_ext': 'gif',
+              'file_size': fileSize,
+              'image_width': 100,
+              'image_height': 100,
+              'file_url': bookmark.originalUrl,
+              'large_file_url': bookmark.sampleUrl,
+              'preview_file_url': bookmark.thumbnailUrl,
+            }),
+          ).copyWith(origin: bookmark.post.origin);
+          const codec = StoredPostCodec();
+          const dataCodec = DanbooruPostCodec();
+          final snapshot = codec.encode(post, dataCodec: dataCodec);
+          final decoded = codec.decode(
+            snapshot,
+            dataCodec: dataCodec,
+          ) as StoredPostDecodeSuccess;
+          stored = bookmark.copyWith(post: decoded.post, snapshot: snapshot);
+        }
+        expect(stored.post.fileSize, fileSize);
+        expect(stored.post.isGif, isTrue);
+        final adapter = ControlledImageAdapter();
+        final dio = Dio()..httpClientAdapter = adapter;
+        addTearDown(() => dio.close(force: true));
+        await tester.runAsync(() async {
+          await tester.pumpWidget(
+            _app(
+              stored,
+              profile,
+              Settings.defaultSettings.listing.copyWith(
+                animatedPostsDefaultState: autoplay
+                    ? AnimatedPostsDefaultState.autoplay
+                    : AnimatedPostsDefaultState.static,
+              ),
+              dio: dio,
+            ),
+          );
+          await pumpUntil(
+            tester,
+            () => adapter.requests.isNotEmpty,
+            reason: 'cold folder cover request',
+          );
+          final requested = adapter.requests.first.uri.toString();
+          adapter.complete(
+            requested,
+            requested == stored.thumbnailUrl ? lowerPng : targetPng,
+            status: requested == stored.thumbnailUrl ? 200 : 404,
+          );
+          if (requested == stored.thumbnailUrl) {
+            await waitForPixel(
+              tester,
+              [255, 0, 0, 255],
+              within: find.byType(BookmarkGroupPreviewGrid),
+            );
+          }
+          await tester.pumpWidget(const SizedBox());
+        });
+        expect(
+          adapter.requests.map((request) => request.uri.toString()),
+          [stored.thumbnailUrl],
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('group cover skips media without a matching origin profile', (
     tester,
   ) async {
@@ -164,8 +270,9 @@ PostBookmark _preview(BooruConfig config) => PostBookmark(
 Widget _app(
   PostBookmark bookmark,
   BooruConfig config,
-  ImageListingSettings listing,
-) => ProviderScope(
+  ImageListingSettings listing, {
+  Dio? dio,
+}) => ProviderScope(
   overrides: [
     blacklistTagsProvider.overrideWith(
       (ref, filter) => Future.sync(() => <String>{}),
@@ -175,7 +282,13 @@ Widget _app(
     ),
     settingsProvider.overrideWithValue(Settings.defaultSettings),
     imageListingSettingsProvider.overrideWithValue(listing),
-    automaticMediaLoadingEnabledProvider.overrideWithValue(false),
+    automaticMediaLoadingEnabledProvider.overrideWithValue(dio != null),
+    if (dio != null) ...[
+      contentMediaDioProvider.overrideWith((ref, key) => dio),
+      defaultImageCacheManagerProvider.overrideWithValue(TestImageCache({})),
+      deviceInfoProvider.overrideWithValue(DeviceInfo.empty()),
+      httpHeadersProvider.overrideWith((ref, config) => const {}),
+    ],
     gridThumbnailUrlGeneratorProvider.overrideWith((ref, auth) {
       expect(auth, config.auth);
       return const DefaultGridThumbnailUrlGenerator(

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:cache_manager/cache_manager.dart';
@@ -7,14 +6,18 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../../boorus/gelbooru/posts/post_data.dart';
 import '../../../../../boorus/gelbooru/posts/types.dart'
     show GelbooruImageUrlResolver;
+import '../../../../../boorus/gelbooru_v2/posts/types.dart'
+    show GelbooruV2PostData;
 import '../../../../../boorus/pixiv/posts/post_data.dart';
 import '../../../../boorus/booru/types.dart';
 import '../../../../cache/persistent/providers.dart';
 import '../../../../cache/persistent_cache_store.dart';
 import '../../../../configs/config/types.dart';
-import '../../../../images/providers.dart';
+import '../../../../content/content_access.dart';
+import '../../../../local_media/local_media_models.dart';
 import '../../types.dart';
 
 final class OriginalMediaTarget extends Equatable {
@@ -23,6 +26,7 @@ final class OriginalMediaTarget extends Equatable {
     required this.urls,
     required this.format,
     required this.sharedCache,
+    required this.canVerifyCachedContent,
     required this.checksum,
   }) : _uriDigests = urls.map(mediaUriDigest).toSet();
 
@@ -31,7 +35,8 @@ final class OriginalMediaTarget extends Equatable {
     BooruConfigAuth auth, {
     String? profileId,
   }) {
-    if (post.detailFacts.originalByteSize != null ||
+    final format = _normalizeFormat(post.detailFacts.originalFormat);
+    if ((post.detailFacts.originalByteSize != null && format != null) ||
         !post.hasOriginalMedia ||
         post.origin.booruType != auth.booruType ||
         post.origin.sourceHost.isEmpty ||
@@ -54,8 +59,6 @@ final class OriginalMediaTarget extends Equatable {
       return null;
     }
 
-    final format = _normalizeFormat(post.detailFacts.originalFormat);
-    if (format == null) return null;
     final gelbooru =
         post.origin.booruType == BooruType.gelbooru &&
         const {
@@ -103,13 +106,46 @@ final class OriginalMediaTarget extends Equatable {
       return null;
     }
     final rawChecksum = post.md5.toLowerCase();
-    final checksum = gelbooru && _md5.hasMatch(rawChecksum)
+    final originalNameParts = original.pathSegments.lastOrNull?.split('.');
+    final canonicalBasename = originalNameParts?.first == rawChecksum;
+    // A native Rule34 API original can name the CDN directly. The site's
+    // directory-based URL fallback stays on the installation host.
+    final rule34Original =
+        post.origin.booruType == BooruType.gelbooruV2 &&
+        post.origin.sourceHost == 'rule34.xxx' &&
+        post.booruData is GelbooruV2PostData &&
+        format != null &&
+        !post.isVideo &&
+        original.scheme == 'https' &&
+        original.port == 443 &&
+        original.host == 'api-cdn.rule34.xxx' &&
+        original.path.startsWith('/images/') &&
+        !original.hasQuery &&
+        canonicalBasename &&
+        originalNameParts?.length == 2;
+    final checksum = (gelbooru || rule34Original) && _md5.hasMatch(rawChecksum)
         ? rawChecksum
         : null;
-    // Gelbooru serves the same public content-addressed asset across accounts.
-    final sharedCache =
-        checksum != null &&
-        original.pathSegments.last.split('.').first == checksum;
+    final contentAddressed = checksum != null && canonicalBasename;
+    final canVerifyCachedContent =
+        contentAddressed &&
+        (post.booruData == gelbooruPostData || rule34Original);
+    if (format == null &&
+        (original == Uri.tryParse(post.thumbnailImageUrl)?.removeFragment() ||
+            !switch (post.origin.booruType) {
+              BooruType.danbooru =>
+                post.origin.sourceHost == 'danbooru.donmai.us',
+              BooruType.gelbooruV2 => post.origin.sourceHost == 'rule34.xxx',
+              // Canonical identity is provisional until the decoded payload
+              // matches the source-provided checksum.
+              BooruType.gelbooru => canVerifyCachedContent,
+              _ => false,
+            })) {
+      return null;
+    }
+    // Retain existing persisted size keys, but bind newly recovered format
+    // facts to the profile even for a public content-addressed asset.
+    final sharedCache = gelbooru && contentAddressed && format != null;
     final profile = auth.anonymousReadScope == null
         ? profileId ?? post.origin.profileIdHint
         : null;
@@ -130,6 +166,7 @@ final class OriginalMediaTarget extends Equatable {
       urls: {resolved, original},
       format: format,
       sharedCache: sharedCache,
+      canVerifyCachedContent: canVerifyCachedContent,
       checksum: checksum,
     );
   }
@@ -141,22 +178,48 @@ final class OriginalMediaTarget extends Equatable {
 
   final String key;
   final Set<Uri> urls;
-  final String format;
+  final String? format;
   final bool sharedCache;
+  final bool canVerifyCachedContent;
   final String? checksum;
   final Set<String> _uriDigests;
 
   bool acceptsUrl(String url) =>
       urls.contains(Uri.tryParse(url)?.removeFragment());
 
+  bool _matchesTransfer(CompletedMediaTransfer transfer) =>
+      _uriDigests.contains(transfer.requestDigest) &&
+      _uriDigests.contains(transfer.responseDigest);
+
   int? sizeFromTransfer(CompletedMediaTransfer? transfer) =>
       transfer != null &&
-          _uriDigests.contains(transfer.requestDigest) &&
-          _uriDigests.contains(transfer.responseDigest) &&
+          format != null &&
+          _matchesTransfer(transfer) &&
           _normalizeFormat(originalFormatFromMime(transfer.contentType)) ==
               format
       ? transfer.byteLength
       : null;
+
+  /// Called after the viewer decodes the exact original from a complete
+  /// transfer. The MIME and encoded signature must agree.
+  DecodedOriginalImageFacts? factsFromDecodedImage(
+    Uint8List bytes,
+    CompletedMediaTransfer? transfer,
+  ) {
+    if (format != null ||
+        transfer == null ||
+        !_matchesTransfer(transfer) ||
+        transfer.byteLength != bytes.lengthInBytes) {
+      return null;
+    }
+    final detected = LocalMediaFormat.detect(bytes);
+    if (detected == null ||
+        detected.isVideo ||
+        detected.mime != transfer.contentType) {
+      return null;
+    }
+    return (format: detected.extension, byteLength: bytes.lengthInBytes);
+  }
 
   /// Used only when the viewer already holds the encoded original bytes.
   Future<int?> sizeFromResidentBytes(Uint8List bytes) async {
@@ -180,6 +243,17 @@ final class OriginalMediaTarget extends Equatable {
   @override
   List<Object?> get props => [key, format];
 }
+
+typedef DecodedOriginalImageFacts = ({String format, int byteLength});
+
+typedef DecodedOriginalImageKey = ({String target, ContentAccessKey? access});
+
+// Format evidence comes from this session's decoded original, never from the
+// size-only persistent store or from the extension of a legacy URL.
+final decodedOriginalImageFactsProvider =
+    StateProvider<Map<DecodedOriginalImageKey, DecodedOriginalImageFacts>>(
+      (ref) => const {},
+    );
 
 final originalMediaSizesProvider =
     NotifierProvider<OriginalMediaSizes, Map<String, int>>(
@@ -234,33 +308,28 @@ class OriginalMediaSizes extends Notifier<Map<String, int>> {
     await _writes;
   }
 
+  void rememberDecodedImage(
+    OriginalMediaTarget target,
+    ContentAccessKey? access,
+    DecodedOriginalImageFacts facts,
+  ) {
+    final key = (target: target.key, access: access);
+    final images = ref.read(decodedOriginalImageFactsProvider.notifier);
+    if (images.state[key] == facts) return;
+    final next =
+        Map<DecodedOriginalImageKey, DecodedOriginalImageFacts>.of(
+            images.state,
+          )
+          ..remove(key)
+          ..[key] = facts;
+    if (next.length > _maxEntries) next.remove(next.keys.first);
+    images.state = Map.unmodifiable(next);
+  }
+
   /// Drain writes queued before the application cache clear.
   Future<void> clearPendingSizes() {
+    ref.read(decodedOriginalImageFactsProvider.notifier).state = const {};
     state = const {};
     return _writes;
   }
 }
-
-final cachedOriginalMediaSizeProvider = FutureProvider.autoDispose
-    .family<int?, OriginalMediaTarget>((ref, target) async {
-      final manager = ref.watch(defaultImageCacheManagerProvider);
-      if (!target.sharedCache || manager is! ImageTransferCache) return null;
-      final transfers = manager as ImageTransferCache;
-      final keys = {
-        for (final url in target.urls) manager.generateCacheKey('$url'),
-      };
-      final subscription = transfers.completedTransferKeys.listen((key) {
-        if (keys.contains(key)) ref.invalidateSelf();
-      });
-      ref.onDispose(() => unawaited(subscription.cancel()));
-      try {
-        for (final key in keys) {
-          final transfer = await transfers.getCompletedTransfer(key);
-          final size = target.sizeFromTransfer(transfer);
-          if (size != null) return size;
-        }
-      } on Object {
-        // Cache metadata is optional when storage is unavailable or cleared.
-      }
-      return null;
-    });

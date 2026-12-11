@@ -32,6 +32,8 @@ void main() {
   });
 
   for (final size in [
+    -1,
+    0,
     maxAutoplayGridGifBytes - 1,
     maxAutoplayGridGifBytes,
     maxAutoplayGridGifBytes + 1,
@@ -47,18 +49,19 @@ void main() {
             gridSize: GridSize.normal,
           );
           expect(
-            shouldAutoplayGridGif(post, settings),
+            shouldSelectAnimatedGridGif(post, settings),
             autoplay == AnimatedPostsDefaultState.autoplay &&
+                size > 0 &&
                 size <= maxAutoplayGridGifBytes,
           );
-          final cached = GridThumbnailSettings(
+          final cacheProbe = GridThumbnailSettings(
             imageQuality: settings.imageQuality,
             animatedPostsDefaultState: autoplay,
             gridSize: settings.gridSize,
-            allowLargeCachedGif: true,
+            resolveGifCacheCandidate: true,
           );
           expect(
-            shouldAutoplayGridGif(post, cached),
+            shouldSelectAnimatedGridGif(post, cacheProbe),
             autoplay == AnimatedPostsDefaultState.autoplay,
           );
         },
@@ -176,6 +179,40 @@ void main() {
         await readCachedGridGif(cache, url, originalSize: invalid.length) ==
             null,
         isTrue,
+      );
+    },
+  );
+
+  test(
+    'zero padding after a complete trailer preserves exact byte validation',
+    () async {
+      final animation = largeGridGif(frameCount: 2);
+      final padded = Uint8List(animation.length + 326497)..setAll(0, animation);
+      final key = cache.generateCacheKey(url);
+      await cache.saveFile(key, padded);
+      final verified = await readCachedGridGif(
+        cache,
+        url,
+        originalSize: padded.length,
+      );
+      expect(verified?.length, padded.length);
+      expect(
+        await readCachedGridGif(cache, url, originalSize: animation.length),
+        isNull,
+      );
+
+      final withoutTrailer = Uint8List(padded.length)
+        ..setRange(0, animation.length - 1, animation);
+      await cache.clearCache(key);
+      await cache.saveFile(key, withoutTrailer);
+      expect(await readCachedGridGif(cache, url), isNull);
+
+      padded[padded.length - 1] = 1;
+      await cache.clearCache(key);
+      await cache.saveFile(key, padded);
+      expect(
+        await readCachedGridGif(cache, url, originalSize: padded.length),
+        isNull,
       );
     },
   );

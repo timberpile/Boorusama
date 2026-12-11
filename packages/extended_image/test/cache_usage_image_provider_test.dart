@@ -262,6 +262,69 @@ void main() {
 
   for (final avifBranch in [false, true]) {
     test(
+      '${avifBranch ? "AVIF" : "ordinary"} cache receipt is opt-in and follows the decoded bytes',
+      () async {
+        final bytes = avifBranch
+            ? await File('test/fixtures/red.avif').readAsBytes()
+            : png;
+        final url =
+            'https://fixture.test/observed.${avifBranch ? "avif" : "png"}';
+        final uri = Uri.parse(url);
+        final transfer = CompletedMediaTransfer.fromResponse(
+          Response<void>(
+            requestOptions: RequestOptions(path: url),
+            extra: {effectiveMediaUriKey: uri},
+            statusCode: 200,
+            headers: Headers.fromMap({
+              'content-type': [avifBranch ? 'image/avif' : 'image/png'],
+              'content-length': ['${bytes.length}'],
+            }),
+          ),
+          bytes.length,
+        )!;
+        final write = await manager.beginFileWrite(
+          manager.generateCacheKey(url),
+        );
+        (write as ImageTransferWrite).recordCompletedTransfer(transfer);
+        await write.saveBytes(bytes);
+
+        var observedOrdinary = false;
+        final ordinary = ExtendedImage.network(
+          url,
+          dio: dio,
+          cacheManager: manager,
+          platform: TargetPlatform.linux,
+          onBytes: (received, receipt) {
+            observedOrdinary = true;
+            expect(received, bytes);
+            expect(receipt, isNull);
+          },
+        ).image;
+        await _decoded(ordinary);
+        expect(observedOrdinary, isTrue);
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+        final observed = Completer<CompletedMediaTransfer?>();
+        final withReceipt = ExtendedImage.network(
+          url,
+          dio: dio,
+          cacheManager: manager,
+          platform: TargetPlatform.linux,
+          onCachedBytes: (received, receipt) {
+            expect(received, bytes);
+            observed.complete(receipt);
+          },
+        ).image;
+        await _decoded(withReceipt);
+        expect(observed.isCompleted, isTrue);
+        expect((await observed.future)?.toJson(), transfer.toJson());
+        expect(adapter.requests, 0);
+      },
+    );
+  }
+
+  for (final avifBranch in [false, true]) {
+    test(
       '${avifBranch ? "AVIF" : "ordinary"} standalone provider without a manager displays without creating a fallback disk coordinator',
       () async {
         if (avifBranch) {

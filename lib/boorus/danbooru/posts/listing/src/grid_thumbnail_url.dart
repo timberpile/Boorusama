@@ -75,7 +75,7 @@ String _danbooruGridThumbnailUrl({
   required String Function(PostQualityType type) variantUrl,
   required GridThumbnailSettings settings,
 }) {
-  if (isGif && post != null && !shouldAutoplayGridGif(post, settings)) {
+  if (isGif && post != null && !shouldSelectAnimatedGridGif(post, settings)) {
     final tier = switch (settings.imageQuality) {
       ImageQuality.low => switch (settings.gridSize) {
         GridSize.micro || GridSize.tiny => PostQualityType.v180x180,

@@ -25,6 +25,7 @@ class CustomCachedNetworkAvifImageProvider
     this.cacheMaxAge,
     this.cacheManager,
     this.onBytes,
+    this.onCachedBytes,
     this.cache = true,
     super.cacheWidth,
     super.cacheHeight,
@@ -35,6 +36,7 @@ class CustomCachedNetworkAvifImageProvider
   final Map<String, String> headers;
   final ImageCacheManager? cacheManager;
   final ImageBytesObserver? onBytes;
+  final ImageBytesObserver? onCachedBytes;
   final bool cache;
   final Dio dio;
   final CancelToken? cancelToken;
@@ -79,17 +81,26 @@ class CustomCachedNetworkAvifImageProvider
     );
 
     try {
-      Uint8List? cachedBytes;
-      try {
-        cachedBytes = manager == null
-            ? null
-            : await manager.getCachedFileBytes(cacheKey!, maxAge: cacheMaxAge);
-      } on Object {
-        // Cache read/admission failures cannot prevent network pixels.
+      SharedImageResult? cached;
+      if (manager != null) {
+        try {
+          cached = await SharedImageRead.readCache(
+            manager,
+            cacheKey!,
+            maxAge: cacheMaxAge,
+            includeTransfer: onCachedBytes != null,
+          );
+        } on Object {
+          // Cache read/admission failures cannot prevent network pixels.
+        }
       }
-      if (cachedBytes != null) {
-        onBytes?.call(cachedBytes, null);
-        return cachedBytes;
+      if (cached != null) {
+        if (onCachedBytes case final observe?) {
+          observe(cached.bytes, cached.transfer);
+        } else {
+          onBytes?.call(cached.bytes, null);
+        }
+        return cached.bytes;
       }
 
       Future<SharedImageResult> readNetwork(CancelToken transportToken) async {
