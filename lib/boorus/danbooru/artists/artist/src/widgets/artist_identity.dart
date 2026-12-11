@@ -10,15 +10,20 @@ import 'package:kurumi/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../../../../core/bulk_downloads/routes.dart';
+import '../../../../../../core/boorus/booru/types.dart';
 import '../../../../../../core/configs/config/providers.dart';
 import '../../../../../../core/images/booru_image.dart';
 import '../../../../../../core/posts/filter/types.dart';
 import '../../../../../../core/posts/links/boorusama_artist_link.dart';
 import '../../../../../../core/posts/links/share_artist_link_button.dart';
 import '../../../../../../core/posts/listing/providers.dart';
+import '../../../../../../core/posts/listing/widgets.dart';
 import '../../../../../../core/posts/post/types.dart';
+import '../../../../../../core/posts/sources/types.dart';
 import '../../../../../../core/search/following_topics/src/widgets/topic_follow_control.dart';
 import '../../../../../../foundation/clipboard.dart';
+import '../../../../posts/details/src/artist_avatar.dart';
+import 'danbooru_artist_portrait.dart';
 
 // Route-owned so changing sort or responsive panes cannot replace the snapshot.
 class ArtistBannerSnapshot extends ChangeNotifier {
@@ -290,10 +295,16 @@ class ArtistIdentity extends ConsumerWidget {
                       color: colors.surfaceContainerHighest,
                       border: Border.all(color: colors.surface, width: 3),
                     ),
-                    child: Icon(
-                      Symbols.person,
-                      size: 38,
-                      color: colors.onSurfaceVariant,
+                    child: _ArtistPagePortrait(
+                      artist: artistName,
+                      site: normalizePostSourceHost(ref.watchConfigAuth.url),
+                      profileId: ref.watchConfig.id,
+                      posts: PostScope.maybeOf<Post>(context),
+                      placeholder: Icon(
+                        Symbols.person,
+                        size: 38,
+                        color: colors.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ),
@@ -314,4 +325,95 @@ class ArtistIdentity extends ConsumerWidget {
       ],
     );
   }
+}
+
+class _ArtistPagePortrait extends StatefulWidget {
+  const _ArtistPagePortrait({
+    required this.artist,
+    required this.site,
+    required this.profileId,
+    required this.posts,
+    required this.placeholder,
+  });
+
+  final String artist;
+  final String site;
+  final String profileId;
+  final PostGridController<Post>? posts;
+  final Widget placeholder;
+
+  @override
+  State<_ArtistPagePortrait> createState() => _ArtistPagePortraitState();
+}
+
+class _ArtistPagePortraitState extends State<_ArtistPagePortrait> {
+  String? _source;
+  var _sourceUpdateScheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _source = _findSource();
+    widget.posts?.addListener(_scheduleSourceUpdate);
+  }
+
+  @override
+  void didUpdateWidget(_ArtistPagePortrait oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.posts != widget.posts) {
+      oldWidget.posts?.removeListener(_scheduleSourceUpdate);
+      widget.posts?.addListener(_scheduleSourceUpdate);
+    }
+    _source = _findSource();
+  }
+
+  @override
+  void dispose() {
+    widget.posts?.removeListener(_scheduleSourceUpdate);
+    super.dispose();
+  }
+
+  void _scheduleSourceUpdate() {
+    if (_sourceUpdateScheduled) return;
+    _sourceUpdateScheduled = true;
+    // The desktop grid can notify while its sibling rail is being built.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _sourceUpdateScheduled = false;
+      if (!mounted) return;
+      final source = _findSource();
+      if (source != _source) setState(() => _source = source);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  String? _findSource() {
+    final posts = widget.posts;
+    if (posts == null || posts.refreshing) return null;
+    for (final post in posts.items) {
+      final origin = post.origin;
+      if (origin.booruType != BooruType.danbooru ||
+          origin.sourceHost != widget.site ||
+          (origin.profileIdHint != null &&
+              origin.profileIdHint != widget.profileId)) {
+        continue;
+      }
+      final first = post.artistTags
+          ?.map((tag) => tag.trim())
+          .where((tag) => tag.isNotEmpty)
+          .firstOrNull;
+      final source = post.source.url;
+      if (first == widget.artist && danbooruAvatarArtworkId(source) != null) {
+        return source;
+      }
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) => DanbooruArtistPortrait(
+    artist: widget.artist,
+    source: _source,
+    placeholder: widget.placeholder,
+    dimension: 76,
+  );
 }

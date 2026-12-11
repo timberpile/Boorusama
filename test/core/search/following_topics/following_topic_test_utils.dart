@@ -256,6 +256,9 @@ class FollowingTopicHarness {
         currentReadOnlyBooruConfigProvider.overrideWith(
           (ref) => ref.watch(selectedTestProfileProvider),
         ),
+        currentReadOnlyBooruConfigAuthProvider.overrideWith(
+          (ref) => ref.watch(selectedTestProfileProvider).auth,
+        ),
         if (profileRepository != null)
           booruConfigRepoProvider.overrideWithValue(profileRepository),
         booruConfigProvider.overrideWith(

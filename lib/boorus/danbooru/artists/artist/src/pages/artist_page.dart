@@ -68,6 +68,11 @@ class _DanbooruArtistPageState extends ConsumerState<DanbooruArtistPage> {
     };
     return CustomContextMenuOverlay(
       child: PostScope(
+        key: ValueKey((
+          config.id,
+          config.auth.computeHash(),
+          widget.artistName,
+        )),
         fetcher: (page) => TaskEither(() async {
           final capability = ref.read(poolBookmarkCapabilityProvider(config));
           final result = await repo

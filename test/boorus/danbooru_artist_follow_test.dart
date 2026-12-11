@@ -56,6 +56,9 @@ void main() {
               currentReadOnlyBooruConfigProvider.overrideWithValue(
                 BooruConfig.empty,
               ),
+              currentReadOnlyBooruConfigAuthProvider.overrideWithValue(
+                BooruConfig.empty.auth,
+              ),
               booruConfigProvider.overrideWith(
                 () => BooruConfigNotifier(
                   initialConfigs: const [BooruConfig.empty],
@@ -141,6 +144,9 @@ void main() {
             overrides: [
               currentReadOnlyBooruConfigProvider.overrideWithValue(
                 BooruConfig.empty,
+              ),
+              currentReadOnlyBooruConfigAuthProvider.overrideWithValue(
+                BooruConfig.empty.auth,
               ),
               booruConfigProvider.overrideWith(
                 () => BooruConfigNotifier(
@@ -262,6 +268,9 @@ void main() {
             overrides: [
               currentReadOnlyBooruConfigProvider.overrideWithValue(
                 BooruConfig.empty,
+              ),
+              currentReadOnlyBooruConfigAuthProvider.overrideWithValue(
+                BooruConfig.empty.auth,
               ),
               followingTopicTrackingSupportedProvider.overrideWith(
                 (ref, config) => true,

@@ -18,6 +18,7 @@ import '../../../../artists/commentaries/providers.dart';
 import '../../../../comments/comment/providers.dart';
 import '../../../../pools/pool/widgets.dart';
 import '../../../post/types.dart';
+import '../../../../artists/artist/src/widgets/danbooru_artist_portrait.dart';
 import '../providers.dart';
 import 'danbooru_file_details.dart';
 import 'danbooru_post_stats_tile.dart';
@@ -137,6 +138,12 @@ class DanbooruArtistInfo extends ConsumerWidget {
       collapseLongDescription: true,
       artistTags: tags,
       source: source,
+      artistAvatarBuilder: (artist, placeholder) => DanbooruArtistPortrait(
+        artist: artist,
+        source: source.url,
+        placeholder: placeholder,
+        dimension: 40,
+      ),
       onArtistTap: (tag) => goToArtistPage(ref, tag),
       inlineAction: tags.length == 1
           ? FollowTopicButton(query: tags.single, compact: true)

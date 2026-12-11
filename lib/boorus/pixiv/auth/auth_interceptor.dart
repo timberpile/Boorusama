@@ -11,6 +11,13 @@ import '../../../core/http/client/coordination.dart';
 /// retried request is never refreshed-and-retried a second time.
 const kPixivAuthRetryKey = 'pixivAuthRetried';
 
+final _silentLoginZoneKey = Object();
+
+/// Keep optional Pixiv work from showing a login prompt. Foreground callers
+/// sharing a token refresh can still receive the usual session-expiry prompt.
+Future<T> withoutPixivLoginPrompt<T>(Future<T> Function() action) =>
+    runZoned(action, zoneValues: {_silentLoginZoneKey: true});
+
 /// Builds the client used for the `/auth/token` calls.
 ///
 /// The [Dio] behind it is deliberately BARE — `PixivAuthClient`'s default
@@ -77,6 +84,7 @@ class PixivAuthInterceptor extends Interceptor {
   DateTime? _accessTokenExpiry;
   DateTime? _lastFailureAt;
   var _accountMismatch = false;
+  var _loginPromptPending = false;
 
   /// The single-flight latch (FIX 6a). Requests arriving while a refresh is
   /// in progress await THIS future and then attach the fresh token, instead
@@ -143,6 +151,7 @@ class PixivAuthInterceptor extends Interceptor {
     if (!_accountMismatch && _isExpiring && !_isCoolingDown) {
       await _refreshOnce(options);
     }
+    _maybeNotifyAuthFailed();
 
     if (_accountMismatch) {
       handler.reject(
@@ -188,6 +197,7 @@ class PixivAuthInterceptor extends Interceptor {
     }
 
     final refreshed = await _refreshOnce(err.requestOptions);
+    _maybeNotifyAuthFailed();
     if (!refreshed) {
       if (_lastRefreshError case final error?) {
         handler.next(error.copyWith(requestOptions: err.requestOptions));
@@ -233,6 +243,7 @@ class PixivAuthInterceptor extends Interceptor {
 
   Future<bool> _refresh() async {
     _lastRefreshError = null;
+    _loginPromptPending = false;
     onLog?.call('Refreshing access token');
 
     try {
@@ -283,7 +294,7 @@ class PixivAuthInterceptor extends Interceptor {
       _accessToken = null;
       _accessTokenExpiry = null;
       _lastFailureAt = DateTime.now();
-      onAuthFailed?.call();
+      _loginPromptPending = true;
       return false;
     } on DioException catch (e) {
       if (e.error is ApiCooldownException ||
@@ -301,6 +312,14 @@ class PixivAuthInterceptor extends Interceptor {
       _lastFailureAt = DateTime.now();
       return false;
     }
+  }
+
+  void _maybeNotifyAuthFailed() {
+    if (!_loginPromptPending || Zone.current[_silentLoginZoneKey] == true) {
+      return;
+    }
+    _loginPromptPending = false;
+    onAuthFailed?.call();
   }
 
   void _applyBearer(RequestOptions options) {
