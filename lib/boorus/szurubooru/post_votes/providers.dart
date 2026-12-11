@@ -29,9 +29,10 @@ class SzurubooruPostVotesNotifier
   Future<void> upvote(int postId, {bool localOnly = false}) async {
     final vote = localOnly
         ? SzurubooruPostVote.local(postId: postId, score: 1)
-        : await client
-              .upvotePost(postId: postId)
-              .then(SzurubooruPostVote.fromPostDto);
+        : SzurubooruPostVote.fromPostDto(
+            await client.upvotePost(postId: postId),
+            requestedScore: 1,
+          );
 
     state = VotesStateHelpers.updateVote(state, vote);
   }
@@ -49,31 +50,28 @@ class SzurubooruPostVotesNotifier
     _removeLocalFavorite(postId);
     state = VotesStateHelpers.updateVote(
       state,
-      SzurubooruPostVote.fromPostDto(post),
+      SzurubooruPostVote.fromPostDto(post, requestedScore: -1),
     );
-  }
-
-  void removeLocalVote(int postId) {
-    state = VotesStateHelpers.removeVoteFromState(state, postId);
   }
 
   Future<void> removeVote(int postId) async {
     await client.unvotePost(postId: postId);
     _removeLocalFavorite(postId);
-    removeLocalVote(postId);
+    state = state.add(postId, null);
   }
 
   Future<void> getVotes(List<Post> posts) async {
-    final postIds = posts.map((post) => post.id).toList();
-    final postIdsToFetch = VotesStateHelpers.filterPostIdsNeedingFetch(
-      state,
-      postIds,
-    );
-
-    if (postIdsToFetch.isEmpty) return;
-
-    final fetchedVotes = posts.map(SzurubooruPostVote.fromPost).toList();
-    state = VotesStateHelpers.mergeVotesIntoState(state, postIds, fetchedVotes);
+    final votes = {
+      for (final post in posts)
+        if (post.szurubooruData?.ownScore case final score?
+            when !state.containsKey(post.id))
+          post.id: SzurubooruPostVote(
+            id: post.id,
+            postId: post.id,
+            score: score,
+          ),
+    };
+    if (votes.isNotEmpty) state = state.addMap(votes);
   }
 }
 

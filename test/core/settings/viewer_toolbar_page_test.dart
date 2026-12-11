@@ -29,7 +29,7 @@ final _szuru = _profile(
   type: BooruType.szurubooru,
 );
 final _layout = ViewerToolbarLayout(
-  toolbar: const [ViewerToolbarAction.upvote, ViewerToolbarAction.bookmark],
+  toolbar: const [ViewerToolbarAction.vote, ViewerToolbarAction.bookmark],
 );
 
 BooruConfig _profile(
@@ -135,7 +135,7 @@ void main() {
       find.byType(ConfigAwareWebsiteLogo),
     );
     expect(logo.customIconUrl, _signed.profileIcon?.url);
-    final vote = find.byKey(const ValueKey(ViewerToolbarAction.upvote));
+    final vote = find.byKey(const ValueKey(ViewerToolbarAction.vote));
     expect(vote, findsOneWidget);
     reorder(tester);
     await tester.pump();
@@ -152,7 +152,7 @@ void main() {
     final signedOrder =
         store.profiles[_signed.id]!.viewerConfigs!.toolbarLayout!;
     expect(store.profiles[_guest.id]!.viewerConfigs?.toolbarLayout, isNull);
-    expect(signedOrder.toolbar.first, ViewerToolbarAction.upvote);
+    expect(signedOrder.toolbar.first, ViewerToolbarAction.vote);
     reorder(tester);
     await tester.pump();
     await tester.tap(find.byKey(apply));
@@ -209,15 +209,11 @@ void main() {
   );
 
   testWidgets(
-    'Szurubooru exposes its vote actions without Danbooru tag history',
+    'Szurubooru exposes one vote action without Danbooru tag history',
     (tester) async {
       await mount(tester, [_szuru]);
       expect(
-        find.byKey(const ValueKey(ViewerToolbarAction.upvote)),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey(ViewerToolbarAction.downvote)),
+        find.byKey(const ValueKey(ViewerToolbarAction.vote)),
         findsOneWidget,
       );
       expect(

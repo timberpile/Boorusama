@@ -14,6 +14,7 @@ final class SzurubooruPostData extends Equatable implements BooruPostData {
     required this.tagDetails,
     required this.status,
     required this.pools,
+    this.ownScore,
   });
 
   final bool ownFavorite;
@@ -22,6 +23,9 @@ final class SzurubooruPostData extends Equatable implements BooruPostData {
   final List<Tag> tagDetails;
   final String? status;
   final List<SzurubooruPool> pools;
+
+  /// Account state from a live response, omitted from saved post snapshots.
+  final int? ownScore;
 
   @override
   String get typeKey => 'szurubooru';
@@ -37,6 +41,7 @@ final class SzurubooruPostData extends Equatable implements BooruPostData {
     tagDetails,
     status,
     pools,
+    ownScore,
   ];
 }
 

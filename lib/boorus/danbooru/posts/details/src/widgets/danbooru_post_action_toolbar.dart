@@ -8,6 +8,7 @@ import '../../../../../../core/configs/config/providers.dart';
 import '../../../../../../core/configs/config/types.dart';
 import '../../../../../../core/posts/details/types.dart';
 import '../../../../../../core/posts/details_parts/src/toolbars/customizable_post_toolbar.dart';
+import '../../../../../../core/posts/details_parts/src/toolbars/post_vote_toolbar_button.dart';
 import '../../../../../../core/posts/details_parts/src/toolbars/viewer_toolbar_profile_actions.dart';
 import '../../../../../../core/posts/details_parts/widgets.dart';
 import '../../../../../../core/posts/favorites/providers.dart';
@@ -35,8 +36,7 @@ ViewerToolbarProfileActions danbooruViewerToolbarActions(
     actions: [
       if (hasLogin) ...const [
         ViewerToolbarAction.favorite,
-        ViewerToolbarAction.upvote,
-        ViewerToolbarAction.downvote,
+        ViewerToolbarAction.vote,
       ],
       ViewerToolbarAction.bookmark,
       if (auth.anonymousReadScope == null) ViewerToolbarAction.download,
@@ -99,17 +99,11 @@ class DanbooruPostActionToolbar extends ConsumerWidget {
       removeFavorite: () => notifier.remove(post.id, profileId: profile.id),
     );
     final favoriteAction = favorite.action(context);
-    final upvote = UpvotePostButton(
+    final vote = VotePostButton(
       voteState: voteState,
       onUpvote: () => ref.danbooruUpvote(post.id),
-      onRemoveUpvote: voteId != null
-          ? () => ref.danbooruRemoveVote(post.id, voteId)
-          : null,
-    );
-    final downvote = DownvotePostButton(
-      voteState: voteState,
       onDownvote: () => ref.danbooruDownvote(post.id),
-      onRemoveDownvote: voteId != null
+      onRemoveVote: voteId != null
           ? () => ref.danbooruRemoveVote(post.id, voteId)
           : null,
     );
@@ -149,36 +143,10 @@ class DanbooruPostActionToolbar extends ConsumerWidget {
                   ),
                 ),
               if (hasLogin)
-                ViewerToolbarButtonData(
-                  action: ViewerToolbarAction.upvote,
+                PostVoteToolbarButtonData(
+                  context,
                   required: scoped?.groupBookmarkButton == null,
-                  widget: upvote,
-                  menuBuilder: (_, _) => UpvotePostButton(
-                    voteState: voteState,
-                    onUpvote: upvote.onUpvote,
-                    onRemoveUpvote: upvote.onRemoveUpvote,
-                    menuItem: true,
-                  ),
-                  onTap: upvote.action,
-                  enabled: upvote.action != null,
-                  title: context.t.post.action.upvote,
-                  icon: const Icon(Icons.thumb_up_outlined),
-                ),
-              if (hasLogin)
-                ViewerToolbarButtonData(
-                  action: ViewerToolbarAction.downvote,
-                  required: scoped?.groupBookmarkButton == null,
-                  widget: downvote,
-                  menuBuilder: (_, _) => DownvotePostButton(
-                    voteState: voteState,
-                    onDownvote: downvote.onDownvote,
-                    onRemoveDownvote: downvote.onRemoveDownvote,
-                    menuItem: true,
-                  ),
-                  onTap: downvote.action,
-                  enabled: downvote.action != null,
-                  title: context.t.post.action.downvote,
-                  icon: const Icon(Icons.thumb_down_outlined),
+                  button: vote,
                 ),
               ViewerToolbarButtonData(
                 action: ViewerToolbarAction.bookmark,

@@ -335,24 +335,13 @@ class PreviewPostActionToolbar extends StatelessWidget {
           title: context.t.post.action.favorite,
         ),
         ButtonData(
-          widget: UpvotePostButton(
+          widget: VotePostButton(
             voteState: VoteState.upvoted,
-            onUpvote: () {
-              return;
-            },
-            onRemoveUpvote: () {
-              return;
-            },
+            onUpvote: () {},
+            onDownvote: () {},
+            onRemoveVote: () {},
           ),
-          title: context.t.post.action.upvote,
-        ),
-        ButtonData(
-          widget: DownvotePostButton(
-            voteState: VoteState.downvoted,
-            onDownvote: () => {},
-            onRemoveDownvote: () => {},
-          ),
-          title: context.t.post.action.downvote,
+          title: context.t.post.action.vote,
         ),
         ButtonData(
           widget: IgnorePointer(

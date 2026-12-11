@@ -136,10 +136,11 @@ void main() {
                           ),
                           ButtonData(
                             title: 'Upvote',
-                            widget: UpvotePostButton(
+                            widget: VotePostButton(
                               voteState: voted?.voteState ?? VoteState.unvote,
                               onUpvote: () {},
-                              onRemoveUpvote: () {},
+                              onDownvote: () {},
+                              onRemoveVote: () {},
                             ),
                           ),
                           ButtonData(

@@ -23,6 +23,7 @@ class KurumiButtonData {
     this.enabled = true,
     this.required = false,
     this.placement = KurumiButtonPlacement.flexible,
+    this.overflowEntries = const [],
   });
 
   final Widget widget;
@@ -32,6 +33,9 @@ class KurumiButtonData {
   final bool enabled;
   final bool required;
   final KurumiButtonPlacement placement;
+
+  /// Alternate menu rows for one control when it is moved to overflow.
+  final List<KurumiButtonData> overflowEntries;
 }
 
 class KurumiAdaptiveButtonRow extends StatefulWidget {
@@ -410,6 +414,14 @@ class _KurumiAdaptiveButtonRowState extends State<KurumiAdaptiveButtonRow> {
     int visibleCount,
   ) {
     final isDesktop = kurumiIsDesktopPlatform();
+    final entries = [
+      for (final (index, button) in overflowButtons.indexed)
+        for (final entry
+            in button.overflowEntries.isEmpty
+                ? [button]
+                : button.overflowEntries)
+          (index, entry),
+    ];
 
     return KurumiAnchor(
       controller: _controller,
@@ -433,14 +445,15 @@ class _KurumiAdaptiveButtonRowState extends State<KurumiAdaptiveButtonRow> {
           primary: false,
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            children: overflowButtons.asMap().entries.map(
-              (entry) {
-                final globalIndex = entry.key + visibleCount;
+            children: entries.map(
+              (item) {
+                final (index, entry) = item;
+                final globalIndex = index + visibleCount;
                 final onOverflow = widget.onOverflow;
                 final action =
-                    entry.value.onTap ??
+                    entry.onTap ??
                     (onOverflow == null ? null : () => onOverflow(globalIndex));
-                final enabled = entry.value.enabled && action != null;
+                final enabled = entry.enabled && action != null;
 
                 void handleTap() {
                   if (!enabled || !_controller.isShowing) return;
@@ -453,7 +466,7 @@ class _KurumiAdaptiveButtonRowState extends State<KurumiAdaptiveButtonRow> {
                 return Semantics(
                   button: true,
                   enabled: enabled,
-                  label: entry.value.title,
+                  label: entry.title,
                   onTap: enabled ? handleTap : null,
                   excludeSemantics: true,
                   child: Material(
@@ -468,7 +481,7 @@ class _KurumiAdaptiveButtonRowState extends State<KurumiAdaptiveButtonRow> {
                         ),
                         child: Row(
                           children: [
-                            if (entry.value.icon case final icon?) ...[
+                            if (entry.icon case final icon?) ...[
                               IconTheme.merge(
                                 data: IconThemeData(
                                   size: 20,
@@ -484,7 +497,7 @@ class _KurumiAdaptiveButtonRowState extends State<KurumiAdaptiveButtonRow> {
                             ],
                             Flexible(
                               child: Text(
-                                entry.value.title,
+                                entry.title,
                                 style: enabled
                                     ? null
                                     : TextStyle(

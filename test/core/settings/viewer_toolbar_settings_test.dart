@@ -46,7 +46,7 @@ void main() {
   test('editing visible actions retains the hidden action and its section', () {
     final saved = ViewerToolbarLayout(
       toolbar: const [
-        ViewerToolbarAction.upvote,
+        ViewerToolbarAction.vote,
         ViewerToolbarAction.bookmark,
       ],
       more: const [ViewerToolbarAction.share],
@@ -60,7 +60,7 @@ void main() {
     );
     final merged = saved.withAvailableOrder(changed, available);
     expect(merged.toolbar, [
-      ViewerToolbarAction.upvote,
+      ViewerToolbarAction.vote,
       ViewerToolbarAction.share,
       ViewerToolbarAction.bookmark,
     ]);

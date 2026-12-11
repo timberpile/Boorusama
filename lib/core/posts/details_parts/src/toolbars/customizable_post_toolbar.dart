@@ -23,6 +23,7 @@ class ViewerToolbarButtonData extends ButtonData {
     super.enabled,
     super.required,
     super.placement,
+    super.overflowEntries,
     this.menuBuilder,
     this.legacyMenuActions = const [],
   });
@@ -79,16 +80,32 @@ class CustomizablePostToolbar extends ConsumerWidget {
     final layout = ref.watch(viewerToolbarLayoutProvider);
     // Group viewers supply required controls beyond the saved action catalog.
     if (layout == null || !allowCustomization) {
-      return BooruMenuButtonRow(
+      final entries = [
+        for (final button in buttons) ...[
+          button,
+          if (button is ViewerToolbarButtonData) ...button.legacyMenuActions,
+        ],
+      ];
+      Widget row({double? buttonWidth}) => BooruMenuButtonRow(
         crossAxisAlignment: CrossAxisAlignment.start,
         maxVisibleButtons: maxVisibleButtons,
         invokeAfterClose: true,
-        buttons: [
-          for (final button in buttons) ...[
-            button,
-            if (button is ViewerToolbarButtonData) ...button.legacyMenuActions,
-          ],
-        ],
+        buttonWidth: buttonWidth,
+        buttons: entries,
+      );
+
+      if (!entries.whereType<ViewerToolbarButtonData>().any(
+        (entry) => entry.action == ViewerToolbarAction.vote,
+      )) {
+        return row();
+      }
+      return LayoutBuilder(
+        builder: (context, constraints) => row(
+          buttonWidth: ((constraints.maxWidth - 24) / entries.length).clamp(
+            48.0,
+            150.0,
+          ),
+        ),
       );
     }
     return ConfiguredPostToolbar(layout: layout, buttons: buttons);
@@ -192,6 +209,7 @@ class _ConfiguredPostToolbarState extends State<ConfiguredPostToolbar> {
                 child: KurumiAnchor(
                   controller: _menu,
                   spacing: 8,
+                  constrainToViewport: true,
                   overlayBuilder: (context) => UncontrolledProviderScope(
                     container: container,
                     child: ConstrainedBox(
@@ -239,19 +257,40 @@ class _ConfiguredPostToolbarState extends State<ConfiguredPostToolbar> {
   }
 
   Widget _entry(BuildContext context, ButtonData button) {
+    if (button.overflowEntries.isNotEmpty) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final entry in button.overflowEntries)
+            MergeSemantics(child: _menuRow(entry, closeOnTap: true)),
+        ],
+      );
+    }
     if (button is ViewerToolbarButtonData && button.menuBuilder != null) {
       return KeyedSubtree(
         key: ValueKey('viewer-toolbar-menu-${button.action.name}'),
         child: button.menuBuilder!(context, _menu.hide),
       );
     }
+    return _menuRow(button);
+  }
+
+  Widget _menuRow(KurumiButtonData button, {bool closeOnTap = false}) {
+    final onTap = button.enabled ? button.onTap : null;
     return KurumiPopupMenuItem(
       key: button is ViewerToolbarButtonData
           ? ValueKey('viewer-toolbar-menu-${button.action.name}')
           : null,
       title: Text(button.title),
       icon: button.icon,
-      onTap: button.enabled ? button.onTap : null,
+      hideOnTap: !closeOnTap,
+      onTap: onTap != null && closeOnTap
+          ? () {
+              if (!_menu.isShowing) return;
+              _menu.hide();
+              onTap();
+            }
+          : onTap,
     );
   }
 }

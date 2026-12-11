@@ -4,7 +4,6 @@ import 'package:equatable/equatable.dart';
 
 // Project imports:
 import '../../../core/posts/votes/types.dart';
-import '../posts/types.dart';
 
 class SzurubooruPostVote extends Equatable implements PostVote {
   const SzurubooruPostVote({
@@ -18,16 +17,13 @@ class SzurubooruPostVote extends Equatable implements PostVote {
     required this.score,
   }) : id = kLocalPostVoteId;
 
-  factory SzurubooruPostVote.fromPostDto(PostDto post) => SzurubooruPostVote(
+  factory SzurubooruPostVote.fromPostDto(
+    PostDto post, {
+    required int requestedScore,
+  }) => SzurubooruPostVote(
     id: post.id ?? kLocalPostVoteId,
     postId: post.id ?? -1,
-    score: post.score ?? 0,
-  );
-
-  factory SzurubooruPostVote.fromPost(Post post) => SzurubooruPostVote(
-    id: post.id,
-    postId: post.id,
-    score: post.score,
+    score: post.ownScore ?? requestedScore,
   );
 
   @override

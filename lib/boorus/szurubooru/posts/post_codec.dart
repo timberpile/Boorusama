@@ -50,22 +50,26 @@ final class SzurubooruPostCodec
   }
 }
 
-Post szurubooruPostFromRecord(SzurubooruPostRecord post, PostOrigin origin) =>
-    Post(
-      origin: origin,
-      core: PostCoreData.fromPost(post),
-      booruData: SzurubooruPostData(
-        ownFavorite: post.ownFavorite,
-        favoriteCount: post.favoriteCount,
-        commentCount: post.commentCount,
-        tagDetails: post.tagDetails,
-        status: switch (post.status) {
-          StringPostStatus(:final value) => value,
-          _ => null,
-        },
-        pools: post.pools,
-      ),
-    );
+Post szurubooruPostFromRecord(
+  SzurubooruPostRecord post,
+  PostOrigin origin, {
+  int? ownScore,
+}) => Post(
+  origin: origin,
+  core: PostCoreData.fromPost(post),
+  booruData: SzurubooruPostData(
+    ownScore: ownScore,
+    ownFavorite: post.ownFavorite,
+    favoriteCount: post.favoriteCount,
+    commentCount: post.commentCount,
+    tagDetails: post.tagDetails,
+    status: switch (post.status) {
+      StringPostStatus(:final value) => value,
+      _ => null,
+    },
+    pools: post.pools,
+  ),
+);
 
 Map<String, Object?> _encodeTag(Tag tag) => {
   'name': tag.name,

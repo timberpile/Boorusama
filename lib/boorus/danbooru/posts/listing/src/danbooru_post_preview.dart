@@ -8,8 +8,9 @@ import '../../../../../core/configs/config/types.dart';
 import '../../../../../core/posts/listing/widgets.dart';
 import '../../../../../core/posts/post/types.dart';
 import '../../../../../core/posts/votes/types.dart';
+import '../../../../../core/posts/votes/widgets.dart';
 import '../../../../../core/tags/tag/types.dart';
-import '../../../../../core/themes/theme/types.dart';
+import '../../../configs/providers.dart';
 import '../../votes/providers.dart';
 
 class DanbooruTagListPrevewTooltip extends StatelessWidget {
@@ -84,7 +85,7 @@ class DanbooruPostPreviewPopover extends ConsumerWidget {
   }
 }
 
-class _Votes extends ConsumerStatefulWidget {
+class _Votes extends ConsumerWidget {
   const _Votes({
     required this.post,
     required this.style,
@@ -96,82 +97,27 @@ class _Votes extends ConsumerStatefulWidget {
   final BooruConfigAuth config;
 
   @override
-  ConsumerState<_Votes> createState() => __VotesState();
-}
-
-class __VotesState extends ConsumerState<_Votes> {
-  @override
-  Widget build(BuildContext context) {
-    final params = (widget.config, widget.post.id);
-    final postVote = ref.watch(danbooruPostVoteProvider(params));
-    final voteState = postVote?.voteState ?? VoteState.unvote;
-    final colorScheme = Kurumi.themeOf(context).colorScheme;
-    final postId = widget.post.id;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hasLogin = ref.watch(danbooruLoginDetailsProvider(config)).hasLogin();
+    final postVote = ref.watch(danbooruPostVoteProvider((config, post.id)));
     final voteId = postVote?.voteId;
 
     return Row(
       children: [
-        _VoteButton(
-          onTap: voteId != null
-              ? () => switch (voteState) {
-                  VoteState.upvoted => ref.danbooruRemoveVote(postId, voteId),
-                  _ => ref.danbooruUpvote(postId),
-                }
-              : null,
-          child: Icon(
-            Icons.arrow_upward,
-            size: 13,
-            color: voteState.isUpvoted
-                ? context.colors.upvoteColor
-                : colorScheme.hintColor,
+        if (hasLogin)
+          VotePostButton(
+            voteState: postVote?.voteState ?? VoteState.unvote,
+            onUpvote: () => ref.danbooruUpvote(post.id),
+            onDownvote: () => ref.danbooruDownvote(post.id),
+            onRemoveVote: voteId == null
+                ? null
+                : () => ref.danbooruRemoveVote(post.id, voteId),
           ),
-        ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 2),
-          child: Text(
-            widget.post.score.toString(),
-            style: widget.style,
-          ),
-        ),
-        _VoteButton(
-          onTap: voteId != null
-              ? () => switch (voteState) {
-                  VoteState.downvoted => ref.danbooruRemoveVote(postId, voteId),
-                  _ => ref.danbooruDownvote(postId),
-                }
-              : null,
-          child: Icon(
-            Icons.arrow_downward,
-            size: 13,
-            color: voteState.isDownvoted
-                ? context.colors.downvoteColor
-                : colorScheme.hintColor,
-          ),
+          child: Text(post.score.toString(), style: style),
         ),
       ],
-    );
-  }
-}
-
-class _VoteButton extends StatelessWidget {
-  const _VoteButton({
-    required this.child,
-    required this.onTap,
-  });
-
-  final Widget child;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: KurumiHoverAwareContainer(
-        child: Padding(
-          padding: const EdgeInsets.all(2),
-          child: child,
-        ),
-      ),
     );
   }
 }

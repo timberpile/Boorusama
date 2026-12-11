@@ -65,7 +65,13 @@ final szurubooruPostRepoProvider =
               szurubooruTagCategoriesProvider(config.auth).future,
             );
 
-            return postDtoToPost(post, null, categories);
+            final data = postDtoToPost(post, null, categories);
+            if (options?.cascadeRequest ?? true) {
+              await ref
+                  .read(szurubooruPostVotesProvider(config.auth).notifier)
+                  .getVotes([data]);
+            }
+            return data;
           },
           fetch: (tags, page, {limit, options}) async {
             final cascade = options?.cascadeRequest ?? true;

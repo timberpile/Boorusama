@@ -2,7 +2,6 @@ import 'dart:math' as math;
 
 import 'package:equatable/equatable.dart';
 
-/// Names are persistent action IDs, not localized labels or enum indices.
 /// Unavailable actions stay in the saved layout when the profile changes.
 enum ViewerToolbarAction {
   comments,
@@ -10,8 +9,7 @@ enum ViewerToolbarAction {
   bookmark,
   favorite,
   share,
-  upvote,
-  downvote,
+  vote,
   tags,
   browser,
   original,
@@ -51,6 +49,10 @@ final class ViewerToolbarLayout extends Equatable {
     }
     Iterable<ViewerToolbarAction> read(List values) sync* {
       for (final value in values) {
+        if (value == 'upvote' || value == 'downvote') {
+          yield ViewerToolbarAction.vote;
+          continue;
+        }
         for (final action in ViewerToolbarAction.values) {
           if (value == action.name) {
             yield action;
@@ -68,9 +70,14 @@ final class ViewerToolbarLayout extends Equatable {
 
   Map<String, Object> toJson() => {
     'version': 1,
-    'toolbar': [for (final action in toolbar) action.name],
-    'more': [for (final action in more) action.name],
+    'toolbar': toolbar.map(_wireId).toList(),
+    'more': more.map(_wireId).toList(),
   };
+
+  // Released readers know upvote. Keep that ID for the consolidated slot so
+  // they preserve its placement when reading a newly saved profile or backup.
+  static String _wireId(ViewerToolbarAction action) =>
+      action == ViewerToolbarAction.vote ? 'upvote' : action.name;
 
   ViewerToolbarLayout availableOnly(Set<ViewerToolbarAction> available) =>
       ViewerToolbarLayout(

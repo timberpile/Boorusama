@@ -117,7 +117,7 @@ void main() {
       await drag(
         tester,
         ViewerToolbarAction.share,
-        tester.getBottomLeft(row(ViewerToolbarAction.upvote)).dy,
+        tester.getBottomLeft(row(ViewerToolbarAction.vote)).dy,
       );
       expect(value.value.toolbar, isNot(contains(ViewerToolbarAction.share)));
       expect(value.value.more, contains(ViewerToolbarAction.share));
@@ -138,10 +138,10 @@ void main() {
     await mount(tester, value);
     await drag(
       tester,
-      ViewerToolbarAction.upvote,
+      ViewerToolbarAction.vote,
       tester.getTopLeft(row(ViewerToolbarAction.comments)).dy - 40,
     );
-    expect(value.value.toolbar.first, ViewerToolbarAction.upvote);
+    expect(value.value.toolbar.first, ViewerToolbarAction.vote);
     expect(value.value.more.first, ViewerToolbarAction.comments);
     expect(value.value.toolbar.length, 5);
   });
@@ -157,7 +157,7 @@ void main() {
       textScale: 2,
       direction: TextDirection.rtl,
       availableActions: ViewerToolbarAction.values.toSet()
-        ..remove(ViewerToolbarAction.upvote),
+        ..remove(ViewerToolbarAction.vote),
     );
     expect(tester.takeException(), isNull);
     await tester.scrollUntilVisible(

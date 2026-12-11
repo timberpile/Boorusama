@@ -537,12 +537,18 @@ void main() {
       );
       await tester.pumpAndSettle();
       final heart = find.widgetWithIcon(IconButton, Symbols.favorite);
-      final upvote = find.widgetWithIcon(IconButton, Symbols.arrow_upward);
-      final downvote = find.widgetWithIcon(IconButton, Symbols.arrow_downward);
+      final voteControl = find.byType(VotePostButton);
+      void expectVoteEnabled(bool enabled) {
+        expect(voteControl, findsNWidgets(2));
+        for (final button in tester.widgetList<VotePostButton>(voteControl)) {
+          expect(button.tapAction != null, enabled);
+          expect(button.holdAction != null, enabled);
+        }
+      }
+
       void expectControls({required bool favorite}) {
         expect(heart, findsNWidgets(2));
-        expect(upvote, findsNWidgets(2));
-        expect(downvote, findsNWidgets(2));
+        expect(voteControl, findsNWidgets(2));
         for (final button in tester.widgetList<IconButton>(heart)) {
           expect(button.onPressed, isNotNull);
           expect((button.icon as Icon).fill ?? 0, favorite ? 1 : 0);
@@ -550,11 +556,7 @@ void main() {
       }
 
       expectControls(favorite: false);
-      for (final finder in [upvote, downvote]) {
-        for (final button in tester.widgetList<IconButton>(finder)) {
-          expect(button.onPressed, isNotNull);
-        }
-      }
+      expectVoteEnabled(true);
       await tester.tap(heart.first);
       await tester.pump();
       expectControls(favorite: true);
@@ -591,32 +593,21 @@ void main() {
         ).replaceAll('button_rate rate-', 'button_rate disabled rate-'),
       );
       await tester.pumpAndSettle();
-      for (final finder in [upvote, downvote]) {
-        for (final button in tester.widgetList<IconButton>(finder)) {
-          expect(button.onPressed, isNull);
-        }
-      }
+      expectVoteEnabled(false);
       final toolbars = find.byType(CustomizablePostToolbar);
       expect(toolbars, findsNWidgets(2));
       for (final element in toolbars.evaluate()) {
         final toolbar = element.widget as CustomizablePostToolbar;
         final menuButtons = toolbar.buttons
             .whereType<ViewerToolbarButtonData>()
-            .map((button) => button.menuBuilder?.call(element, () {}))
-            .where(
-              (button) =>
-                  button is UpvotePostButton || button is DownvotePostButton,
-            );
+            .singleWhere((button) => button.action == ViewerToolbarAction.vote)
+            .overflowEntries;
         expect(menuButtons, hasLength(2));
         for (final button in menuButtons) {
-          expect(switch (button) {
-            UpvotePostButton(:final action) => action,
-            DownvotePostButton(:final action) => action,
-            _ => throw StateError('Expected vote menu item'),
-          }, isNull);
+          expect(button.onTap, isNull);
         }
       }
-      await tester.tap(upvote.first);
+      await tester.tap(voteControl.first);
       await tester.pump();
       expect(account.requests, hasLength(3));
 
@@ -666,7 +657,7 @@ void main() {
       expectControls(favorite: true);
       expect(account.requests.last, same(remove));
 
-      await tester.tap(upvote.first);
+      await tester.tap(voteControl.first);
       await tester.pumpAndSettle();
       final vote = account.requests.last;
       expect(vote.action, 'rate');
@@ -675,11 +666,7 @@ void main() {
       acknowledge(remove);
       await tester.pumpAndSettle();
       expectControls(favorite: true);
-      for (final finder in [upvote, downvote]) {
-        for (final button in tester.widgetList<IconButton>(finder)) {
-          expect(button.onPressed, isNull);
-        }
-      }
+      expectVoteEnabled(false);
       allowPlaylistWrite();
       await tester.pumpAndSettle();
       final latest = account.requests.last;
@@ -709,8 +696,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(revoked.cancelled, isTrue);
       expect(heart, findsNothing);
-      expect(upvote, findsNothing);
-      expect(downvote, findsNothing);
+      expect(voteControl, findsNothing);
       acknowledge(revoked);
       await tester.pumpAndSettle();
       expect(heart, findsNothing);

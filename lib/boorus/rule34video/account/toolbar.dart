@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
-import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../core/configs/config/providers.dart';
 import '../../../core/configs/config/types.dart';
@@ -17,13 +16,13 @@ import '../../../core/errors/types.dart';
 import '../../../core/navigation/destination_activity.dart';
 import '../../../core/posts/details/types.dart';
 import '../../../core/posts/details_parts/src/toolbars/customizable_post_toolbar.dart';
+import '../../../core/posts/details_parts/src/toolbars/post_vote_toolbar_button.dart';
 import '../../../core/posts/details_parts/src/toolbars/viewer_toolbar_profile_actions.dart';
 import '../../../core/posts/details_parts/widgets.dart';
 import '../../../core/posts/favorites/widgets.dart';
 import '../../../core/posts/post/types.dart';
 import '../../../core/posts/votes/types.dart';
 import '../../../core/posts/votes/widgets.dart';
-import '../../../core/themes/theme/types.dart';
 import '../../../core/widgets/adaptive_button_row.dart';
 import '../rule34video_repository.dart';
 import '../viewer/providers.dart';
@@ -48,8 +47,7 @@ ViewerToolbarProfileActions rule34VideoViewerToolbarActions(
     actions: [
       if (configured) ...const [
         ViewerToolbarAction.favorite,
-        ViewerToolbarAction.upvote,
-        ViewerToolbarAction.downvote,
+        ViewerToolbarAction.vote,
       ],
       ...common.actions,
     ],
@@ -639,67 +637,34 @@ class Rule34VideoActionToolbar extends ConsumerWidget {
       Rule34VideoVote.none => VoteState.unvote,
     };
 
-    ViewerToolbarButtonData voteButton(Rule34VideoVote value) {
-      final up = value == Rule34VideoVote.up;
-      final selected = vote == value;
-      final pending = entry?.state?.pendingVote == value;
-      final label = pending
-          ? context.t.post.action.vote_pending
-          : up
-          ? context.t.post.action.like
-          : context.t.post.action.dislike;
-      final enabled =
-          entry?.writingVote != true &&
-          entry?.voteUnavailable != true &&
-          (vote == Rule34VideoVote.none || pending);
-      void tap() => unawaited(owner?.vote(request, value));
-
-      Widget button({required bool menuItem, required VoidCallback? onTap}) =>
-          up
-          ? UpvotePostButton(
-              voteState: voteState,
-              onUpvote: onTap,
-              onRemoveUpvote: pending ? onTap : null,
-              label: label,
-              menuItem: menuItem,
-            )
-          : DownvotePostButton(
-              voteState: voteState,
-              onDownvote: onTap,
-              onRemoveDownvote: pending ? onTap : null,
-              label: label,
-              menuItem: menuItem,
-            );
-
-      return ViewerToolbarButtonData(
-        action: up ? ViewerToolbarAction.upvote : ViewerToolbarAction.downvote,
-        required:
-            PostActionToolbarScope.maybeOf(context)?.groupBookmarkButton ==
-            null,
-        title: label,
-        icon: Icon(
-          up ? Symbols.arrow_upward : Symbols.arrow_downward,
-          color: selected
-              ? (up ? context.colors.upvoteColor : context.colors.downvoteColor)
-              : null,
-        ),
-        onTap: enabled ? tap : null,
-        enabled: enabled,
-        widget: Semantics(
-          toggled: selected,
-          child: button(menuItem: false, onTap: enabled ? tap : null),
-        ),
-        menuBuilder: (_, close) => button(
-          menuItem: true,
-          onTap: enabled
-              ? () {
-                  tap();
-                  close();
-                }
-              : null,
-        ),
-      );
-    }
+    final pendingVote = entry?.state?.pendingVote;
+    final canVote =
+        owner != null &&
+        entry?.writingVote != true &&
+        entry?.voteUnavailable != true;
+    final canSubmit = canVote && vote == Rule34VideoVote.none;
+    final strings = context.t.post.action;
+    final voteButton = VotePostButton(
+      voteState: voteState,
+      upvoteLabel: strings.like,
+      downvoteLabel: strings.dislike,
+      selectedActionLabel: pendingVote != null
+          ? strings.vote_pending
+          : voteState.isDownvoted
+          ? strings.dislike
+          : strings.like,
+      onUpvote: canSubmit
+          ? () => unawaited(owner.vote(request, Rule34VideoVote.up))
+          : null,
+      onDownvote: canSubmit
+          ? () => unawaited(owner.vote(request, Rule34VideoVote.down))
+          : null,
+      // A pending vote can only be checked. Confirmed votes are final.
+      onRemoveVote: null,
+      onCheckPendingVote: canVote && pendingVote != null
+          ? () => unawaited(owner.vote(request, pendingVote))
+          : null,
+    );
 
     Future<void> favoriteAction() async {
       await owner?.favorite(request);
@@ -720,8 +685,14 @@ class Rule34VideoActionToolbar extends ConsumerWidget {
           ),
           favoriteActions: groupActions,
           voteActions: [
-            voteButton(Rule34VideoVote.up),
-            voteButton(Rule34VideoVote.down),
+            PostVoteToolbarButtonData(
+              context,
+              required:
+                  PostActionToolbarScope.maybeOf(context)
+                      ?.groupBookmarkButton ==
+                  null,
+              button: voteButton,
+            ),
           ],
         );
     final group = PostActionToolbarScope.maybeOf(context)

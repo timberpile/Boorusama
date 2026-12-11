@@ -18,6 +18,7 @@ class ButtonData extends KurumiButtonData {
     super.enabled,
     super.required = false,
     super.placement = ButtonPlacement.flexible,
+    super.overflowEntries,
   });
 }
 

@@ -174,15 +174,13 @@ void main() {
           );
       final signedIn = container.read(profileActions(_profile));
       expect(signedIn.visibleCount, 7);
-      expect(signedIn.actions.take(3), [
+      expect(signedIn.actions.take(2), [
         ViewerToolbarAction.favorite,
-        ViewerToolbarAction.upvote,
-        ViewerToolbarAction.downvote,
+        ViewerToolbarAction.vote,
       ]);
       final signedOut = container.read(profileActions(otherProfile));
       expect(signedOut.actions, isNot(contains(ViewerToolbarAction.favorite)));
-      expect(signedOut.actions, isNot(contains(ViewerToolbarAction.upvote)));
-      expect(signedOut.actions, isNot(contains(ViewerToolbarAction.downvote)));
+      expect(signedOut.actions, isNot(contains(ViewerToolbarAction.vote)));
     },
   );
 

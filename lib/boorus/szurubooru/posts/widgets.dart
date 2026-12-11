@@ -10,6 +10,7 @@ import '../../../core/posts/details/types.dart';
 import '../../../core/posts/details_parts/types.dart';
 import '../../../core/posts/details_parts/widgets.dart';
 import '../../../core/posts/details_parts/src/toolbars/customizable_post_toolbar.dart';
+import '../../../core/posts/details_parts/src/toolbars/post_vote_toolbar_button.dart';
 import '../../../core/posts/details_parts/src/toolbars/viewer_toolbar_profile_actions.dart';
 import '../../../core/posts/favorites/providers.dart';
 import '../../../core/posts/favorites/widgets.dart';
@@ -33,8 +34,7 @@ ViewerToolbarProfileActions szurubooruViewerToolbarActions(
     actions: [
       if (ref.watch(szurubooruLoginDetailsProvider(auth)).hasLogin()) ...const [
         ViewerToolbarAction.favorite,
-        ViewerToolbarAction.upvote,
-        ViewerToolbarAction.downvote,
+        ViewerToolbarAction.vote,
       ],
       ViewerToolbarAction.bookmark,
       if (auth.anonymousReadScope == null) ViewerToolbarAction.download,
@@ -61,6 +61,7 @@ class SzurubooruPostActionToolbar extends ConsumerWidget {
     final hasLogin = ref
         .watch(szurubooruLoginDetailsProvider(config))
         .hasLogin();
+    final vote = hasLogin ? szurubooruVoteButton(ref, post) : null;
     final share = SharePostButton(
       post: post,
       auth: config,
@@ -98,24 +99,12 @@ class SzurubooruPostActionToolbar extends ConsumerWidget {
                 icon: Icon(isFaved ? Icons.favorite : Icons.favorite_border),
                 onTap: favorite.action(context),
               ),
-              ViewerToolbarButtonData(
-                action: ViewerToolbarAction.upvote,
-                required: true,
-                widget: SzurubooruUpvotePostButton(post: post),
-                title: context.t.post.action.upvote,
-                icon: const Icon(Icons.thumb_up_outlined),
-                menuBuilder: (_, _) =>
-                    SzurubooruUpvotePostButton(post: post, menuItem: true),
-              ),
-              ViewerToolbarButtonData(
-                action: ViewerToolbarAction.downvote,
-                required: true,
-                widget: SzurubooruDownvotePostButton(post: post),
-                title: context.t.post.action.downvote,
-                icon: const Icon(Icons.thumb_down_outlined),
-                menuBuilder: (_, _) =>
-                    SzurubooruDownvotePostButton(post: post, menuItem: true),
-              ),
+              if (vote != null)
+                PostVoteToolbarButtonData(
+                  context,
+                  required: true,
+                  button: vote,
+                ),
             ],
             ViewerToolbarButtonData(
               action: ViewerToolbarAction.bookmark,

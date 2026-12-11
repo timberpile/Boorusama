@@ -3,6 +3,9 @@ import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
 import '../../../posts/details_parts/src/toolbars/customizable_post_toolbar.dart';
+import '../../../posts/details_parts/src/toolbars/post_vote_toolbar_button.dart';
+import '../../../posts/votes/types.dart';
+import '../../../posts/votes/widgets.dart';
 import '../../../widgets/adaptive_button_row.dart';
 import 'viewer_toolbar_action_labels.dart';
 
@@ -84,12 +87,23 @@ class ViewerToolbarEditor extends StatelessWidget {
                 padding: EdgeInsets.zero,
                 buttons: [
                   for (final id in availableActions)
-                    ViewerToolbarSimpleButtonData(
-                      action: id,
-                      icon: viewerToolbarActionIcon(id),
-                      title: viewerToolbarActionLabel(context, id),
-                      onPressed: () {},
-                    ),
+                    if (id == ViewerToolbarAction.vote)
+                      PostVoteToolbarButtonData(
+                        context,
+                        button: VotePostButton(
+                          voteState: VoteState.unvote,
+                          onUpvote: () {},
+                          onDownvote: () {},
+                          onRemoveVote: () {},
+                        ),
+                      )
+                    else
+                      ViewerToolbarSimpleButtonData(
+                        action: id,
+                        icon: viewerToolbarActionIcon(id),
+                        title: viewerToolbarActionLabel(context, id),
+                        onPressed: () {},
+                      ),
                   SimpleButtonData(
                     icon: Icons.travel_explore,
                     title: context.t.post.cross_profile.action,
@@ -139,7 +153,9 @@ class ViewerToolbarEditor extends StatelessWidget {
         return ListTile(
           key: ValueKey(id),
           contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-          leading: Icon(viewerToolbarActionIcon(id)),
+          leading: id == ViewerToolbarAction.vote
+              ? const PostVoteIcon()
+              : Icon(viewerToolbarActionIcon(id)),
           title: Text(viewerToolbarActionLabel(context, id)),
           trailing: ReorderableDragStartListener(
             key: ValueKey('toolbar-drag-${id.name}'),

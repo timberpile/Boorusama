@@ -39,6 +39,64 @@ void main() {
     expect(layout.more, [ViewerToolbarAction.share]);
   });
 
+  for (final (pinned, overflow, expectedPinned, expectedOverflow) in const [
+    (
+      ['share', 'downvote', 'download', 'upvote', 'comments'],
+      ['bookmark', 'upvote', 'tags'],
+      ['share', 'vote', 'download', 'comments'],
+      ['bookmark', 'tags'],
+    ),
+    (
+      ['share', 'upvote', 'download'],
+      ['bookmark', 'downvote', 'tags'],
+      ['share', 'vote', 'download'],
+      ['bookmark', 'tags'],
+    ),
+    (
+      ['share'],
+      ['bookmark', 'downvote', 'download', 'upvote', 'tags'],
+      ['share'],
+      ['bookmark', 'vote', 'download', 'tags'],
+    ),
+    (
+      ['downvote', 'share'],
+      ['bookmark'],
+      ['vote', 'share'],
+      ['bookmark'],
+    ),
+    (
+      ['share'],
+      ['bookmark', 'upvote'],
+      ['share'],
+      ['bookmark', 'vote'],
+    ),
+  ]) {
+    test(
+      'released vote IDs retain the first eligible slot $pinned $overflow',
+      () {
+        final layout = ViewerToolbarLayout.tryParse({
+          'version': 1,
+          'toolbar': pinned,
+          'more': overflow,
+        })!;
+        expect(layout.toolbar.map((action) => action.name), expectedPinned);
+        expect(layout.more.map((action) => action.name), expectedOverflow);
+        final serialized = layout.toJson();
+        expect(serialized['version'], 1);
+        expect(
+          [
+            ...serialized['toolbar']! as List<String>,
+            ...serialized['more']! as List<String>,
+          ].where((id) => id == 'upvote' || id == 'downvote' || id == 'vote'),
+          [
+            'upvote',
+          ],
+        );
+        expect(ViewerToolbarLayout.tryParse(serialized), layout);
+      },
+    );
+  }
+
   test('overflow-only customization is different from no customization', () {
     final layout = ViewerToolbarLayout.tryParse({
       'version': 1,
@@ -92,7 +150,7 @@ void main() {
   test('profile capabilities filter presentation, never stored positions', () {
     final layout = ViewerToolbarLayout(
       toolbar: const [
-        ViewerToolbarAction.upvote,
+        ViewerToolbarAction.vote,
         ViewerToolbarAction.bookmark,
         ViewerToolbarAction.favorite,
       ],

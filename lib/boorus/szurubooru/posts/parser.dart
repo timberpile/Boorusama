@@ -75,6 +75,7 @@ Post postDtoToPost(
   return szurubooruPostFromRecord(
     record,
     PostOrigin.forBooruType(BooruType.szurubooru),
+    ownScore: e.ownScore,
   ).withDetailFacts(
     PostDetailFacts(
       originalByteSize: e.fileSize,
