@@ -17,10 +17,19 @@ final class BookmarkSeenProjection {
     BookmarkView view,
   ) {
     final root = view.groupId;
-    final publisher = state.mirrors.owners[root]?.publisher;
-    if (root == null || publisher == null) {
-      return const BookmarkSeenProjection._({}, {}, {});
+    final rootOwner = state.mirrors.owners[root];
+    if (root == null ||
+        rootOwner == null ||
+        !rootOwner.hasReadingState ||
+        !state.groupsById.containsKey(root)) {
+      return const BookmarkSeenProjection._(
+        {},
+        {},
+        {},
+        supportsReadState: false,
+      );
     }
+    final publisher = rootOwner.publisher;
     final memberships = <int, List<BookmarkSeenTarget>>{};
     final unseen = <int>{};
     final pending = [root];
@@ -29,7 +38,7 @@ final class BookmarkSeenProjection {
       final owner = state.mirrors.owners[id];
       if (owner == null ||
           owner.publisher != publisher ||
-          owner.reading.isEmpty) {
+          !owner.hasReadingState) {
         continue;
       }
       final reading = SyncGroupSeenState.fromJson(owner.reading);
@@ -51,7 +60,7 @@ final class BookmarkSeenProjection {
                     ? root
                     : null,
                 scopeSource: view.kind == BookmarkViewKind.subtree
-                    ? state.mirrors.owners[root]!.source
+                    ? rootOwner.source
                     : null,
               ),
             );
@@ -78,17 +87,20 @@ final class BookmarkSeenProjection {
       }),
       Set.unmodifiable(unseen),
       state.byId,
+      supportsReadState: true,
     );
   }
 
-  const BookmarkSeenProjection._(this.targets, this.unseenIds, this._records);
+  const BookmarkSeenProjection._(
+    this.targets,
+    this.unseenIds,
+    this._records, {
+    required this.supportsReadState,
+  });
+  final bool supportsReadState;
   final Map<int, BookmarkSeenTarget> targets;
   final Set<int> unseenIds;
   final Map<int, Bookmark> _records;
-
-  bool showFilter(BookmarkSeenFilter filter) =>
-      filter != BookmarkSeenFilter.all ||
-      (unseenIds.isNotEmpty && unseenIds.length < targets.length);
 
   int? recordId(BookmarkGridEntry entry) => switch (entry) {
     BookmarkPostEntry(:final bookmark) => bookmark.id,

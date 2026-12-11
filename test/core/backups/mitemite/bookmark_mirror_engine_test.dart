@@ -1941,7 +1941,7 @@ void main() {
     final root = state.mirrors.localIdFor(identity.id, parent)!;
     final nested = state.mirrors.localIdFor(identity.id, child)!;
     var projection = BookmarkSeenProjection(state, BookmarkView.group(root));
-    expect(projection.showFilter(BookmarkSeenFilter.all), isFalse);
+    expect(projection.supportsReadState, isTrue);
     final entries = selectBookmarkGridEntries(
       state: state,
       view: BookmarkView.group(root),
@@ -1956,7 +1956,6 @@ void main() {
     });
     state = await library.load();
     projection = BookmarkSeenProjection(state, BookmarkView.group(root));
-    expect(projection.showFilter(BookmarkSeenFilter.all), isTrue);
     final visible = visibleBookmarkGridEntries(
       entries,
       entries
@@ -2045,9 +2044,9 @@ void main() {
     );
     expect(search, isEmpty);
     expect(
-      projection.showFilter(BookmarkSeenFilter.all),
+      projection.supportsReadState,
       isTrue,
-      reason: 'Visibility is based on complete membership',
+      reason: 'Search results do not affect read state availability',
     );
     final restored = BookmarkLibraryState(
       bookmarks: state.items,

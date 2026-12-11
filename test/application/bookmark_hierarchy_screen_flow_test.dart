@@ -16,6 +16,7 @@ import 'package:boorusama/core/bookmarks/src/types/bookmark_view.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_list_controls.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_local_group_card.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_scroll_view.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/bookmark_seen_filter.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_sort_button.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_search_bar.dart';
 import 'package:boorusama/core/cache/misc_data_store.dart';
@@ -23,6 +24,7 @@ import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/search/search/src/widgets/selected_tag_chip.dart';
 import 'package:boorusama/core/search/suggestions/tag_suggestion_item.dart';
+import 'package:boorusama/core/widgets/widgets.dart' show NoDataBox;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -418,8 +420,23 @@ void main() {
         find.descendant(of: emptyChild, matching: find.byType(InkWell)).first,
       );
       await scenario.harness.settle(tester);
-      expect(find.byType(BookmarkScrollView), findsNothing);
+      final emptyTimeline = find.byType(BookmarkScrollView);
+      expect(
+        tester.widget<BookmarkScrollView>(emptyTimeline).view,
+        BookmarkView.group(_emptyChildId),
+      );
+      expect(
+        find.descendant(of: emptyTimeline, matching: find.byType(NoDataBox)),
+        findsOneWidget,
+      );
+      expect(
+        find.byType(BookmarkSeenFilterButton).hitTestable(),
+        findsOneWidget,
+      );
       expect(container.read(selectedBooruUrlProvider), isNull);
+      await menu('Source: All');
+      expect(find.text('e.test'), findsNothing);
+      await choose('All');
       await tester.binding.handlePopRoute();
       await scenario.harness.settle(tester);
       expect(find.text('Source: All'), findsOneWidget);

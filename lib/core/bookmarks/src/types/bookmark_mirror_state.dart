@@ -140,6 +140,8 @@ final class BookmarkMirrorOwner extends Equatable {
   final String _reading;
 
   Map<String, dynamic> get reading => _map(jsonDecode(_reading));
+  // The constructor encodes an empty reading map as '{}'.
+  bool get hasReadingState => _reading != '{}';
   bool hasSameReading(BookmarkMirrorOwner other) => _reading == other._reading;
   String get sourceKey => '$publisher/$source';
   Map<String, Object?> toJson({Map<String, Object?>? storedReading}) => {

@@ -191,9 +191,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final selector = find.byType(BookmarkSeenFilterButton);
       expect(
-        find.byType(BookmarkSeenFilterButton),
-        findsNothing,
+        tester.widget<BookmarkSeenFilterButton>(selector).value,
+        BookmarkSeenFilter.all,
         reason: 'All Unseen',
       );
       expect(
@@ -217,7 +218,9 @@ void main() {
       final expected = allItems.singleWhere(
         (item) => item.controller.items.toList()[item.index].id == 92,
       );
-      await tester.tap(find.byType(BookmarkSeenFilterButton));
+      await tester.ensureVisible(selector);
+      await tester.pumpAndSettle();
+      await tester.tap(selector.hitTestable());
       await tester.pumpAndSettle();
       await tester.tap(find.text('Unseen').last);
       await tester.pumpAndSettle();
@@ -264,8 +267,8 @@ void main() {
           .onSelected(BookmarkSeenFilter.all);
       await tester.pumpAndSettle();
       expect(
-        find.byType(BookmarkSeenFilterButton),
-        findsNothing,
+        tester.widget<BookmarkSeenFilterButton>(selector).value,
+        BookmarkSeenFilter.all,
         reason: 'All Seen',
       );
       expect(find.byType(DefaultImageGridItem), findsNWidgets(3));

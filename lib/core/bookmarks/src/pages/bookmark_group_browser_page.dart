@@ -186,7 +186,10 @@ class _BookmarkGroupBrowserPageState
     final storedMode =
         ref.watch(bookmarkGroupViewPreferencesProvider)[id] ??
         BookmarkGroupViewMode.structure;
-    final mode = ordinaryChildren.isEmpty
+    final supportsReadState =
+        group != null && (state?.mirrors.owners[id]?.hasReadingState ?? false);
+    // Keep an active received subtree mounted when its last child disappears.
+    final mode = ordinaryChildren.isEmpty && !supportsReadState
         ? BookmarkGroupViewMode.structure
         : storedMode;
     final view = id == null
@@ -219,6 +222,7 @@ class _BookmarkGroupBrowserPageState
           loading: () => false,
           error: (_, _) => false,
           data: (state) =>
+              supportsReadState ||
               state.bookmarkIdsForView(view).isNotEmpty ||
               (!state.hasUnifiedRecords &&
                   state.pools.any((pool) => pool.groupIds.contains(id))),
@@ -266,7 +270,9 @@ class _BookmarkGroupBrowserPageState
               ),
             ),
       actions: [
-        if (id != null && ordinaryChildren.isNotEmpty)
+        if (id != null &&
+            (ordinaryChildren.isNotEmpty ||
+                mode == BookmarkGroupViewMode.allBookmarks))
           IconButton(
             key: const Key('bookmark-group-view-mode'),
             tooltip: mode == BookmarkGroupViewMode.structure
