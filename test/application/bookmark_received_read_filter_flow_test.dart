@@ -258,7 +258,9 @@ void main() {
 
         final translations = tester.element(selector).t.mitemite;
         Future<void> select(String label) async {
-          await tester.tap(selector);
+          await tester.ensureVisible(selector);
+          await harness.settle(tester);
+          await tester.tap(selector.hitTestable());
           await harness.settle(tester);
           final option = find.descendant(
             of: find.byType(KurumiPopupMenuItem),

@@ -59,6 +59,7 @@ class PostResult<T extends Post> extends Equatable {
   const PostResult({
     required this.posts,
     required this.total,
+    this.exactResultCount,
     this.maxPage,
     this.nextCursor,
     this.hasMore,
@@ -70,6 +71,7 @@ class PostResult<T extends Post> extends Equatable {
   PostResult.empty()
     : posts = <T>[],
       total = 0,
+      exactResultCount = null,
       maxPage = null,
       nextCursor = null,
       hasMore = null,
@@ -80,6 +82,7 @@ class PostResult<T extends Post> extends Equatable {
   PostResult<T> copyWith({
     List<T>? posts,
     int? Function()? total,
+    int? Function()? exactResultCount,
     int? Function()? maxPage,
     int? Function()? nextCursor,
     bool? Function()? hasMore,
@@ -89,6 +92,9 @@ class PostResult<T extends Post> extends Equatable {
   }) => PostResult(
     posts: posts ?? this.posts,
     total: total != null ? total() : this.total,
+    exactResultCount: exactResultCount != null
+        ? exactResultCount()
+        : this.exactResultCount,
     maxPage: maxPage != null ? maxPage() : this.maxPage,
     nextCursor: nextCursor != null ? nextCursor() : this.nextCursor,
     hasMore: hasMore != null ? hasMore() : this.hasMore,
@@ -101,6 +107,10 @@ class PostResult<T extends Post> extends Equatable {
 
   final List<T> posts;
   final int? total;
+
+  /// Complete matching count after the adapter's own visibility policy.
+  /// Raw source totals can still drive pagination independently.
+  final int? exactResultCount;
   final int? maxPage;
   final int? nextCursor;
   final bool? hasMore;
@@ -117,6 +127,7 @@ class PostResult<T extends Post> extends Equatable {
   List<Object?> get props => [
     posts,
     total,
+    exactResultCount,
     maxPage,
     nextCursor,
     hasMore,
@@ -129,6 +140,7 @@ class PostResult<T extends Post> extends Equatable {
 extension PostResultX<T extends Post> on List<T> {
   PostResult<T> toResult({
     int? total,
+    int? exactResultCount,
     int? maxPage,
     int? nextCursor,
     bool? hasMore,
@@ -138,6 +150,7 @@ extension PostResultX<T extends Post> on List<T> {
   }) => PostResult(
     posts: this,
     total: total,
+    exactResultCount: exactResultCount,
     maxPage: maxPage,
     nextCursor: nextCursor,
     hasMore: hasMore,

@@ -1,39 +1,35 @@
 // Package imports:
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:i18n/i18n.dart';
-import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
-import '../../../settings/providers.dart';
+import '../../../posts/listing/src/widgets/timeline_count_popup.dart';
 import '../types/bookmark_view.dart';
 import 'bookmark_booru_type_selector.dart';
 import 'bookmark_shuffle_button.dart';
 import 'bookmark_sort_button.dart';
 
-class BookmarkListControls extends ConsumerWidget {
+class BookmarkListControls extends StatelessWidget {
   const BookmarkListControls({
     required this.count,
+    this.countLoading = false,
     this.view = const BookmarkView.all(),
     this.gridConfig,
     this.mediaFilter,
-    this.unavailableIndicator,
+    this.unavailableDetails,
     this.seenFilter,
     super.key,
   });
 
-  final int count;
+  final int? count;
+  final bool countLoading;
   final BookmarkView view;
   final Widget? gridConfig;
   final Widget? mediaFilter;
-  final Widget? unavailableIndicator;
+  final Widget? unavailableDetails;
   final Widget? seenFilter;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final showCount = ref.watch(
-      settingsProvider.select((s) => s.showBookmarkCount),
-    );
+  Widget build(BuildContext context) {
     final groups = <Widget>[
       ?seenFilter,
       const Row(
@@ -51,49 +47,30 @@ class BookmarkListControls extends ConsumerWidget {
             child: LayoutBuilder(
               builder: (context, constraints) => SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minWidth: constraints.maxWidth),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final (index, group) in groups.indexed) ...[
-                            if (index > 0)
-                              const SizedBox(
-                                height: 24,
-                                child: VerticalDivider(width: 12, thickness: 1),
-                              ),
-                            group,
-                          ],
-                        ],
+                child: Row(
+                  children: [
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth,
                       ),
-                      if (showCount)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 8,
-                          ),
-                          child: Text(
-                            context.t.bookmark.counter(n: count),
-                            maxLines: 1,
-                            style: Kurumi.themeOf(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: Kurumi.themeOf(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
-                                ),
-                          ),
-                        ),
+                      child: TimelineCountPopup(
+                        count: count,
+                        loading: countLoading,
+                        sections: [?unavailableDetails],
+                      ),
+                    ),
+                    for (final group in groups) ...[
+                      const SizedBox(
+                        height: 24,
+                        child: VerticalDivider(width: 12, thickness: 1),
+                      ),
+                      group,
                     ],
-                  ),
+                  ],
                 ),
               ),
             ),
           ),
-          ?unavailableIndicator,
           ?gridConfig,
         ],
       ),

@@ -1,15 +1,20 @@
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:i18n/i18n.dart';
+import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../configs/config/providers.dart';
 import '../../../search/options/media_filter_query.dart';
+import '../../../search/options/media_search_controls.dart';
 import '../../filter/src/widgets/media_filter_view.dart';
 import '../../listing/providers.dart';
+import '../../listing/widgets.dart';
 import '../../post/types.dart';
 import 'post_count_provider.dart';
 import 'result_counter.dart';
+import 'search_result_count.dart';
 
 class ResultHeaderWithProvider extends ConsumerWidget {
   const ResultHeaderWithProvider({
@@ -130,51 +135,103 @@ class ResultHeader extends StatelessWidget {
   }
 }
 
-class SliverResultHeader extends StatelessWidget {
-  const SliverResultHeader({
-    required this.selectedTagString,
+/// Browse shows loaded posts until a wide inline search is applied.
+class BrowseGridHeader<T extends Post> extends ConsumerWidget {
+  const BrowseGridHeader({
+    required this.selectedTags,
     required this.controller,
+    required this.useCachedCount,
+    this.appliedSearchTags = const [],
     super.key,
   });
 
-  final ValueNotifier<String> selectedTagString;
-  final PostGridController controller;
+  final ValueNotifier<String> selectedTags;
+  final PostGridController<T> controller;
+  final bool useCachedCount;
+  final List<String> appliedSearchTags;
 
   @override
-  Widget build(BuildContext context) {
-    return SliverToBoxAdapter(
-      child: Builder(
-        builder: (context) {
-          final media = MediaFilterScope.maybeOf(context);
-          if (media?.localFilter.isActive ?? false) {
-            return const SizedBox.shrink();
-          }
-          return LayoutBuilder(
-            builder: (context, constraints) {
-              return constraints.maxWidth < 250
-                  ? const SizedBox.shrink()
-                  : Row(
-                      children: [
-                        ValueListenableBuilder(
-                          valueListenable: selectedTagString,
-                          builder: (context, value, _) =>
-                              ResultHeaderWithProvider(
-                                cache: true,
-                                selectedTagsString: appendMediaFilterTerms(
-                                  value,
-                                  media?.nativeTerms ?? const [],
-                                ),
-                                onRefresh: (maintainPage) => controller.refresh(
-                                  maintainPage: maintainPage,
-                                ),
-                              ),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final media = MediaFilterScope.maybeOf(context);
+    final controls = [
+      if (media?.collectionControls ?? false) const MediaTimelineControls(),
+    ];
+    if (appliedSearchTags.isNotEmpty) {
+      return PostGridConfigurationHeader<T>(
+        controller: controller,
+        additionalControls: controls,
+        countPopup: SearchResultCount(
+          controller: controller,
+          requestTags: appliedSearchTags,
+          inBrowse: true,
+        ),
+      );
+    }
+    final config = ref.watchConfigSearch;
+    return LayoutBuilder(
+      builder: (context, constraints) => ValueListenableBuilder(
+        valueListenable: selectedTags,
+        builder: (context, query, _) => Consumer(
+          builder: (context, ref, _) {
+            final localFilter = media?.localFilter.isActive ?? false;
+            final result =
+                useCachedCount &&
+                    constraints.maxWidth >= 250 &&
+                    !localFilter &&
+                    ref.watch(postCountRepoProvider(config)) != null
+                ? ref.watch(
+                    cachedPostCountProvider((
+                      config,
+                      appendMediaFilterTerms(
+                        query,
+                        media?.nativeTerms ?? const [],
+                      ),
+                    )),
+                  )
+                : null;
+            final providerTotal =
+                result == null || result.isLoading || result.hasError
+                ? null
+                : result.asData?.value;
+            return ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) {
+                final ready =
+                    controller.hasLoadedPage && !controller.replacingQuery;
+                final loaded = ready ? controller.allItems.length : null;
+                final total =
+                    ready && !localFilter && !controller.hasLocalMediaFilter
+                    ? providerTotal ?? controller.count.value
+                    : null;
+                final strings = context.t.posts.timeline_count;
+                return PostGridConfigurationHeader<T>(
+                  controller: controller,
+                  additionalControls: controls,
+                  countPopup: PostGridCountPopup(
+                    controller: controller,
+                    count: loaded,
+                    loading: !ready && controller.errors.value == null,
+                    loadingLabel: strings.browse_loading,
+                    compactLoadingLabel: strings.browse_loading_compact,
+                    details: [
+                      if (total case final total?
+                          when loaded != null && total > loaded)
+                        strings.scope(total: total),
+                    ],
+                    sections: [
+                      if (ready && useCachedCount && (providerTotal ?? 0) > 0)
+                        KurumiPopupMenuItem(
+                          title: Text(context.t.following_topics.refresh),
+                          icon: const Icon(Icons.refresh),
+                          onTap: () => controller.refresh(maintainPage: true),
                         ),
-                        const Spacer(),
-                      ],
-                    );
-            },
-          );
-        },
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }

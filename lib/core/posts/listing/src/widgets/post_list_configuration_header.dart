@@ -16,6 +16,7 @@ class PostListConfigurationHeader extends StatefulWidget {
     super.key,
     this.trailing,
     this.counterLabel,
+    this.countPopup,
     this.showCounter = true,
     this.hasBlacklist = false,
     this.initiallyExpanded = false,
@@ -27,6 +28,7 @@ class PostListConfigurationHeader extends StatefulWidget {
 
   final Widget? trailing;
   final String? counterLabel;
+  final Widget? countPopup;
   final bool showCounter;
   final int? hiddenCount;
   final bool hasBlacklist;
@@ -112,14 +114,15 @@ class _PostListConfigurationHeaderState
         '${context.t.posts.hidden_count(hidden: hidden, total: widget.postCount)}';
 
     return TimelineToolbar(
+      leading: widget.countPopup,
       trailing: widget.trailing,
       children: [
-        if (widget.showCounter)
+        if (widget.countPopup == null && widget.showCounter)
           Text(
             widget.counterLabel ?? context.t.posts.counter(n: widget.postCount),
             style: Theme.of(context).textTheme.titleLarge,
           ),
-        if (widget.hasBlacklist) ...[
+        if (widget.countPopup == null && widget.hasBlacklist) ...[
           const SizedBox(width: 12),
           KurumiAnchor(
             controller: _anchor,

@@ -55,6 +55,7 @@ import '../views/search_landing_view.dart';
 import 'raw_search_page_scaffold.dart';
 import 'raw_search_region.dart';
 import 'post_id_search_filter.dart';
+import 'search_results_toolbar.dart';
 import 'search_controller.dart';
 import 'search_profile_session.dart';
 import 'selected_tag_list_with_data.dart';
@@ -188,6 +189,7 @@ class _SearchPageScaffoldState<T extends Post>
     _autoCommit = SearchAutoCommit(
       readQuery: () => _tagsController.rawTagsString,
       readApplied: () => _controller.tagString.value,
+      onUnchanged: _controller.setAppliedSelection,
       commit: () {
         if (!mounted) return;
         if ((session?.closeOnClear ?? false) &&
@@ -234,7 +236,7 @@ class _SearchPageScaffoldState<T extends Post>
     // Restoration must not be mistaken for a user-confirmed query mutation.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _controller.tagString.value = _tagsController.rawTagsString;
+      _controller.setAppliedSelection();
       _tagsController.addListener(_autoCommit.changed);
       if (_controller.textController.text.isNotEmpty) _requestSuggestions();
     });
@@ -284,7 +286,10 @@ class _SearchPageScaffoldState<T extends Post>
     super.dispose();
   }
 
-  Future<void> _openFollow(ValueNotifier<TopicSearchOrigin?>? origin) async {
+  Future<void> _openFollow(
+    ValueNotifier<TopicSearchOrigin?>? origin, {
+    String? appliedQuery,
+  }) async {
     // The result header is replaced when committing a query. Own the modal
     // flow here so including pending input cannot dispose its context/ref.
     if (origin?.value != null && !_controller.commitPendingInput()) {
@@ -292,7 +297,8 @@ class _SearchPageScaffoldState<T extends Post>
       _controller.focus.requestFocus();
       return;
     }
-    final query = _tagsController.rawTagsString;
+    final useDraft = origin?.value != null || appliedQuery == null;
+    final query = useDraft ? _tagsController.rawTagsString : appliedQuery;
     if (query.trim().isEmpty) {
       _topicFeedback.value = context.t.following_topics.edit_invalid_query;
       return;
@@ -304,7 +310,9 @@ class _SearchPageScaffoldState<T extends Post>
       ref,
       profileId: profileId,
       query: query,
-      queryStructure: _queryStructure,
+      queryStructure: useDraft
+          ? _queryStructure
+          : _structureFor(_controller.appliedTags.tags),
       originatingTopicId: origin?.value?.topic.id,
       original: origin?.value,
       onOriginChanged: (updated) {
@@ -320,8 +328,10 @@ class _SearchPageScaffoldState<T extends Post>
     );
   }
 
-  SearchQueryStructure? get _queryStructure {
-    final tags = _tagsController.tags;
+  SearchQueryStructure? get _queryStructure =>
+      _structureFor(_tagsController.tags);
+
+  SearchQueryStructure? _structureFor(List<TagSearchItem> tags) {
     if (tags.isEmpty || tags.any((tag) => tag.isRaw)) return null;
     final terms = tags.map(
       (tag) => widget.preserveOriginalQuery ? tag.originalTag : tag.toString(),
@@ -386,13 +396,21 @@ class _SearchPageScaffoldState<T extends Post>
         return false;
       },
     );
-    Widget followAction(String query) => FollowTopicButton(
+    Widget followAction(
+      String query, {
+      bool useApplied = false,
+      bool iconOnly = false,
+    }) => FollowTopicButton(
       query: query,
-      queryStructure: _queryStructure,
+      queryStructure: useApplied
+          ? _structureFor(_controller.appliedTags.tags)
+          : _queryStructure,
       originatingTopicId: origin?.value?.topic.id,
       original: origin?.value,
-      onOpen: () => _openFollow(origin),
+      onOpen: () =>
+          _openFollow(origin, appliedQuery: useApplied ? query : null),
       compact: true,
+      iconOnly: iconOnly,
       showCount: false,
       onFeedback: (message) => _topicFeedback.value = message,
     );
@@ -411,7 +429,12 @@ class _SearchPageScaffoldState<T extends Post>
     );
 
     final nativeResults = widget.nativeResultBuilder;
-    final search = RawSearchPageScaffold(
+    final useResultsToolbar =
+        nativeResults == null &&
+        widget.gridHeaderBuilder == null &&
+        widget.showResultHeader &&
+        !widget.siteLocal;
+    final search = RawSearchPageScaffold<T>(
       fetcher: widget.fetcher,
       params: widget.params,
       tagsController: _tagsController,
@@ -463,13 +486,42 @@ class _SearchPageScaffoldState<T extends Post>
       refreshAtStart: widget.refreshAtStart,
       retainResultsOnRefresh: widget.retainResultsOnRefresh,
       gridHeaderBuilder: widget.gridHeaderBuilder,
+      resultsToolbarBuilder: useResultsToolbar
+          ? (postController, selection, query, requestTags) =>
+                ListenableBuilder(
+                  listenable: _controller,
+                  builder: (context, _) => SearchResultsToolbar<T>(
+                    controller: postController,
+                    selection: selection,
+                    requestTags: requestTags,
+                    follow: (iconOnly) => followAction(
+                      query,
+                      useApplied: true,
+                      iconOnly: iconOnly,
+                    ),
+                    shareLink: switch (_structureFor(
+                      _controller.appliedTags.tags,
+                    )) {
+                      final structure? => BoorusamaSearchLink.fromTags(
+                        auth: profile.auth,
+                        tags: structure.typedTags,
+                      ),
+                      null => BoorusamaSearchLink.fromRaw(
+                        auth: profile.auth,
+                        query: query,
+                      ),
+                    },
+                  ),
+                )
+          : null,
       resultHeader: MultiValueListenableBuilder2(
         first: _controller.tagString,
         second: _tagsController,
         builder: (context, value, _) => ValueListenableBuilder(
           valueListenable: _postController,
-          builder: (context, postController, child) =>
-              widget.showResultHeader && postController != null
+          builder: (context, postController, child) => useResultsToolbar
+              ? topicFeedback(value)
+              : widget.showResultHeader && postController != null
               ? LayoutBuilder(
                   builder: (context, constraints) => Column(
                     mainAxisSize: MainAxisSize.min,

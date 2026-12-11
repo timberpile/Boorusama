@@ -80,12 +80,14 @@ final danbooruPostRepoProvider =
 
           int? total;
           bool? hasMore;
-          int? rawPostCount;
+          final rawUniquePostCount = posts
+              .map((post) => post.id)
+              .toSet()
+              .length;
           if (!(options?.prepareGroupRows ?? false) &&
-              tags.any(RegExp(r'^parent:[1-9][0-9]*$').hasMatch)) {
+              tags.any(danbooruParentSearchTerm.hasMatch)) {
             // Preserve the existing exact-completeness contract for ordinary
             // Search. Groups additionally need raw progress before filtering.
-            rawPostCount = posts.length;
             final count = await client.countPosts(
               tags: [
                 ...tags,
@@ -96,18 +98,23 @@ final danbooruPostRepoProvider =
               estimateCount: false,
               skipCache: true,
             );
-            final uniqueCount = posts.map((post) => post.id).toSet().length;
-            if (count != null && count >= uniqueCount && count >= 0) {
+            if (count != null && count >= rawUniquePostCount && count >= 0) {
               total = count;
-              if (page == 1 && uniqueCount == count) hasMore = false;
+              if (page == 1 && rawUniquePostCount == count) hasMore = false;
             }
           }
           final result = posts.toResult(
             total: total,
             pageSize: pageSize,
             hasMore: hasMore,
-            rawPostCount: rawPostCount ?? posts.length,
-            rawUniquePostCount: posts.map((p) => p.id).toSet().length,
+            rawPostCount: posts.length,
+            rawUniquePostCount: rawUniquePostCount,
+            exactResultCount:
+                page == 1 &&
+                    rawUniquePostCount == posts.length &&
+                    (total == posts.length || (total == null && posts.isEmpty))
+                ? posts.length
+                : null,
           );
           return (options?.cascadeRequest ?? true)
               ? transformPosts(ref, result, config)
@@ -172,6 +179,7 @@ Future<PostResult<Post>> transformPosts(
 
   return r.copyWith(
     posts: posts,
+    exactResultCount: () => r.exactResultCount == null ? null : posts.length,
   );
 }
 

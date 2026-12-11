@@ -280,6 +280,33 @@ void main() {
     );
   });
 
+  test(
+    'available scope counts match the mixed projection without duplicates',
+    () {
+      final availablePosts = {directPost.id, descendantPost.id};
+      final availablePools = {
+        for (final pool in state.pools) pool.localId,
+      };
+      for (final (view, count) in [
+        (BookmarkView.group(root), 1),
+        (BookmarkView.subtree(root), 4),
+      ]) {
+        expect(
+          selectBookmarkGridEntries(
+            state: state,
+            view: view,
+            selectedTags: const [],
+            sortType: BookmarkSortType.newest,
+            availablePostIds: availablePosts,
+            availableCollectionIds: availablePools,
+            availableNativeGroupIds: const {},
+          ),
+          hasLength(count),
+        );
+      }
+    },
+  );
+
   test('moving a child recomputes both ancestor projections without changing dates', () {
     final before = state.subtreeProjection(root);
     final movedGroups = [

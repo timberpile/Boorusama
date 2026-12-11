@@ -3,7 +3,11 @@ import 'package:boorusama/boorus/danbooru/home/src/latest_posts_view.dart';
 import 'package:boorusama/boorus/danbooru/tags/trending/providers.dart';
 import 'package:boorusama/core/boorus/engine/providers.dart';
 import 'package:boorusama/core/home/src/widgets/home_search_bar.dart';
+import 'package:boorusama/core/posts/count/providers.dart';
+import 'package:boorusama/core/posts/count/src/post_count_repository.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_list_configuration_header.dart';
+import 'package:boorusama/core/posts/listing/src/widgets/timeline_count_popup.dart';
+import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/settings/types.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,7 +53,12 @@ void main() {
         await tester.drag(scrollable, const Offset(0, 45));
         await harness.settle(tester);
         expect(search.hitTestable(), findsOneWidget);
-        expect(toolbar.hitTestable(), findsOneWidget);
+        final count = find.byType(TimelineCountPopup);
+        expect(count.hitTestable(), findsOneWidget);
+        expect(
+          tester.widget<TimelineCountPopup>(count).count,
+          loadedPostIds(tester).length,
+        );
 
         final drag = await tester.startGesture(const Offset(180, 420));
         await drag.moveBy(const Offset(0, -20));
@@ -72,6 +81,71 @@ void main() {
       },
     );
   }
+
+  testWidgets('Browse shows Loading... while its projection is pending', (
+    tester,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final backend = FakeBooruBackend();
+    final pending = backend.enqueuePostGate(
+      siteUrl: backend.config.url,
+      query: '',
+      page: 1,
+    );
+    final harness = await HeadlessAppHarness.mount(
+      tester,
+      booruBackend: backend,
+      phone: TestPhone.smallPortrait,
+    );
+    final semantics = tester.ensureSemantics();
+    final label = find.bySemanticsLabel('Loading...');
+    await harness.pumpUntilFound(tester, label);
+    expect(find.text('Loading'), findsOneWidget);
+    expect(find.text('0 posts'), findsNothing);
+    pending.completeSuccess(
+      PostResult(posts: backend.posts, total: backend.posts.length),
+    );
+    await harness.pumpUntilFound(tester, postTile(101));
+    expect(label, findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('wide Browse reuses its scope count only inside the popup', (
+    tester,
+  ) async {
+    final backend = FakeBooruBackend();
+    var countRequests = 0;
+    final harness = await HeadlessAppHarness.mount(
+      tester,
+      runtime: backend.createRuntime(),
+      booruBackend: backend,
+      viewportSize: const Size(1024, 844),
+      additionalOverrides: [
+        postCountRepoProvider.overrideWith(
+          (ref, config) => PostCountRepositoryBuilder(
+            countTags: (_) async {
+              countRequests++;
+              return 4321;
+            },
+          ),
+        ),
+      ],
+    );
+    await harness.pumpUntilFound(tester, postTile(101));
+    await harness.settle(tester);
+    final count = find.byType(TimelineCountPopup);
+    final model = tester.widget<TimelineCountPopup>(count);
+    expect(model.count, loadedPostIds(tester).length);
+    expect(model.count, lessThan(4321));
+    expect(find.text('4321 in scope'), findsNothing);
+    await tester.tap(count);
+    await harness.settle(tester);
+    expect(find.text('4321 in scope'), findsOneWidget);
+    expect(find.text('Refresh'), findsOneWidget);
+    expect(countRequests, 1);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final pinned in [false, true]) {
     for (final scale in [1.0, 2.0]) {
@@ -100,7 +174,7 @@ void main() {
           await harness.pumpUntilFound(tester, postTile(1));
           await harness.settle(tester);
           final header = find.byType(
-            PostListConfigurationHeader,
+            TimelineCountPopup,
             skipOffstage: false,
           );
           expect(header.hitTestable(), findsOneWidget);

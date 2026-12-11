@@ -80,6 +80,32 @@ void main() {
     },
   );
 
+  test(
+    'only a covered public listing count is exact for parsed cards',
+    () async {
+      for (final total in [1, 2]) {
+        final markup = _search
+            .replaceFirst(_nextPage, '')
+            .replaceFirst(
+              '<section id=',
+              '<section class="fs-list" data-total="$total" id=',
+            );
+        final adapter = _FixtureAdapter((_) => _html(markup));
+        final container = _container(adapter);
+        addTearDown(container.dispose);
+        final result = await _repository(
+          container,
+          _profile,
+        ).getPosts('short clip', 1).run();
+        final page = result.fold((error) => throw error, (value) => value);
+        expect(page.posts, hasLength(1));
+        expect(page.total, total);
+        expect(page.exactResultCount, total == 1 ? 1 : null);
+        expect(adapter.requests, hasLength(1));
+      }
+    },
+  );
+
   test('search chips preserve word spaces and literal underscores', () async {
     final adapter = _FixtureAdapter((request) {
       final terminal = request.uri.queryParameters['q'] == 'maid_service';
@@ -141,6 +167,7 @@ void main() {
     expect(result.posts, isEmpty);
     expect(result.hasMore, isFalse);
     expect(result.maxPage, 1);
+    expect(result.exactResultCount, 0);
     expect(adapter.requests, isEmpty);
   });
 

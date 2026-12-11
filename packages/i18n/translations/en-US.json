@@ -2677,6 +2677,28 @@
     "posts": "Posts"
   },
   "posts": {
+    "timeline_count": {
+      "matches_in_scope": "$matches matches out of $total in scope",
+      "loaded": "$count loaded",
+      "search_posts": {
+        "one": "$formatted Post",
+        "other": "$formatted Posts"
+      },
+      "loaded_posts": {
+        "one": "$formatted Loaded Post",
+        "other": "$formatted Loaded Posts"
+      },
+      "site_estimate": "Site estimate: $count",
+      "browse_loading": "Loading...",
+      "browse_loading_compact": "Loading",
+      "timeline_settings": "Timeline settings",
+      "loaded_unknown": "$count loaded. Complete matching count unavailable.",
+      "loaded_in_scope": "$count loaded. Complete matching count unavailable. $total in scope.",
+      "scope": "$total in scope",
+      "scope_unknown": "$total in scope. Complete matching count unavailable.",
+      "loading": "Counting results",
+      "unknown": "Count unavailable"
+    },
     "actions": {
       "view_options": "View Options",
       "edit_blacklist": "Edit Blacklist",

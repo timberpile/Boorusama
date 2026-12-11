@@ -17,7 +17,7 @@ import 'package:boorusama/core/bookmarks/src/types/stored_group_snapshot.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_grid_entry.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_local_group_card.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_pool_card.dart';
-import 'package:boorusama/core/bookmarks/src/widgets/bookmark_unavailable_indicator.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/bookmark_unavailable_details.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
@@ -25,6 +25,7 @@ import 'package:boorusama/core/content/types.dart';
 import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/posts/listing/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kurumi/material.dart';
@@ -294,17 +295,30 @@ void main() {
           expect(state.groupsById[_child]!.bookmarkIds, {101, 102});
         }
 
-        void media({required bool visible, bool? poolsVisible}) {
+        Future<void> media({required bool visible, bool? poolsVisible}) async {
           final visiblePools = poolsVisible ?? visible;
-          final unavailable = find.byType(BookmarkUnavailableIndicator);
-          expect(unavailable, findsOneWidget);
+          final count = find.byType(TimelineCountPopup);
+          expect(count, findsOneWidget);
+          final unavailable = find.byType(BookmarkUnavailableDetails);
+          if (visible) {
+            expect(tester.widget<TimelineCountPopup>(count).sections, isEmpty);
+          } else {
+            await tester.tap(count.hitTestable());
+            await harness.settle(tester);
+            expect(unavailable, findsOneWidget);
+            expect(
+              tester.widget<BookmarkUnavailableDetails>(unavailable).counts,
+              {Uri.parse(backend.config.url).host: 1},
+            );
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+            await harness.settle(tester);
+          }
+          expect(unavailable, findsNothing);
           expect(
-            tester.widget<BookmarkUnavailableIndicator>(unavailable).counts,
-            visible ? isEmpty : {Uri.parse(backend.config.url).host: 1},
-          );
-          expect(
-            find.byKey(const ValueKey('bookmark-unavailable-button')),
-            visible ? findsNothing : findsOneWidget,
+            ModalRoute.isCurrentOf(
+              tester.element(find.byType(BookmarkGroupBrowserPage)),
+            ),
+            isTrue,
           );
           expect(postTile(101), visible ? findsOneWidget : findsNothing);
           expect(
@@ -329,17 +343,17 @@ void main() {
         }
 
         await setProfiles([]);
-        media(visible: false);
+        await media(visible: false);
         if (hinted) {
           await setProfiles([backend.config]);
-          media(visible: true);
+          await media(visible: true);
           final otherAccount = BooruConfig.fromJson({
             ...backend.config.toJson(),
             'id': '00000000-0000-4000-8000-000000000002',
             'login': 'other-account',
           });
           await setProfiles([backend.config, otherAccount]);
-          media(visible: true);
+          await media(visible: true);
           final captured = container
               .read(
                 contentAccessForOriginProvider(
@@ -356,7 +370,7 @@ void main() {
           await harness.settle(tester);
           // Fresh Post and Pool reads use the compatible replacement; the
           // captured actor above remains revoked.
-          media(visible: true);
+          await media(visible: true);
           expect(
             find.byWidgetPredicate(
               (widget) =>
@@ -366,31 +380,31 @@ void main() {
             findsOneWidget,
           );
           await setProfiles([]);
-          media(visible: false);
+          await media(visible: false);
           final wrongPath = BooruConfig.fromJson({
             ...backend.config.toJson(),
             'url': '${backend.config.url}other',
           });
           await setProfiles([wrongPath]);
-          media(visible: false);
+          await media(visible: false);
           final wrongEngine = BooruConfig.fromJson({
             ...backend.config.toJson(),
             'booruId': BooruType.gelbooru.id,
             'booruIdHint': BooruType.gelbooru.id,
           });
           await setProfiles([wrongEngine]);
-          media(visible: false);
+          await media(visible: false);
         } else {
           final second = BooruConfig.fromJson({
             ...backend.config.toJson(),
             'id': '00000000-0000-4000-8000-000000000002',
           });
           await setProfiles([backend.config, second]);
-          media(visible: true);
+          await media(visible: true);
           await setProfiles([backend.config]);
-          media(visible: true);
+          await media(visible: true);
           await setProfiles([]);
-          media(visible: false);
+          await media(visible: false);
         }
       },
     );

@@ -12,6 +12,7 @@ import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/configs/manage/widgets.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/search/search/src/pages/search_page.dart';
+import 'package:boorusama/core/search/search/src/widgets/raw_search_region.dart';
 import 'package:boorusama/core/search/search/src/widgets/search_controller.dart';
 import 'package:boorusama/core/search/search/src/widgets/search_page_scaffold.dart';
 import 'package:boorusama/core/search/suggestions/providers.dart';
@@ -119,7 +120,7 @@ void main() {
           expect(lookups, isEmpty);
           final previous = controller;
           final terms = controller.tagsController.rawTagsString;
-          await tester.tap(find.byIcon(Icons.more_vert));
+          await tester.tap(_searchEditorMenu);
           await _settle(tester);
           await tester.tap(
             find
@@ -171,7 +172,7 @@ void main() {
           expect(find.text('Results ${next.url}'), findsOneWidget);
           expect(find.byType(SearchPage), findsOneWidget);
           final requestCount = fetches.length;
-          await tester.tap(find.byIcon(Icons.more_vert));
+          await tester.tap(_searchEditorMenu);
           await _settle(tester);
           await tester.tap(
             find
@@ -206,10 +207,10 @@ void main() {
       addTearDown(harness.dispose);
       await harness.pump(tester, const Scaffold(body: SearchPage()));
       final controller = observed.last;
-      expect(find.byIcon(Icons.more_vert), findsNothing);
+      expect(_searchEditorMenu, findsNothing);
       controller.tagsController.addTag(TagSearchItem.fromString('cat'));
       await _settle(tester);
-      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.tap(_searchEditorMenu);
       await _settle(tester);
       expect(find.text('Clear Tags'), findsOneWidget);
       expect(find.text('Bulk Download'), findsOneWidget);
@@ -227,12 +228,12 @@ void main() {
       await _settle(tester);
       expect(identical(observed.last, controller), isTrue);
       expect(fetches, ['${testProfile.url}|cat|1']);
-      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.tap(_searchEditorMenu);
       await _settle(tester);
       await tester.tap(find.text('Clear Tags'));
       await _settle(tester);
       expect(controller.tagsController.tags, isEmpty);
-      expect(find.byIcon(Icons.more_vert), findsNothing);
+      expect(_searchEditorMenu, findsNothing);
     },
   );
 
@@ -266,7 +267,7 @@ void main() {
       );
       region.controller.tagsController.addTag(TagSearchItem.fromString('cat'));
       await _settle(tester);
-      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.tap(_searchEditorMenu);
       await _settle(tester);
       await tester.tap(
         find
@@ -342,3 +343,8 @@ Future<void> _settle(WidgetTester tester) async {
     );
   }
 }
+
+final _searchEditorMenu = find.descendant(
+  of: find.byType(RawSearchRegion),
+  matching: find.byIcon(Icons.more_vert),
+);

@@ -54,6 +54,10 @@ final hybooruPostRepoProvider =
                 .toList()
                 .toResult(
                   total: posts.total,
+                  // Every returned summary maps to a displayable post.
+                  exactResultCount: posts.posts.isNotEmpty || posts.total == 0
+                      ? posts.total
+                      : null,
                   pageSize: pageSize,
                   hasMore: switch ((posts.total, pageSize)) {
                     (final int total, final int stride) =>

@@ -40,6 +40,7 @@ class _LatestViewState extends ConsumerState<LatestView> {
   final _autoScrollController = AutoScrollController();
   final _selectedMostSearchedTag = ValueNotifier('');
   final _series = SearchSeriesIndex();
+  var _desktopQuery = SearchTagSet.empty();
   late final SelectedTagController selectedTagController;
 
   @override
@@ -75,12 +76,12 @@ class _LatestViewState extends ConsumerState<LatestView> {
       fetcher: (page) => TaskEither(() async {
         final desktop = context.isLargeScreen;
         final query = desktop
-            ? selectedTagController.rawTagsString
+            ? _desktopQuery.rawTagsString
             : _selectedMostSearchedTag.value;
         final result =
             await (desktop
                     ? postRepo.getPostsFromController(
-                        selectedTagController.tagSet,
+                        _desktopQuery,
                         page,
                       )
                     : postRepo.getPosts(
@@ -103,6 +104,7 @@ class _LatestViewState extends ConsumerState<LatestView> {
           selectedTagController: selectedTagController,
           selectedTagString: selectedTagString,
           onSearch: () {
+            _desktopQuery = selectedTagController.tagSet.clone();
             controller.refresh();
           },
         ),
@@ -116,6 +118,15 @@ class _LatestViewState extends ConsumerState<LatestView> {
                 builder: (context, query, _) => PostGrid<Post>(
                   controller: controller,
                   scrollController: _autoScrollController,
+                  showHeaderWhileRefreshing: true,
+                  header: BrowseGridHeader(
+                    selectedTags: selectedTagString,
+                    controller: controller,
+                    useCachedCount: context.isLargeScreen,
+                    appliedSearchTags: context.isLargeScreen
+                        ? _desktopQuery.rawTags
+                        : const [],
+                  ),
                   gridBuilder: (context, itemBuilder) => SearchSeriesGrid(
                     controller: controller,
                     config: config,
@@ -137,11 +148,6 @@ class _LatestViewState extends ConsumerState<LatestView> {
                     ?leadingHeader,
                     const SliverAppAnnouncementBanner(),
                     const SliverUnreadMailsBanner(),
-                    if (context.isLargeScreen)
-                      SliverResultHeader(
-                        selectedTagString: selectedTagString,
-                        controller: controller,
-                      ),
                     if (!context.isLargeScreen)
                       SliverToBoxAdapter(
                         child: ValueListenableBuilder<String>(

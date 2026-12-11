@@ -82,11 +82,6 @@ class _MobileHomePageScaffoldState
           final headers = <Widget>[
             ?leadingHeader,
             const SliverAppAnnouncementBanner(),
-            if (largeScreen && controller != null)
-              SliverResultHeader(
-                selectedTagString: selectedTagString,
-                controller: controller,
-              ),
           ];
           return Column(
             children: [
@@ -100,7 +95,16 @@ class _MobileHomePageScaffoldState
                           headers,
                         ),
                       )
-                    : PostGrid(controller: controller, sliverHeaders: headers),
+                    : PostGrid(
+                        controller: controller,
+                        sliverHeaders: headers,
+                        showHeaderWhileRefreshing: true,
+                        header: BrowseGridHeader(
+                          selectedTags: selectedTagString,
+                          controller: controller,
+                          useCachedCount: largeScreen,
+                        ),
+                      ),
               ),
               if (searchBarPosition == SearchBarPosition.bottom && !largeScreen)
                 Consumer(

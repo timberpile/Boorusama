@@ -1,5 +1,6 @@
 import '../../../../boorus/booru/types.dart';
 import '../../../../posts/filter/src/types/post_media_filter.dart';
+import '../../../../posts/filter/src/widgets/media_filter_view.dart';
 import '../../../options/media_format_catalog.dart';
 
 import 'dart:math';
@@ -133,35 +134,36 @@ class _CachedFeedFilterBarState extends ConsumerState<CachedFeedFilterBar> {
   String _sortLabel(CachedTopicFeedSort value) =>
       bookmarkSortLabel(context, _bookmarkSort(value));
 
-  List<StoredPostSnapshot>? _formatSnapshots;
+  List<StoredPostSnapshot>? _metadataSnapshots;
   Set<OriginalMediaFormat>? _availableFormats;
 
-  Set<OriginalMediaFormat>? _feedFormats() {
+  void _updateSnapshotMetadata() {
     final snapshots = widget.snapshots;
-    if (identical(_formatSnapshots, snapshots)) return _availableFormats;
-    _formatSnapshots = snapshots;
-    return _availableFormats = snapshots.isEmpty
+    if (identical(_metadataSnapshots, snapshots)) return;
+    final sourceTypes = <int>{};
+    final storedFormats = <OriginalMediaFormat>{};
+    for (final snapshot in snapshots) {
+      sourceTypes.add(snapshot.origin.booruTypeId);
+      if (snapshot.common['detailFacts'] case {
+        'originalFormat': final String extension,
+      }) {
+        final format = OriginalMediaFormat.fromExtension(extension);
+        if (format != null) storedFormats.add(format);
+      }
+    }
+    _availableFormats = snapshots.isEmpty
         ? null
         : {
-            for (final source in {
-              for (final post in snapshots) post.origin.booruTypeId,
-            })
+            for (final source in sourceTypes)
               ...mediaFormatsFor(BooruType.fromLegacyId(source)),
-            for (final post in snapshots)
-              if (post.common['detailFacts'] case {
-                'originalFormat': final String extension,
-              })
-                ?OriginalMediaFormat.fromExtension(extension),
+            ...storedFormats,
           };
+    _metadataSnapshots = snapshots;
   }
-
-  Widget _loadedPostCount(int count) => Text(
-    context.t.posts.counter(n: count),
-    style: Theme.of(context).textTheme.titleLarge,
-  );
 
   @override
   Widget build(BuildContext context) {
+    _updateSnapshotMetadata();
     final strings = context.t.following_topics;
     final index = ref.watch(
       cachedFeedTagIndexProvider((
@@ -171,6 +173,9 @@ class _CachedFeedFilterBarState extends ConsumerState<CachedFeedFilterBar> {
     );
     final colorScheme = Kurumi.themeOf(context).colorScheme;
     final postController = PostScope.maybeOf<Post>(context);
+    final localMedia =
+        MediaFilterScope.maybeOf(context)?.localFilter ??
+        const PostMediaFilter();
     final availableHosts = cachedTopicFeedSourceHosts(widget.snapshots);
     final showSource =
         availableHosts.length > 1 ||
@@ -373,18 +378,29 @@ class _CachedFeedFilterBarState extends ConsumerState<CachedFeedFilterBar> {
                     ? null
                     : PostGridConfigIconButton(postController: postController),
                 children: [
-                  if (postController case final controller?)
-                    ListenableBuilder(
-                      listenable: controller,
-                      builder: (_, _) => _loadedPostCount(
-                        controller.hasLocalMediaFilter
-                            ? controller.visibleCount
-                            : controller.total,
-                      ),
+                  if (postController == null)
+                    TimelineCountPopup(
+                      count: widget.snapshots.isEmpty ? 0 : null,
                     )
                   else
-                    _loadedPostCount(widget.snapshots.length),
-                  const SizedBox(width: 12),
+                    ListenableBuilder(
+                      listenable: postController,
+                      builder: (context, _) {
+                        final ready =
+                            postController.hasLoadedPage &&
+                            postController.projectsMediaFilter(localMedia);
+                        return PostGridCountPopup(
+                          controller: postController,
+                          count: ready ? postController.visibleCount : null,
+                          loading:
+                              !ready && postController.errors.value == null,
+                        );
+                      },
+                    ),
+                  const SizedBox(
+                    height: 24,
+                    child: VerticalDivider(width: 12, thickness: 1),
+                  ),
                   if (showSource) ...[
                     BookmarkOptionSelector<String?>(
                       label: _sourceHost ?? context.t.bookmark.groups.all,
@@ -424,7 +440,7 @@ class _CachedFeedFilterBarState extends ConsumerState<CachedFeedFilterBar> {
                       _publish();
                     }),
                   ),
-                  MediaTimelineControls(availableFormats: _feedFormats()),
+                  MediaTimelineControls(availableFormats: _availableFormats),
                   if (_published.isActive)
                     Semantics(
                       key: const ValueKey('cached-feed-scope'),

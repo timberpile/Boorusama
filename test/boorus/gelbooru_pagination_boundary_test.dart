@@ -37,6 +37,8 @@ void main() {
   test('an empty filtered page retains source continuation', () async {
     final result = await _Client(25).getPostResults([], 1, limit: 10);
     expect(result.posts, isEmpty);
+    expect(result.total, 25);
+    expect(result.exactResultCount, isNull);
     expect(result.hasMore, isTrue);
   });
 
@@ -46,9 +48,18 @@ void main() {
     expect(result.rawPostCount, 0);
   });
 
-  test('zero total is terminal despite a larger cap', () async {
-    final result = await _Client(0).getPostResults([], 1, limit: 10);
-    expect(result.hasMore, isFalse);
+  test('a completed source page can prove zero displayable posts', () async {
+    for (final cursors in [null, GelbooruPageCursors()]) {
+      for (final total in [0, 1]) {
+        final result = await _Client(
+          total,
+          rawIds: [if (total == 1) 101],
+        ).getPostResults([], 1, limit: 10, cursors: cursors);
+        expect(result.total, total);
+        expect(result.exactResultCount, 0);
+        expect(result.hasMore, isFalse);
+      }
+    }
   });
 
   test(
@@ -61,16 +72,22 @@ void main() {
 }
 
 class _Client extends gel.GelbooruClient {
-  _Client(this.count) : super(baseUrl: 'https://example.invalid/');
+  _Client(this.count, {this.rawIds = const []})
+    : super(baseUrl: 'https://example.invalid/');
   final int? count;
+  final List<int?> rawIds;
 
   @override
   Future<gel.GelbooruPosts> getPosts({
     int? page,
     int? limit,
     List<String>? tags,
-  }) async =>
-      (posts: <gel.PostDto>[], count: count, lastId: null, rawIds: <int?>[]);
+  }) async => (
+    posts: <gel.PostDto>[],
+    count: count,
+    lastId: rawIds.lastOrNull,
+    rawIds: rawIds,
+  );
 }
 
 class _GatedClient extends gel.GelbooruClient {

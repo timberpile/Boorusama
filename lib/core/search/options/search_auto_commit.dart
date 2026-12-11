@@ -6,12 +6,14 @@ class SearchAutoCommit {
     required this.readApplied,
     required this.commit,
     required this.schedule,
+    this.onUnchanged,
   });
 
   final String Function() readQuery;
   final String Function() readApplied;
   final void Function() commit;
   final void Function(void Function()) schedule;
+  final void Function()? onUnchanged;
   var _pending = false;
   var _disposed = false;
 
@@ -20,7 +22,12 @@ class SearchAutoCommit {
     _pending = true;
     schedule(() {
       _pending = false;
-      if (!_disposed && readQuery() != readApplied()) commit();
+      if (_disposed) return;
+      if (readQuery() != readApplied()) {
+        commit();
+      } else {
+        onUnchanged?.call();
+      }
     });
   }
 

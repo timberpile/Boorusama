@@ -70,6 +70,7 @@ class RawPostGrid<T extends Post> extends StatefulWidget {
     this.refreshAtStart = true,
     this.enablePullToRefresh = true,
     this.showLoadMoreButton = true,
+    this.showHeaderWhileRefreshing = false,
     this.safeArea = true,
     this.options = const PostGridOptions(),
   });
@@ -82,6 +83,7 @@ class RawPostGrid<T extends Post> extends StatefulWidget {
   final bool refreshAtStart;
   final bool enablePullToRefresh;
   final bool showLoadMoreButton;
+  final bool showHeaderWhileRefreshing;
   final bool safeArea;
 
   final Widget? footer;
@@ -342,7 +344,9 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                           ValueListenableBuilder(
                             valueListenable: controller.refreshingNotifier,
                             builder: (_, refreshing, child) =>
-                                refreshing && !controller.replacingQuery
+                                refreshing &&
+                                    !widget.showHeaderWhileRefreshing &&
+                                    !controller.replacingQuery
                                 ? const SliverSizedBox.shrink()
                                 : child!,
                             child: Consumer(

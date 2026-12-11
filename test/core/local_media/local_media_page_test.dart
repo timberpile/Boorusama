@@ -44,12 +44,18 @@ import 'package:boorusama/core/tags/tag/types.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/default_image_grid_item.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_grid_config_icon_button.dart';
+import 'package:boorusama/core/posts/listing/src/widgets/post_grid.dart';
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
+import 'package:boorusama/core/posts/filter/src/widgets/media_filter_view.dart';
 import 'package:boorusama/core/widgets/multi_select_button.dart';
 import 'package:boorusama/core/widgets/multi_selection_action_bar.dart';
 import 'package:extended_image/src/image/raw_image.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/semantics.dart' show SemanticsNode;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 import 'package:selection_mode/selection_mode.dart';
@@ -1173,6 +1179,220 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Local Media toolbar keeps exact totals and fixed overflow', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync('local-media-counts');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final library = (await tester.runAsync(() async {
+      final library = await LocalMediaLibrary.open(directory);
+      final budget = LocalMediaImportBudget();
+      for (var index = 0; index < 68; index++) {
+        await library.import(
+          Stream.value(
+            Uint8List.fromList(
+              index == 1
+                  ? [...'GIF89a'.codeUnits, index]
+                  : [...lowerPng, index],
+            ),
+          ),
+          inspect: (_, _) async => (width: 1, height: 3, durationMs: null),
+          cancellation: LocalMediaCancellation(),
+          budget: budget,
+          tags: [
+            if (index.isEven) (name: 'even', category: 'general'),
+          ],
+        );
+      }
+      return library;
+    }))!;
+    addTearDown(library.close);
+    final semantics = tester.ensureSemantics();
+    final harness = await HeadlessAppHarness.mount(
+      tester,
+      viewportSize: const Size(320, 640),
+      additionalOverrides: [
+        localMediaAvailableProvider.overrideWithValue(true),
+        localMediaLibraryProvider.overrideWith((_) => library),
+      ],
+    );
+    final picker = find.byTooltip('Choose a Profile').hitTestable();
+    await harness.pumpUntilFound(tester, picker);
+    await tester.tap(picker);
+    await harness.settle(tester);
+    await tester.tap(find.text('Local Media').hitTestable());
+    final toolbar = find.byKey(const ValueKey('local-media-timeline-toolbar'));
+    await harness.pumpUntilFound(tester, toolbar);
+    await harness.settle(tester);
+    final overflow = find.descendant(
+      of: toolbar,
+      matching: find.byIcon(Icons.more_vert),
+    );
+    final bounds = tester.getRect(toolbar);
+    final overflowBounds = tester.getRect(overflow);
+    expect(find.text('68 posts'), findsOneWidget);
+    final controller = tester
+        .widget<PostGrid<Post>>(find.bySubtype<PostGrid<Post>>().hitTestable())
+        .controller;
+    expect(controller.allItems, hasLength(60));
+    expect(
+      bounds.height,
+      tester
+          .getSize(
+            find.descendant(
+              of: toolbar,
+              matching: find.byType(KurumiPopupMenuButton),
+            ),
+          )
+          .height,
+    );
+    final overflowMenu = find.widgetWithText(KurumiPopupMenuItem, 'Select');
+    await tester.tap(overflow);
+    await harness.settle(tester);
+    expect(overflowMenu.hitTestable(), findsOneWidget);
+    await tester.tapAt(const Offset(20, 350));
+    await harness.settle(tester);
+    expect(overflowMenu, findsNothing);
+    Focus.of(tester.element(overflow)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    expect(overflowMenu.hitTestable(), findsOneWidget);
+    await tester.tapAt(const Offset(20, 350));
+    await harness.settle(tester);
+
+    final search = tester
+        .widget<RawSearchPageScaffold<Post>>(
+          find.bySubtype<RawSearchPageScaffold<Post>>(),
+        )
+        .controller;
+    search.skipToResultWithTag('even');
+    await harness.settle(tester);
+    expect(
+      find.bySemanticsLabel('34 matches out of 68 in scope'),
+      findsOneWidget,
+    );
+    expect(tester.getSize(toolbar).height, bounds.height);
+    expect(tester.getRect(overflow).right, overflowBounds.right);
+
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await harness.settle(tester);
+    expect(tester.getSize(toolbar).height, bounds.height);
+    expect(find.text('34 posts'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel('34 matches out of 68 in scope'),
+      findsOneWidget,
+    );
+    const exactCount = '34 matches out of 68 in scope';
+    final fullCount = find.text(exactCount);
+    expect(fullCount, findsNothing);
+    _expectOneExposedCount(tester, exactCount);
+    Focus.of(tester.element(overflow)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await harness.settle(tester);
+    expect(fullCount, findsOneWidget);
+    _expectOneExposedCount(tester, exactCount);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await harness.settle(tester);
+    expect(fullCount, findsNothing);
+    _expectOneExposedCount(tester, exactCount);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    expect(fullCount, findsOneWidget);
+    _expectOneExposedCount(tester, exactCount);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await harness.settle(tester);
+    expect(fullCount, findsNothing);
+    _expectOneExposedCount(tester, exactCount);
+    expect(Focus.of(tester.element(overflow)).hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await harness.settle(tester);
+    expect(overflowMenu.hitTestable(), findsOneWidget);
+    expect(fullCount, findsNothing);
+    await tester.tapAt(tester.getCenter(toolbar));
+    await harness.settle(tester);
+    expect(overflowMenu, findsNothing);
+    await tester.longPress(find.text('34 posts'));
+    await tester.pumpAndSettle();
+    expect(fullCount, findsOneWidget);
+    await tester.tapAt(tester.getCenter(toolbar));
+    await harness.settle(tester);
+    expect(fullCount, findsNothing);
+    expect(tester.getSize(toolbar).height, bounds.height);
+    tester.platformDispatcher.clearTextScaleFactorTestValue();
+    await harness.settle(tester);
+
+    search.skipToResultWithTag('no_matching_tag');
+    await harness.settle(tester);
+    expect(toolbar, findsNothing);
+    expect(
+      find.byTooltip('0 matches out of 68 in scope'),
+      findsOneWidget,
+    );
+
+    search.tagsController.clear();
+    search.commitSelection();
+    await harness.settle(tester);
+    final filter = MediaFilterScope.maybeOf(tester.element(toolbar))!;
+    filter.change((_) => const PostMediaFilter(minimumSeconds: 1));
+    await harness.settle(tester);
+    expect(find.text('0 loaded'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(
+        '0 loaded. Complete matching count unavailable. 68 in scope.',
+      ),
+      findsOneWidget,
+    );
+    filter.change((_) => const PostMediaFilter());
+    await harness.settle(tester);
+    final newest = library.list(limit: 1).single.reference;
+    await tester.runAsync(() => library.delete(newest));
+    await harness.settle(tester);
+    expect(find.text('67 posts'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    try {
+      await tester.runAsync(() => ensureI18nInitialized('de-DE'));
+      tester.view.physicalSize = const Size(240, 640);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      await harness.settle(tester);
+      final viewport = find.descendant(
+        of: toolbar,
+        matching: find.byType(SingleChildScrollView),
+      );
+      final menuBounds = tester.getRect(overflow);
+      final position = tester
+          .state<ScrollableState>(
+            find.descendant(
+              of: viewport,
+              matching: find.byType(Scrollable),
+            ),
+          )
+          .position;
+      if (position.extentAfter > 0.1) {
+        await tester.drag(viewport, const Offset(-180, 0));
+        await harness.settle(tester);
+      }
+      expect(position.extentAfter, closeTo(0, 0.1));
+      final detail = find.bySemanticsLabel('67 Beiträge');
+      final count = find.descendant(of: detail, matching: find.byType(Text));
+      final visible = tester.getRect(count);
+      final aperture = tester.getRect(viewport);
+      expect(visible.left, greaterThanOrEqualTo(aperture.left));
+      expect(visible.right, lessThanOrEqualTo(aperture.right));
+      expect(tester.widget<Text>(count).data, '67');
+      expect(find.bySemanticsLabel('67 Beiträge'), findsOneWidget);
+      expect(tester.getRect(overflow), menuBounds);
+      expect(tester.getSize(toolbar).height, bounds.height);
+    } finally {
+      semantics.dispose();
+      await tester.runAsync(() => ensureI18nInitialized('en-US'));
+    }
+  });
+
   test(
     'import progress counts processed files against the prepared total',
     () async {
@@ -1212,6 +1432,25 @@ void main() {
       expect(result.duplicates, 1);
     },
   );
+}
+
+void _expectOneExposedCount(WidgetTester tester, String message) {
+  final exact = RegExp(RegExp.escape(message));
+  var appearances = 0;
+  bool visit(SemanticsNode node) {
+    final data = node.getSemanticsData();
+    if (data.flagsCollection.isHidden) return true;
+    if (node.attached && !node.isMergedIntoParent && !node.isInvisible) {
+      appearances += exact.allMatches(data.label).length;
+      appearances += exact.allMatches(data.tooltip).length;
+    }
+    node.visitChildren(visit);
+    return true;
+  }
+
+  final owner = tester.binding.renderViews.single.owner!.semanticsOwner!;
+  visit(owner.rootSemanticsNode!);
+  expect(appearances, 1, reason: 'Visible attached semantics for $message');
 }
 
 class _ImportAndroid extends LocalMediaAndroid {

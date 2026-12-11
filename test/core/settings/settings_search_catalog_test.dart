@@ -41,6 +41,10 @@ void main() {
           searchSettings(catalog, 'Keep Bookmark Picker Open').single.id,
           'appearance.keep_bookmark_picker_open',
         );
+        expect(
+          catalog.any((item) => item.id == 'appearance.show_bookmark_count'),
+          isFalse,
+        );
         final relatedLabel = locale == 'de-DE'
             ? 'Verwandte Beiträge gruppieren'
             : 'Group Related Posts';

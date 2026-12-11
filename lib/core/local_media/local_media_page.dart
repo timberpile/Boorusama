@@ -3,6 +3,7 @@ import '../posts/filter/src/types/post_media_filter.dart';
 import '../posts/filter/src/widgets/media_filter_view.dart';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:foundation/foundation.dart';
@@ -24,6 +25,7 @@ import '../posts/listing/src/widgets/post_grid.dart';
 import '../posts/filter/src/providers/original_gif_timing.dart';
 import '../posts/listing/src/widgets/post_grid_controller.dart';
 import '../posts/listing/src/widgets/post_grid_config_icon_button.dart';
+import '../posts/listing/src/widgets/timeline_count.dart';
 import '../posts/post/types.dart';
 import '../router.dart';
 import '../search/options/providers.dart';
@@ -232,6 +234,9 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
     exitOnDeselectAll: true,
   );
   final _scroll = AutoScrollController();
+  int? _scopeCount;
+  (String, PostMediaFilter)? _countInputs;
+  int? _matchingCount;
 
   @override
   void initState() {
@@ -350,13 +355,33 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
   }
 
   void _libraryChanged() {
-    setState(() {});
+    setState(() {
+      _scopeCount = null;
+      _countInputs = null;
+    });
     unawaited(_controller.refresh());
   }
 
   void _appliedQueryChanged() {
     if (_scroll.hasClients) _scroll.jumpTo(0);
     unawaited(_controller.refresh());
+  }
+
+  ({int? matches, int? scope}) _counts(String query, PostMediaFilter filter) {
+    final inputs = (query, filter);
+    if (_countInputs != inputs) {
+      _countInputs = inputs;
+      try {
+        _scopeCount ??= widget.library.countMatching();
+        _matchingCount = query.isEmpty && !filter.isActive
+            ? _scopeCount
+            : widget.library.countMatching(query: query, mediaFilter: filter);
+      } catch (_) {
+        // A failed ancillary count must not hide otherwise readable cards.
+        _matchingCount = null;
+      }
+    }
+    return (matches: _matchingCount, scope: _scopeCount);
   }
 
   @override
@@ -483,6 +508,9 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
   ) {
     final t = context.t.local_media;
     final lookupProfiles = ref.watch(orderedProfileConfigsProvider);
+    final mediaFilter =
+        MediaFilterScope.maybeOf(context)?.localFilter ??
+        const PostMediaFilter();
     return PostGrid<Post>(
       controller: _controller,
       scrollController: _scroll,
@@ -497,28 +525,74 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
         SliverToBoxAdapter(child: searchHeader),
         SliverToBoxAdapter(
           child: ListenableBuilder(
-            listenable: _controller,
-            builder: (context, _) => Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                if (_controller.hasLocalMediaFilter)
-                  Padding(
-                    padding: const EdgeInsetsDirectional.only(start: 8),
-                    child: Text(
+            listenable: Listenable.merge([_controller, _selection]),
+            builder: (context, _) {
+              final overflowVisible =
+                  !_selection.isActive && _controller.visibleCount > 0;
+              if (!overflowVisible && !_controller.hasLocalMediaFilter) {
+                // This row already has zero height when there are no controls.
+                // The existing empty state carries the count in this case.
+                return const SizedBox.shrink();
+              }
+              final loading =
+                  _controller.refreshing || query != _search.tagString.value;
+              final ready = !loading && _controller.hasLoadedPage;
+              final counts = ready ? _counts(query, mediaFilter) : null;
+              final labelHeight = _controller.hasLocalMediaFilter
+                  ? timelineLineHeight(
+                      context,
                       context.t.posts.counter(n: _controller.visibleCount),
+                    )
+                  : 0.0;
+              // The existing overflow uses the ambient icon and 6dp padding.
+              final overflowHeight = overflowVisible
+                  ? (IconTheme.of(context).size ?? 24) + 12
+                  : 0;
+              final height = labelHeight > overflowHeight
+                  ? labelHeight
+                  : overflowHeight;
+              const countPadding = EdgeInsetsDirectional.only(start: 8);
+              return Row(
+                key: const ValueKey('local-media-timeline-toolbar'),
+                children: [
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) => SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: countPadding,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minHeight: labelHeight),
+                          child: Center(
+                            child: TimelineCount(
+                              matches: counts?.matches,
+                              scope: counts?.scope,
+                              loaded: ready && counts?.matches == null
+                                  ? _controller.visibleCount
+                                  : null,
+                              loading: loading,
+                              maxLineBlockHeight: height.toDouble(),
+                              maxLineWidth: math.max<double>(
+                                0,
+                                constraints.maxWidth - countPadding.horizontal,
+                              ),
+                              countLabel: (count) =>
+                                  context.t.posts.counter(n: count),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                  )
-                else
-                  const SizedBox.shrink(),
-                CurrentBooruConfigScope(
-                  config: BooruConfig.empty,
-                  child: PostGridConfigIconButton<Post>(
-                    postController: _controller,
-                    showBlacklist: false,
                   ),
-                ),
-              ],
-            ),
+                  CurrentBooruConfigScope(
+                    config: BooruConfig.empty,
+                    child: PostGridConfigIconButton<Post>(
+                      postController: _controller,
+                      showBlacklist: false,
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ],
@@ -589,14 +663,36 @@ class _LocalMediaGridState extends ConsumerState<_LocalMediaGrid> {
       gridBuilder: (_, itemBuilder) => PostGridSliver<Post>(
         postController: _controller,
         itemBuilder: itemBuilder,
-        emptyBuilder: (_) => Padding(
-          padding: const EdgeInsets.all(12),
-          child: Text(
-            query.isEmpty && !_controller.hasLocalMediaFilter
-                ? t.empty
-                : t.no_results,
-          ),
-        ),
+        emptyBuilder: (context) {
+          final label = query.isEmpty && !_controller.hasLocalMediaFilter
+              ? t.empty
+              : t.no_results;
+          final counts =
+              _controller.hasLoadedPage &&
+                  !_controller.refreshing &&
+                  query == _search.tagString.value
+              ? _counts(query, mediaFilter)
+              : null;
+          final text = Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(label),
+          );
+          if (_controller.hasLocalMediaFilter || counts?.matches != 0) {
+            return text;
+          }
+          // With zero results the unfiltered toolbar has no existing height.
+          final scope = counts?.scope;
+          final detail = scope == null || scope == 0
+              ? context.t.posts.counter(n: 0)
+              : context.t.posts.timeline_count.matches_in_scope(
+                  matches: '0',
+                  total: '$scope',
+                );
+          return Tooltip(
+            message: detail,
+            child: text,
+          );
+        },
       ),
       itemBuilder: (context, index, scroll, hero) => DefaultImageGridItem(
         index: index,

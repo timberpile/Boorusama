@@ -1,4 +1,4 @@
-import 'package:boorusama/core/posts/listing/src/widgets/post_list_configuration_header.dart';
+import 'package:boorusama/core/posts/listing/widgets.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/search/search/routes.dart';
 import 'package:boorusama/core/search/search/widgets.dart';
@@ -69,7 +69,7 @@ void main() {
             reason: 'toolbar=$toolbar editor=$editor',
           );
           expect(
-            find.byType(PostListConfigurationHeader).hitTestable(),
+            find.byType(TimelineCountPopup).hitTestable(),
             findsOneWidget,
           );
           final selection = SelectionMode.of(

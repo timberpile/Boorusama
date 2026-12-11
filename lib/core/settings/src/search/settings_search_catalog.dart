@@ -82,7 +82,6 @@ List<SettingsSearchItem> buildSettingsSearchCatalog(
     description: settings.performance.posts_per_page_explain,
   );
   add('appearance', 'show_scores', appearance.show_scores);
-  add('appearance', 'show_bookmark_count', appearance.show_bookmark_count);
   add(
     'appearance',
     'keep_bookmark_picker_open',

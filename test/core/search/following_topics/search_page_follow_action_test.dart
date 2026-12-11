@@ -1,3 +1,13 @@
+import 'dart:ui' show SemanticsAction;
+
+import 'package:flutter/services.dart';
+
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
+import 'package:boorusama/core/posts/filter/src/widgets/media_filter_view.dart';
+import 'package:boorusama/core/posts/listing/widgets.dart';
+
+import '../../../support/fakes/test_post.dart';
+
 import 'package:boorusama/core/tags/configs/providers.dart';
 import 'package:boorusama/core/tags/configs/src/tag_info.dart';
 
@@ -13,9 +23,13 @@ import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/errors/types.dart';
 import 'package:boorusama/core/posts/count/providers.dart';
 import 'package:boorusama/core/posts/count/src/post_count_repository.dart';
+import 'package:boorusama/core/posts/links/boorusama_link_file.dart';
+import 'package:boorusama/core/posts/links/boorusama_search_link.dart';
+import 'package:boorusama/core/posts/links/share_search_link_button.dart';
+import 'package:boorusama/core/posts/shares/src/share_action_adapter.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/posts/listing/providers.dart';
-import 'package:boorusama/core/posts/links/share_search_link_button.dart';
 import 'package:boorusama/core/search/search/src/routes/params.dart';
 import 'package:boorusama/core/search/search/src/widgets/search_controller.dart';
 import 'package:boorusama/core/search/search/src/widgets/search_page_scaffold.dart';
@@ -43,7 +57,13 @@ import '../../../support/fakes/memory_app_file_system.dart';
 
 void main() {
   var config = BooruConfig.empty;
-  var searchResultCount = 0;
+  int? searchResultCount = 0;
+  int? exactSearchResultCount;
+  int? rawSearchPostCount;
+  var resultFetches = 0;
+  late List<Post> searchPosts;
+  Future<Either<BooruError, PostResult<Post>>> Function(String)? postResponse;
+  late List<String> countQueries;
   var snapshotCalls = 0;
   const query = 'cat  rating:safe';
   late _FailingBox box;
@@ -58,11 +78,23 @@ void main() {
     bool supported = true,
     BooruType? booruType,
     int? endpointCount,
-    Future<int?> Function()? countFetcher,
-    int resultCount = 0,
+    int? resultCount = 0,
+    int? exactResultCount,
+    int? rawPostCount,
+    List<Post> posts = const [],
+    Set<String> blacklist = const {},
+    ShareActionAdapter? shareAdapter,
+    Future<Either<BooruError, PostResult<Post>>> Function(String)?
+    resultByQuery,
     bool showListConfiguration = true,
   }) async {
     searchResultCount = resultCount;
+    exactSearchResultCount = exactResultCount;
+    rawSearchPostCount = rawPostCount;
+    resultFetches = 0;
+    searchPosts = posts;
+    postResponse = resultByQuery;
+    countQueries = [];
     final template = switch (booruType) {
       final type? => BooruConfig.defaultConfig(
         booruType: type,
@@ -105,21 +137,25 @@ void main() {
           () => SettingsNotifier(Settings.defaultSettings),
         ),
         appFileSystemProvider.overrideWithValue(MemoryAppFileSystem()),
+        if (shareAdapter != null)
+          searchLinkShareAdapterProvider.overrideWithValue(shareAdapter),
         imageListingSettingsProvider.overrideWithValue(
           Settings.defaultSettings.listing.copyWith(
             showPostListConfigHeader: showListConfiguration,
           ),
         ),
         booruEngineRegistryProvider.overrideWithValue(BooruEngineRegistry()),
-        if (endpointCount != null || countFetcher != null)
+        if (endpointCount != null)
           postCountRepoProvider.overrideWith(
             (ref, _) => PostCountRepositoryBuilder(
-              countTags: (_) =>
-                  countFetcher?.call() ?? Future.value(endpointCount),
+              countTags: (tags) async {
+                countQueries.add(tags.join(' '));
+                return endpointCount;
+              },
             ),
           ),
         analyticsProvider.overrideWith((ref) => null),
-        blacklistTagsProvider.overrideWith((ref, config) => {}),
+        blacklistTagsProvider.overrideWith((ref, config) => blacklist),
         blacklistTagEntriesProvider.overrideWith((ref, config) => {}),
         booruConfigProvider.overrideWith(
           () => BooruConfigNotifier(initialConfigs: [config]),
@@ -170,9 +206,22 @@ void main() {
             home: Scaffold(
               body: SearchPageScaffold<Post>(
                 params: const SearchParams(),
-                fetcher: (_, _) => TaskEither.of(
-                  PostResult(posts: const <Post>[], total: searchResultCount),
-                ),
+                fetcher: (_, tags) => TaskEither(() {
+                  resultFetches++;
+                  return postResponse?.call(tags.rawTagsString) ??
+                      Future.value(
+                        Either.of(
+                          PostResult(
+                            posts: searchPosts,
+                            total: searchResultCount,
+                            exactResultCount: exactSearchResultCount,
+                            rawPostCount: rawSearchPostCount,
+                            hasMore: false,
+                          ),
+                        ),
+                      );
+                }),
+                itemBuilder: (_, index, _, _, _) => Text('Post $index'),
                 landingViewBuilder: (_) => const SizedBox.shrink(),
                 searchRegionBuilder: (posts, value) {
                   postController = posts;
@@ -205,91 +254,346 @@ void main() {
     (width: 320.0, textScale: 2.0),
     (width: 240.0, textScale: 2.0),
   ];
-  final countSources = [
-    (type: BooruType.danbooru, source: 'endpoint', endpointCount: 12345),
-    (type: BooruType.gelbooru, source: 'search', endpointCount: null),
-  ];
-  for (final source in countSources) {
-    for (final layout in layouts) {
-      testWidgets(
-        'keeps the ${source.source} result count and search actions on one row at ${layout.width} width and ${layout.textScale}x text',
-        (tester) async {
-          await tester.binding.setSurfaceSize(Size(layout.width, 900));
-          addTearDown(() => tester.binding.setSurfaceSize(null));
-          await initialize(
-            booruType: source.type,
-            endpointCount: source.endpointCount,
-            resultCount: 12345,
-            showListConfiguration: false,
-          );
-          await pump(tester, textScale: layout.textScale);
-          await load(tester);
-          await tester.runAsync(() async {});
-          await tester.pump();
-          final count = find.text('12345 Results');
-          final topic = find.byTooltip('Follow');
-          final share = find.byType(SearchLinkShareMenu);
-          expect(count, findsOneWidget);
-          expect(topic, findsOneWidget);
-          expect(share, findsOneWidget);
-          final countBounds = tester.getRect(count);
-          final pinBounds = tester.getRect(topic);
+  for (final layout in layouts) {
+    testWidgets(
+      'keeps known counts and Search actions on one row at ${layout.width} / ${layout.textScale}x',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(layout.width, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await initialize(
+          booruType: BooruType.hybooru,
+          resultCount: 1200,
+          exactResultCount: 1200,
+          rawPostCount: 200,
+          posts: [for (var i = 1; i <= 199; i++) TestPost(id: i)],
+          showListConfiguration: false,
+        );
+        await pump(tester, textScale: layout.textScale);
+        await load(tester);
+        final semantics = tester.ensureSemantics();
+        final count = find.byType(TimelineCountPopup);
+        final countText = find.descendant(
+          of: count,
+          matching: find.byType(Text),
+        );
+        final topic = find.byTooltip('Follow');
+        final wide = layout.width >= 600;
+        final last = find.byTooltip(wide ? 'Timeline settings' : 'More');
+        final share = find.byTooltip('Share');
+        expect(count.hitTestable(), findsOneWidget);
+        expect(topic.hitTestable(), findsOneWidget);
+        expect(last.hitTestable(), findsOneWidget);
+        expect(share, wide ? findsOneWidget : findsNothing);
+        expect(tester.widget<TimelineCountPopup>(count).count, 1200);
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel('1,200 Posts'))
+              .getSemanticsData()
+              .hasAction(SemanticsAction.tap),
+          isTrue,
+        );
+        final primaryText = tester.widget<Text>(countText).data;
+        expect(primaryText, anyOf('1,200 Posts', '1,200', '1200', '—'));
+        expect(tester.widget<Text>(countText).style, isNull);
+        final countBounds = tester.getRect(count);
+        final followBounds = tester.getRect(topic);
+        final overflowBounds = tester.getRect(last);
+        expect(countBounds.center.dy, closeTo(followBounds.center.dy, 1));
+        expect(countBounds.right, lessThanOrEqualTo(followBounds.left));
+        expect(followBounds.right, lessThanOrEqualTo(overflowBounds.left));
+        expect(overflowBounds.right, lessThanOrEqualTo(layout.width));
+        if (wide) {
           final shareBounds = tester.getRect(share);
-          expect(countBounds.center.dy, closeTo(pinBounds.center.dy, 1));
-          expect(countBounds.right, lessThanOrEqualTo(pinBounds.left));
-          expect(countBounds.right, lessThanOrEqualTo(shareBounds.left));
-          expect(shareBounds.right, lessThanOrEqualTo(pinBounds.left));
-          expect(shareBounds.center.dy, closeTo(pinBounds.center.dy, 1));
-          expect(pinBounds.right, lessThanOrEqualTo(layout.width));
-          expect(tester.takeException(), isNull);
-        },
-      );
-    }
+          expect(followBounds.right, lessThanOrEqualTo(shareBounds.left));
+          expect(shareBounds.right, lessThanOrEqualTo(overflowBounds.left));
+        }
+        final row = find.byType(PostListConfigurationHeader);
+        final rowHeight = tester.getSize(row).height;
+        final compactKeyboard = layout.width == 320 && layout.textScale == 2;
+        if (compactKeyboard) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        } else {
+          await tester.tap(count);
+        }
+        await pumpTransitions(tester);
+        expect(find.text('199 Loaded Posts'), findsOneWidget);
+        expect(find.text('200 Loaded Posts'), findsNothing);
+        expect(
+          find.text('1,200 Posts'),
+          primaryText == '1,200 Posts' ? findsOneWidget : findsNothing,
+        );
+        expect(find.bySemanticsLabel('1,200 Posts'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await pumpTransitions(tester);
+        expect(find.text('199 Loaded Posts'), findsNothing);
+        expect(tester.getSize(row).height, rowHeight);
+        expect(tester.getRect(last), overflowBounds);
+        if (compactKeyboard) {
+          for (var i = 0; i < 2; i++) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump();
+          }
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        } else {
+          await tester.tap(last);
+        }
+        await pumpTransitions(tester);
+        expect(find.text('Timeline settings'), findsOneWidget);
+        expect(find.text('Share'), wide ? findsNothing : findsOneWidget);
+        await tester.tap(find.text('Timeline settings'));
+        await pumpTransitions(tester);
+        expect(find.byType(PostGridActionSheet), findsOneWidget);
+        debugPrint(
+          'Search ${layout.width}dp / ${layout.textScale}x row=$rowHeight count=$countBounds follow=$followBounds trailing=$overflowBounds',
+        );
+        expect(tester.takeException(), isNull);
+        semantics.dispose();
+      },
+    );
   }
 
-  final countStates = [
-    (state: 'loading', visible: 'Searching...'),
-    (state: 'empty', visible: 'No result'),
-    (state: 'unavailable', visible: '7 Results'),
-    (state: 'failed', visible: '7 Results'),
-  ];
-  for (final c in countStates) {
-    testWidgets('keeps search actions available when the count is ${c.state}', (
+  for (final (exact, loaded) in [(0, 0), (null, 0), (null, 2), (2, 2)]) {
+    final label = '$loaded Posts';
+    testWidgets('keeps $label plain with verified total $exact', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(320, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final semantics = tester.ensureSemantics();
+      await initialize(
+        booruType: BooruType.danbooru,
+        showListConfiguration: false,
+        endpointCount: 0,
+        resultCount: exact ?? (loaded == 0 ? 730 : null),
+        exactResultCount: exact,
+        posts: [for (var id = 1; id <= loaded; id++) TestPost(id: id)],
+      );
+      await pump(tester, textScale: 2);
+      await load(tester);
+      final count = find.byType(TimelineCountPopup);
+      final labelNode = find.bySemanticsLabel(label);
+      expect(tester.widget<TimelineCountPopup>(count).count, loaded);
+      expect(postController.value!.exactResultCount, exact);
+      expect(
+        tester
+            .getSemantics(labelNode)
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isFalse,
+      );
+      await tester.tapAt(tester.getCenter(count));
+      await pumpTransitions(tester);
+      expect(
+        find.descendant(
+          of: count,
+          matching: find.byType(KurumiPopupMenuButton),
+        ),
+        findsNothing,
+      );
+      expect(find.byTooltip('More').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Follow').hitTestable(), findsOneWidget);
+      expect(countQueries, hasLength(exact == null && loaded > 0 ? 1 : 0));
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+    });
+  }
+
+  testWidgets(
+    'local media and blacklist keep count on the displayed projection',
+    (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(320, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await initialize(
         booruType: BooruType.danbooru,
-        showListConfiguration: false,
-        resultCount: switch (c.state) {
-          'unavailable' || 'failed' => 7,
-          _ => 0,
-        },
-        countFetcher: () => switch (c.state) {
-          'loading' => Completer<int?>().future,
-          'empty' => Future.value(0),
-          'failed' => Future.error(Exception('Count unavailable')),
-          _ => Future.value(),
-        },
+        endpointCount: 12345,
+        resultCount: 12345,
+        exactResultCount: 12345,
+        posts: [
+          TestPost(id: 1),
+          TestPost(id: 2, tags: const {'blocked'}),
+        ],
+        blacklist: {'blocked'},
       );
       await pump(tester, textScale: 2);
-      await load(tester);
-      await tester.runAsync(() async {});
+      controller.skipToResultWithTag('cat');
+      await pumpUntil(
+        tester,
+        () => postController.value?.hasLoadedPage ?? false,
+      );
+      final button = find.byType(TimelineCountPopup);
+      final scope = find.byType(MediaFilterScope);
+      TimelineCountPopup model() => tester.widget<TimelineCountPopup>(button);
+      expect(model().count, 12345);
+      expect(model().siteEstimate, isTrue);
+      await tester.tap(button);
+      await pumpTransitions(tester);
+      expect(find.text('Blacklisted'), findsOneWidget);
+      expect(find.text('1 Loaded Post'), findsOneWidget);
+      expect(find.text('2 Loaded Posts'), findsNothing);
+      expect(find.text('1 of 2'), findsOneWidget);
+      final show = find.text('Disable All');
+      await tester.ensureVisible(show);
+      await tester.tap(show);
+      await pumpUntil(tester, () => !model().siteEstimate);
+      expect(model().count, 12345);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await pumpTransitions(tester);
+      final requestsBeforeLocalFilter = resultFetches;
+      tester
+          .widget<MediaFilterScope>(scope)
+          .change(
+            (filter) => const PostMediaFilter(mediaType: MediaType.video),
+          );
+      await pumpUntil(tester, () => model().count == 0);
+      expect(model().count, 0);
+      expect(model().label!(0), '0 Posts');
+      tester
+          .widget<MediaFilterScope>(scope)
+          .change((_) => const PostMediaFilter());
+      await pumpUntil(tester, () => model().count == 12345);
+      expect(countQueries, isEmpty);
+      expect(resultFetches, requestsBeforeLocalFilter);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'a replaced query clears its certified count until the new projection arrives',
+    (
+      tester,
+    ) async {
+      final newPage = Completer<Either<BooruError, PostResult<Post>>>();
+      final projectionQueries = <String>[];
+      await initialize(
+        booruType: BooruType.danbooru,
+        endpointCount: 12345,
+        resultByQuery: (tags) {
+          projectionQueries.add(tags);
+          return tags == 'new'
+              ? newPage.future
+              : Future.value(
+                  Either.of(
+                    PostResult(
+                      posts: [TestPost(id: 1)],
+                      hasMore: false,
+                      total: 1,
+                      exactResultCount: 1,
+                    ),
+                  ),
+                );
+        },
+      );
+      await pump(tester);
+      controller.skipToResultWithTag('old');
       await tester.pump();
-      expect(find.text(c.visible), findsOneWidget);
-      final topic = find.byTooltip('Follow');
+      await pumpTransitions(tester);
+      final button = find.byType(TimelineCountPopup);
+      TimelineCountPopup model() => tester.widget<TimelineCountPopup>(button);
+      expect(model().count, 1);
+      expect(model().label!(1), '1 Post');
+      controller.skipToResultWithTag('new');
+      await pumpTransitions(tester);
+      expect(model().count, isNull);
+      expect(model().loading, isTrue);
+      newPage.complete(
+        Either.of(const PostResult(posts: [], hasMore: false, total: null)),
+      );
+      await pumpTransitions(tester);
+      expect(model().count, 0);
+      expect(model().label!(0), '0 Posts');
+      expect(projectionQueries, ['old', 'new']);
+      expect(countQueries, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final (width, scale) in [(320.0, 2.0), (800.0, 1.0)]) {
+    testWidgets(
+      'Search Share exports only the applied query at $width / $scale',
+      (
+        tester,
+      ) async {
+        await tester.binding.setSurfaceSize(Size(width, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final sharedLinks = <BoorusamaSearchLink>[];
+        await initialize(
+          booruType: BooruType.danbooru,
+          endpointCount: 0,
+          shareAdapter: ShareActionAdapter((params) async {
+            final file = params.files!.single;
+            final fs = container.read(appFileSystemProvider);
+            final payload = BoorusamaLinkFile.decode(
+              await fs.readBytes(file.path),
+            );
+            sharedLinks.add(BoorusamaSearchLink.parse(payload.uri.toString()));
+            return const ShareResult('', ShareResultStatus.success);
+          }),
+        );
+        await pump(tester, textScale: scale);
+        await load(tester);
+        controller.textController.text = 'not applied';
+        await pumpTransitions(tester);
+        if (width < 600) {
+          await tester.tap(find.byTooltip('More'));
+          await pumpTransitions(tester);
+          await tester.tap(find.text('Share'));
+        } else {
+          await tester.tap(find.byTooltip('Share'));
+        }
+        await pumpUntil(tester, () => sharedLinks.isNotEmpty);
+        expect(sharedLinks.single.query, query);
+        expect(sharedLinks.single.site.host, 'example.com');
+        await pumpTransitions(tester);
+        expect(find.text('Share'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'a failed projection keeps exact count unknown and actions available',
+    (
+      tester,
+    ) async {
+      await initialize(
+        booruType: BooruType.danbooru,
+        endpointCount: 0,
+        resultByQuery: (_) async => Either.left(
+          AppError(
+            type: AppErrorType.loadDataFromServerFailed,
+            message: 'Fixture offline',
+          ),
+        ),
+      );
+      await pump(tester);
+      controller.skipToResultWithTag('cat');
+      final button = find.byType(TimelineCountPopup);
+      await pumpUntil(
+        tester,
+        () =>
+            postController.value?.errors.value != null &&
+            button.evaluate().isNotEmpty,
+      );
+      final count = tester.widget<TimelineCountPopup>(button);
+      expect(count.count, isNull);
+      expect(count.loading, isFalse);
+      final semantics = tester.ensureSemantics();
+      await tester.pump();
       expect(
         tester
-            .widget<FilledButton>(
-              find.descendant(of: topic, matching: find.byType(FilledButton)),
-            )
-            .onPressed,
-        isNotNull,
+            .getSemantics(find.bySemanticsLabel('Count unavailable'))
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isFalse,
       );
       expect(tester.takeException(), isNull);
-    });
-  }
+      semantics.dispose();
+    },
+  );
 
   testWidgets('Following opens the destination picker at 240px and 2x text', (
     tester,
@@ -306,7 +610,7 @@ void main() {
     await load(tester);
     await tester.runAsync(() async {});
     await tester.pump();
-    final count = find.text('12345 Results');
+    final count = find.byType(TimelineCountPopup);
     final topic = find.byTooltip('Following');
     expect(count, findsOneWidget);
     expect(topic, findsOneWidget);
@@ -490,6 +794,16 @@ void main() {
       expect((await repository.getAll()).single.query, query);
     },
   );
+}
+
+Future<void> pumpUntil(WidgetTester tester, bool Function() ready) async {
+  for (var i = 0; i < 50 && !ready(); i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+  expect(ready(), isTrue);
 }
 
 Future<void> pumpTransitions(WidgetTester tester) async {

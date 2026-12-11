@@ -34,7 +34,7 @@ class SearchProfileSnapshot {
     controller.restoreInputDraft(inputDraft);
     controller.allowSearch.value = tags.isNotEmpty;
     controller.didSearchOnce.value = didSearch;
-    controller.tagString.value = controller.tagsController.rawTagsString;
+    controller.setAppliedSelection();
     controller.state.value = state;
   }
 }

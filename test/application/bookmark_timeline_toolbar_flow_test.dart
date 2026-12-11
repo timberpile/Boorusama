@@ -52,7 +52,11 @@ void main() {
             config.auth,
             [
               for (var id = 1000; id < 1100; id++)
-                TestPost(id: id, origin: postOriginFromConfig(config)),
+                TestPost(
+                  id: id,
+                  origin: postOriginFromConfig(config),
+                  tags: {if (id.isEven) 'even'},
+                ),
             ],
           ),
         );
@@ -181,6 +185,18 @@ void main() {
         await tester.tap(field);
         await harness.settle(tester);
         expect(harness.keyboard.isShown, isTrue);
+        final count = find.descendant(
+          of: controls,
+          matching: find.byType(TimelineCountPopup),
+        );
+        expect(tester.widget<TimelineCountPopup>(count).count, 100);
+        await tester.enterText(field, 'even');
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await harness.settle(tester);
+        final filteredCount = tester.widget<TimelineCountPopup>(count);
+        expect(filteredCount.count, 50);
+        expect(filteredCount.details, isEmpty);
+        expect(find.text('100 in scope'), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );

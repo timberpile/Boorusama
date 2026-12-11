@@ -74,9 +74,17 @@ class RawSearchPageScaffold<T extends Post> extends ConsumerStatefulWidget {
     this.refreshAtStart = true,
     this.retainResultsOnRefresh = false,
     this.gridHeaderBuilder,
+    this.resultsToolbarBuilder,
   });
 
   final NativeSearchResultBuilder? nativeResultBuilder;
+  final Widget Function(
+    PostGridController<T>,
+    SelectionModeController,
+    String query,
+    SearchTagSet requestTags,
+  )?
+  resultsToolbarBuilder;
 
   final SearchParams params;
   final bool siteLocal;
@@ -568,8 +576,11 @@ class _SearchPageScaffoldState<T extends Post>
         builder: (context, query, _) {
           final media = MediaFilterScope.maybeOf(context);
           final terms = media?.nativeTerms ?? const <String>[];
+          final toolbarBuilder = widget.resultsToolbarBuilder;
           final requestTags = withMediaFilterTerms(
-            _tagsController.tagSet.clone(),
+            toolbarBuilder == null
+                ? _tagsController.tagSet.clone()
+                : _controller.appliedTags,
             terms,
           );
           if (terms.isNotEmpty) _useRoutePosition = false;
@@ -589,7 +600,11 @@ class _SearchPageScaffoldState<T extends Post>
             );
           }
           return PostScope(
-            key: ValueKey((query, terms.join(' '))),
+            key: ValueKey((
+              query,
+              terms.join(' '),
+              toolbarBuilder == null ? null : ref.watchConfigSearch,
+            )),
             cancelRefreshRequests: widget.siteLocal || terms.isNotEmpty,
             retainItemsOnRefresh: widget.retainResultsOnRefresh,
             fetcher: (page) => widget.fetcher(page, requestTags),
@@ -603,6 +618,12 @@ class _SearchPageScaffoldState<T extends Post>
                 context,
                 controller,
                 leadingSliver,
+                toolbarBuilder?.call(
+                  controller,
+                  _selectionModeController,
+                  query,
+                  requestTags,
+                ),
               );
             },
           );
@@ -615,6 +636,7 @@ class _SearchPageScaffoldState<T extends Post>
     BuildContext context,
     PostGridController<T> controller,
     Widget? leadingSliver,
+    Widget? resultsToolbar,
   ) {
     return ColoredBox(
       color: Kurumi.themeOf(context).colorScheme.surface,
@@ -622,10 +644,14 @@ class _SearchPageScaffoldState<T extends Post>
         bottom: false,
         child: PostGrid<T>(
           refreshAtStart: widget.refreshAtStart,
-          header: widget.gridHeaderBuilder?.call(
-            controller,
-            _selectionModeController,
-          ),
+          showHeaderWhileRefreshing: resultsToolbar != null,
+          showHeaderOnError: resultsToolbar != null,
+          header:
+              resultsToolbar ??
+              widget.gridHeaderBuilder?.call(
+                controller,
+                _selectionModeController,
+              ),
           gridBuilder: widget.resultGridBuilder == null
               ? null
               : (context, itemBuilder) =>

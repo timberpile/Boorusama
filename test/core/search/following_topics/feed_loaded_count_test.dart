@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsAction;
+
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/posts/listing/widgets.dart';
@@ -10,6 +12,7 @@ import 'package:boorusama/core/search/following_topics/types.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foundation/foundation.dart';
 import 'package:kurumi/material.dart';
+import 'package:kurumi/kurumi.dart';
 
 import 'following_topic_test_utils.dart';
 import 'topic_test_utils.dart';
@@ -59,6 +62,7 @@ void main() {
           posts: [
             for (var id = 1; id <= 3; id++)
               const StoredPostCodec().encode(_post(id)),
+            const StoredPostCodec().encode(_post(3)),
           ],
         );
         await harness.repository.restoreFeeds(testProfile.id, [feed]);
@@ -74,7 +78,41 @@ void main() {
           ),
         );
         await drain(tester);
-        expect(find.text('3 posts').hitTestable(), findsOneWidget);
+        final semantics = tester.ensureSemantics();
+        final count = find.byType(TimelineCountPopup);
+        expect(tester.widget<TimelineCountPopup>(count).count, 3);
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel('3 posts'))
+              .getSemanticsData()
+              .hasAction(SemanticsAction.tap),
+          isFalse,
+        );
+        final toolbar = find.byKey(const ValueKey('timeline-toolbar-content'));
+        final overflow = find.descendant(
+          of: find.byType(PostGridConfigIconButton),
+          matching: find.byType(KurumiPopupMenuButton),
+        );
+        final overflowBounds = tester.getRect(overflow);
+        final countBefore = tester.getRect(count);
+        final aperture = tester.getRect(toolbar);
+        final position = tester
+            .state<ScrollableState>(
+              find.descendant(of: toolbar, matching: find.byType(Scrollable)),
+            )
+            .position;
+        for (var drag = 0; drag < 8 && position.extentAfter > .1; drag++) {
+          await tester.drag(toolbar, const Offset(-190, 0));
+          await tester.pumpAndSettle();
+        }
+        final countAfter = tester.getRect(count);
+        expect(countAfter.right, lessThanOrEqualTo(aperture.left));
+        expect(tester.getRect(overflow), overflowBounds);
+        debugPrint(
+          'Feed 320 / ${scale}x aperture=$aperture count=$countBefore then $countAfter overflow=$overflowBounds',
+        );
+        position.jumpTo(0);
+        await tester.pumpAndSettle();
         final controller = tester
             .widget<PostGrid<Post>>(find.byType(PostGrid<Post>))
             .controller;
@@ -87,7 +125,7 @@ void main() {
         expect(completed, isTrue);
         await pending;
         expect(controller.total, 3);
-        expect(find.text('3 posts'), findsOneWidget);
+        expect(tester.widget<TimelineCountPopup>(count).count, 3);
         expect(requests, isEmpty);
 
         final scrollController = tester
@@ -102,7 +140,7 @@ void main() {
         expect(controller.errors.value, isNull);
         scrollController.jumpTo(0);
         await tester.pumpAndSettle();
-        expect(find.text('4 posts'), findsOneWidget);
+        expect(tester.widget<TimelineCountPopup>(count).count, 4);
         expect(find.text('9999 posts'), findsNothing);
         expect(requests, [1]);
 
@@ -111,9 +149,20 @@ void main() {
         await tester.testTextInput.receiveAction(TextInputAction.done);
         await tester.pumpAndSettle();
         await drain(tester);
-        expect(find.text('0 posts'), findsOneWidget);
+        final filtered = tester.widget<TimelineCountPopup>(count);
+        expect(filtered.count, 0);
+        expect(filtered.details, isEmpty);
+        expect(find.text('3 in scope'), findsNothing);
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel('0 posts'))
+              .getSemanticsData()
+              .hasAction(SemanticsAction.tap),
+          isFalse,
+        );
         expect(requests, [1]);
         expect(tester.takeException(), isNull);
+        semantics.dispose();
       },
     );
   }

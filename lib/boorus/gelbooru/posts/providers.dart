@@ -107,6 +107,7 @@ extension GelbooruClientX on GelbooruClient {
       }
     }
 
+    final rawIds = value.rawIds.toSet();
     return value.posts
         .map(
           (e) => gelbooruPostDtoToGelbooruPost(
@@ -121,10 +122,11 @@ extension GelbooruClientX on GelbooruClient {
         .toList()
         .toResult(
           total: value.count,
+          exactResultCount: _displayableCount(value, rawIds, page),
           pageSize: pageSize,
           nextCursor: nextCursor,
           rawPostCount: value.rawIds.length,
-          rawUniquePostCount: value.rawIds.toSet().length,
+          rawUniquePostCount: rawIds.length,
           hasMore: switch (value.count) {
             null => null,
             final count when pagination != null => value.rawIds.length < count,
@@ -169,7 +171,7 @@ extension GelbooruClientX on GelbooruClient {
     );
     _validateIds(value, GelbooruIdPagination.fromTags(target.tags)!);
     target.recordBoundary(value.lastId);
-
+    final rawIds = value.rawIds.toSet();
     return value.posts
         .map(
           (e) => gelbooruPostDtoToGelbooruPost(
@@ -185,7 +187,8 @@ extension GelbooruClientX on GelbooruClient {
         .toResult(
           pageSize: limit,
           rawPostCount: value.rawIds.length,
-          rawUniquePostCount: value.rawIds.toSet().length,
+          rawUniquePostCount: rawIds.length,
+          exactResultCount: _displayableCount(value, rawIds, page),
           hasMore: value.count == null
               ? null
               : target.page * limit < value.count!,
@@ -196,6 +199,16 @@ extension GelbooruClientX on GelbooruClient {
         );
   }
 }
+
+// The source count includes rows without an MD5. The client omits those,
+// so a count for the view requires covering the complete source population.
+int? _displayableCount(GelbooruPosts result, Set<int?> rawIds, int page) =>
+    page == 1 &&
+        result.count == result.rawIds.length &&
+        rawIds.length == result.rawIds.length &&
+        !rawIds.contains(null)
+    ? result.posts.length
+    : null;
 
 const _kGelbooruDefaultLimit = 100;
 

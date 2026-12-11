@@ -742,11 +742,11 @@ void main() {
       await settle(tester);
       expect(editorProfile.id, otherTestProfile.id);
       expect(editor.textController.text, 'bird');
-      expect(pill(tester).modified, isTrue);
-      // Invoke the covered result action without discarding the pending input.
-      pill(tester).onPressed!();
-      await drain(tester);
+      editor.closeEditor();
       await settle(tester);
+      expect(editor.textController.text, 'bird');
+      expect(pill(tester).modified, isTrue);
+      await follow(tester);
       await confirm(tester);
       expect(find.text('Current Profile: ${testProfile.name}'), findsOneWidget);
       expect(

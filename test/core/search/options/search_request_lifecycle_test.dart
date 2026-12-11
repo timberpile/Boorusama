@@ -4,11 +4,14 @@ import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/cache/providers.dart';
 import 'package:boorusama/core/errors/types.dart';
 import 'package:boorusama/core/posts/listing/providers.dart';
+import 'package:boorusama/core/posts/listing/widgets.dart'
+    show TimelineCountPopup;
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/search/options/search_options_section.dart';
 import 'package:boorusama/core/search/search/src/routes/params.dart';
 import 'package:boorusama/core/search/search/src/widgets/search_controller.dart';
 import 'package:boorusama/core/search/search/src/widgets/search_page_scaffold.dart';
+import 'package:boorusama/core/search/selected_tags/types.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foundation/foundation.dart';
 import 'package:kurumi/material.dart';
@@ -95,6 +98,34 @@ void main() {
     expect(search.queries, ['cat|1', 'cat dog bird|1', '|1', '|1']);
   });
 
+  testWidgets('changing the tag structure keeps the loaded search and paging', (
+    tester,
+  ) async {
+    final search = _SearchHarness(
+      params: const SearchParams(
+        query: 'cat',
+        queryType: QueryType.simple,
+        page: 1,
+      ),
+    );
+    await search.pump(tester);
+    search.complete(0, [TestPost(id: 1)], hasMore: true);
+    await drain(tester);
+
+    final grid = search.posts.value!;
+    expect(search.input.appliedTags.tags.single.isRaw, isTrue);
+    search.input.tagsController
+      ..clear()
+      ..addTag(TagSearchItem.fromString('cat'));
+    await drain(tester);
+
+    expect(search.input.appliedTags.tags.single.isRaw, isFalse);
+    expect(search.posts.value, same(grid));
+    expect(grid.items.map((post) => post.id), [1]);
+    expect(grid.hasNextPage(), isTrue);
+    expect(search.queries, ['cat|1']);
+  });
+
   testWidgets(
     'local duration reprojects retained posts and leaves paging open',
     (
@@ -172,7 +203,11 @@ void main() {
       );
       expect(grid.hasLocalMediaFilter, isTrue);
       expect(grid.items, isEmpty);
-      expect(find.text('0 posts'), findsOneWidget);
+      final count = find.byType(TimelineCountPopup);
+      expect(
+        find.descendant(of: count, matching: find.text('0 Posts')),
+        findsOneWidget,
+      );
       expect(grid.allItems.map((post) => post.id), [1]);
       expect(grid.hasMore, isTrue);
       expect(search.queries, ['cat|1']);
@@ -193,6 +228,10 @@ void main() {
       await more;
       await drain(tester);
       expect(grid.items.map((post) => post.id), [2]);
+      expect(
+        find.descendant(of: count, matching: find.text('1 Post')),
+        findsOneWidget,
+      );
       expect(grid.page, 2);
     },
   );

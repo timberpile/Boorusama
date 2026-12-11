@@ -116,7 +116,11 @@ final class Rule34VideoRepository extends BooruRepositoryDefault {
 
     Future<PostResult<Post>> fetch(List<String> tags, int page) async {
       if (!rule34VideoAllowsExplicit(config.filter)) {
-        return <Post>[].toResult(maxPage: 1, hasMore: false);
+        return <Post>[].toResult(
+          maxPage: 1,
+          hasMore: false,
+          exactResultCount: 0,
+        );
       }
       final client = ref.read(rule34VideoClientProvider(config.auth));
       final token = ApiRequestContext.current().cancelToken;
@@ -136,6 +140,7 @@ final class Rule34VideoRepository extends BooruRepositoryDefault {
               rule34VideoPostFromItem(item, profileId: config.profileId),
           ].toResult(
             total: result.total,
+            exactResultCount: _completeListingCount(result, page),
             maxPage: page + (result.hasMore ? 1 : 0),
             hasMore: result.hasMore,
           );
@@ -169,6 +174,7 @@ final class Rule34VideoRepository extends BooruRepositoryDefault {
           rule34VideoPostFromItem(item, profileId: config.profileId),
       ].toResult(
         total: result.total,
+        exactResultCount: _completeListingCount(result, page),
         pageSize: result.items.isEmpty ? null : result.items.length,
         maxPage: page + (result.hasMore ? 1 : 0),
         hasMore: result.hasMore,
@@ -276,3 +282,9 @@ final class _Rule34VideoRefreshQueryAdapter
         orderedWindow: true,
       );
 }
+
+// The HTML total counts source cards, including cards the parser may reject.
+int? _completeListingCount(Rule34VideoPage result, int page) =>
+    page == 1 && !result.hasMore && result.total == result.items.length
+    ? result.total
+    : null;

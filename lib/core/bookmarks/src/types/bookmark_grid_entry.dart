@@ -109,27 +109,33 @@ List<CollectionBookmark> selectPoolBookmarks({
       .map(BookmarkSearchToken.parse)
       .where((t) => t.tag.isNotEmpty)
       .toList();
-  final groupsInView =
-      view.kind == BookmarkViewKind.all && state.mirrors.owners.isEmpty
-      ? null
-      : state.groupIdsForView(view);
-  return state.pools.where((pool) {
-    if (availableCollectionIds != null &&
-        !availableCollectionIds.contains(pool.localId)) {
-      return false;
-    }
-    if (groupsInView != null && !pool.groupIds.any(groupsInView.contains)) {
-      return false;
-    }
+  return _poolsInView(state, view, availableCollectionIds).where((pool) {
     if (selectedBooruUrl != null &&
         !bookmarkSourceMatchesHost(pool.origin.sourceHost, selectedBooruUrl)) {
       return false;
     }
+    if (filters.isEmpty) return true;
     final tags = pool.tags.map(canonicalBookmarkTag).toSet();
     return filters.every(
       (f) => f.isNegative ? !tags.contains(f.tag) : tags.contains(f.tag),
     );
   }).toList();
+}
+
+Iterable<CollectionBookmark> _poolsInView(
+  BookmarkLibraryState state,
+  BookmarkView view,
+  Set<String>? availableCollectionIds,
+) {
+  final groupsInView =
+      view.kind == BookmarkViewKind.all && state.mirrors.owners.isEmpty
+      ? null
+      : state.groupIdsForView(view);
+  return state.pools.where(
+    (pool) =>
+        (availableCollectionIds?.contains(pool.localId) ?? true) &&
+        (groupsInView == null || pool.groupIds.any(groupsInView.contains)),
+  );
 }
 
 /// Folder covers always use membership dates. Their renderer evaluates live

@@ -1,4 +1,5 @@
 // Package imports:
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 import 'package:rich_text_controller/rich_text_controller.dart';
@@ -30,6 +31,12 @@ class SearchPageController extends ChangeNotifier {
   final state = ValueNotifier(SearchState.initial);
   final allowSearch = ValueNotifier(false);
   final tagString = ValueNotifier('');
+  var _appliedTags = SearchTagSet.empty();
+  var _appliedQuery = '';
+
+  SearchTagSet get appliedTags =>
+      (tagString.value == _appliedQuery ? _appliedTags : tagsController.tagSet)
+          .clone();
   final focus = FocusNode();
   final suggestionsListbox = KurumiListboxController();
   final inputIsRaw = ValueNotifier(false);
@@ -244,30 +251,45 @@ class SearchPageController extends ChangeNotifier {
     // Links may contain opaque grouping; do not turn its spaces into underscores.
     final raw =
         _isRaw(queryType) || (queryType == null && RegExp(r'\s').hasMatch(tag));
-    tagString.value = tag;
-    didSearchOnce.value = true;
     tagsController.clear();
-    if (tag.isEmpty) return;
-    tagsController.addTag(
-      raw
-          ? TagSearchItem.raw(tag: tag)
-          : TagSearchItem.fromString(tag, extractor: metatagExtractor),
-    );
+    if (tag.isNotEmpty) {
+      tagsController.addTag(
+        raw
+            ? TagSearchItem.raw(tag: tag)
+            : TagSearchItem.fromString(tag, extractor: metatagExtractor),
+      );
+    }
+    setAppliedSelection(tag);
+    didSearchOnce.value = true;
   }
 
   void skipToResultWithTags(SearchTagSet tags, {QueryType? queryType}) {
-    tagString.value = tags.spaceDelimitedOriginalTags;
-    didSearchOnce.value = true;
     tagsController
       ..clear()
       ..merge(tags, isRaw: _isRaw(queryType));
+    setAppliedSelection(tags.spaceDelimitedOriginalTags);
+    didSearchOnce.value = true;
   }
 
   bool _isRaw(QueryType? queryType) => queryType == QueryType.simple;
 
+  /// Capture the request terms as well as the display query. Editor drafts
+  /// can change while the result and count requests still use this selection.
+  void setAppliedSelection([String? query]) {
+    final tags = tagsController.tagSet.clone();
+    final appliedQuery = query ?? tagsController.rawTagsString;
+    final structureChanged =
+        tagString.value == appliedQuery &&
+        !listEquals(tags.tags, _appliedTags.tags);
+    _appliedTags = tags;
+    _appliedQuery = appliedQuery;
+    tagString.value = appliedQuery;
+    if (structureChanged) notifyListeners();
+  }
+
   /// Applies confirmed selections without changing keyboard/editor state.
   void commitSelection() {
-    tagString.value = tagsController.rawTagsString;
+    setAppliedSelection();
     didSearchOnce.value = true;
     onSearch?.call();
   }

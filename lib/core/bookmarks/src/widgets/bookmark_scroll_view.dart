@@ -66,7 +66,7 @@ import '../providers/bookmark_shuffle_provider.dart';
 import '../providers/local_providers.dart';
 import '../routes/route_utils.dart';
 import 'bookmark_list_controls.dart';
-import 'bookmark_unavailable_indicator.dart';
+import 'bookmark_unavailable_details.dart';
 import 'bookmark_search_bar.dart';
 import 'bookmark_multi_selection.dart';
 
@@ -105,6 +105,8 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
   List<BookmarkGridEntry> _fetchedEntries = const [];
   BookmarkLibraryState? _fetchedLibrary;
   BookmarkView? _fetchedView;
+  (String, String?)? _fetchedFilters;
+  var _projectionRequest = 0;
   List<BookmarkGridEntry> _entries = const [];
   Set<OriginalMediaFormat> _availableFormats = commonMediaFormats;
   Map<Object, int> _rawPostIndices = const {};
@@ -236,9 +238,9 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
         PerfOperation.bookmarkFetch,
         () async {
           final view = widget.view;
-          final searchTags = _parseTagsFromText(
-            widget.searchController.text,
-          );
+          final query = widget.searchController.text;
+          final searchTags = _parseTagsFromText(query);
+          final request = page == 1 ? ++_projectionRequest : null;
           final sortType = ref.read(selectedBookmarkSortTypeProvider);
           final selectedBooruUrl = ref.read(
             effectiveBookmarkSourceProvider(widget.view),
@@ -298,9 +300,10 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
             items: entries.length,
           );
 
-          if (page == 1) {
+          if (request != null && request == _projectionRequest && mounted) {
             _fetchedLibrary = library;
             _fetchedView = view;
+            _fetchedFilters = (query, selectedBooruUrl);
             _fetchedEntries = entries;
             _availableFormats = entries.isEmpty
                 ? commonMediaFormats
@@ -408,6 +411,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
         final toolbarSurface = Kurumi.themeOf(context).colorScheme.surface;
 
         final media = MediaFilterScope.maybeOf(context);
+        final source = ref.watch(effectiveBookmarkSourceProvider(widget.view));
         return PostGrid(
           selectionModeController: _selectionModeController,
           selectionScope: widget.view,
@@ -534,34 +538,52 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                         widget.view.kind == BookmarkViewKind.group &&
                         widget.leadingSlivers.isNotEmpty,
                   ),
-                  ValueListenableBuilder(
-                    valueListenable: controller.itemsNotifier,
-                    builder: (_, posts, _) => BookmarkListControls(
-                      view: widget.view,
-                      count: _entries.length,
-                      seenFilter: _seenProjection?.supportsReadState ?? false
-                          ? BookmarkSeenFilterButton(
-                              value: _seenFilter,
-                              onSelected: (value) {
-                                _selectionModeController.disable();
-                                setState(() => _seenFilter = value);
-                              },
-                            )
-                          : null,
-                      unavailableIndicator: BookmarkUnavailableIndicator(
+                  ListenableBuilder(
+                    listenable: Listenable.merge([
+                      controller,
+                      controller.itemsNotifier,
+                      widget.searchController,
+                    ]),
+                    builder: (_, _) {
+                      final current =
+                          _fetchedView == widget.view &&
+                          _fetchedFilters ==
+                              (widget.searchController.text, source);
+                      final ready =
+                          current &&
+                          controller.hasLoadedPage &&
+                          !controller.refreshing;
+                      final unavailable = BookmarkUnavailableDetails(
                         counts: _unavailableCounts(),
                         reasons: _unavailableSummary.reasons,
                         onRetry: _retryObservedMedia,
-                      ),
-                      mediaFilter: MediaTimelineControls(
-                        availableFormats: _availableFormats,
-                      ),
-                      gridConfig: PostGridConfigIconButton(
-                        postController: controller,
-                        showBlacklist: false,
-                        itemCount: _entries.length,
-                      ),
-                    ),
+                      );
+                      return BookmarkListControls(
+                        view: widget.view,
+                        count: ready ? _entries.length : null,
+                        countLoading: controller.errors.value == null && !ready,
+                        seenFilter: _seenProjection?.supportsReadState ?? false
+                            ? BookmarkSeenFilterButton(
+                                value: _seenFilter,
+                                onSelected: (value) {
+                                  _selectionModeController.disable();
+                                  setState(() => _seenFilter = value);
+                                },
+                              )
+                            : null,
+                        unavailableDetails: unavailable.total > 0
+                            ? unavailable
+                            : null,
+                        mediaFilter: MediaTimelineControls(
+                          availableFormats: _availableFormats,
+                        ),
+                        gridConfig: PostGridConfigIconButton(
+                          postController: controller,
+                          showBlacklist: false,
+                          itemCount: _entries.length,
+                        ),
+                      );
+                    },
                   ),
                 ],
               ),

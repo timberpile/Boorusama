@@ -10,7 +10,6 @@ import 'package:boorusama/core/settings/types.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foundation/foundation.dart';
 import 'package:kurumi/material.dart';
-import 'package:kurumi/kurumi.dart';
 import 'package:selection_mode/selection_mode.dart';
 
 import '../../application/support/fake_booru_backend.dart';
@@ -76,7 +75,7 @@ void main() {
               searchPinned ? findsOneWidget : findsNothing,
             );
             expect(
-              find.byType(PostListConfigurationHeader).hitTestable(),
+              find.byType(TimelineCountPopup).hitTestable(),
               toolbarPinned ? findsOneWidget : findsNothing,
             );
             if (!searchPinned && !toolbarPinned) fixture.expectAttached(tester);
@@ -182,12 +181,7 @@ void main() {
     addTearDown(fixture.dispose);
     await fixture.mount(tester);
     final selection = SelectionMode.of(tester.element(find.text('Post 0')));
-    await tester.tap(
-      find.descendant(
-        of: find.byType(PostListConfigurationHeader),
-        matching: find.byType(KurumiPopupMenuButton),
-      ),
-    );
+    await tester.tap(find.byTooltip('More'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Select'));
     await tester.pumpAndSettle();
@@ -243,7 +237,7 @@ void main() {
         search.changeState(state);
         await tester.pumpAndSettle();
         expect(
-          find.byType(PostListConfigurationHeader).hitTestable(),
+          find.byType(TimelineCountPopup).hitTestable(),
           findsNothing,
         );
         expect(fixture.editor(tester).top, 0);

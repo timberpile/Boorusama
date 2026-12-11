@@ -1,6 +1,7 @@
-import 'package:boorusama/core/bookmarks/src/widgets/bookmark_unavailable_indicator.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/bookmark_unavailable_details.dart';
 import 'package:boorusama/core/posts/details/src/types/post_presentation_fallback_reason.dart';
 import 'package:flutter/services.dart';
+import 'package:boorusama/core/posts/listing/src/widgets/timeline_count_popup.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:i18n/src/gen/strings.g.dart' show TranslationProvider;
 import 'package:kurumi/kurumi.dart';
@@ -13,16 +14,18 @@ void main() {
       var retries = 0;
       await _pump(
         tester,
-        BookmarkUnavailableIndicator(
-          counts: const {'realbooru.com': 2},
-          reasons: const {
-            PostPresentationFallbackReason.unavailableEngine: 1,
-            PostPresentationFallbackReason.refreshFailed: 1,
-          },
-          onRetry: () => retries++,
+        _count(
+          BookmarkUnavailableDetails(
+            counts: const {'realbooru.com': 2},
+            reasons: const {
+              PostPresentationFallbackReason.unavailableEngine: 1,
+              PostPresentationFallbackReason.refreshFailed: 1,
+            },
+            onRetry: () => retries++,
+          ),
         ),
       );
-      final button = find.byKey(const ValueKey('bookmark-unavailable-button'));
+      final button = find.byType(TimelineCountPopup);
       await tester.tap(button);
       await tester.pumpAndSettle();
       expect(find.text('realbooru.com'), findsOneWidget);
@@ -53,13 +56,13 @@ void main() {
         StatefulBuilder(
           builder: (context, setState) {
             update = setState;
-            return BookmarkUnavailableIndicator(counts: counts);
+            return _count(BookmarkUnavailableDetails(counts: counts));
           },
         ),
       );
       final semantics = tester.ensureSemantics();
-      final button = find.byKey(const ValueKey('bookmark-unavailable-button'));
-      expect(tester.getSemantics(button).label, 'Unavailable: 3');
+      final button = find.byType(TimelineCountPopup);
+      expect(find.bySemanticsLabel('7 posts'), findsOneWidget);
       await tester.tap(button);
       await tester.pumpAndSettle();
       expect(find.text('rule34.xxx'), findsOneWidget);
@@ -86,11 +89,11 @@ void main() {
       );
       update(() => counts = const {'rule34.xxx': 1});
       await tester.pumpAndSettle();
-      expect(tester.getSemantics(button).label, 'Unavailable: 1');
+      expect(tester.widget<Text>(total).data, '1');
       expect(find.text('realbooru.com'), findsNothing);
       update(() => counts = const {});
       await tester.pumpAndSettle();
-      expect(button, findsNothing);
+      expect(button, findsOneWidget);
       expect(find.text('Unavailable posts'), findsNothing);
       expect(tester.takeException(), isNull);
       semantics.dispose();
@@ -106,24 +109,40 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetViewInsets);
+    var retries = 0;
     await _pump(
       tester,
-      const BookmarkUnavailableIndicator(
-        counts: {
-          'a-very-long-website-name-for-unavailable-bookmarks.example.com':
-              12345,
-          '': 1,
-        },
+      _count(
+        BookmarkUnavailableDetails(
+          counts: const {
+            'a-very-long-website-name-for-unavailable-bookmarks.example.com':
+                12345,
+            '': 1,
+          },
+          reasons: const {PostPresentationFallbackReason.refreshFailed: 1},
+          onRetry: () => retries++,
+        ),
       ),
       scale: 2,
     );
-    await tester.tap(find.byKey(const ValueKey('bookmark-unavailable-button')));
+    await tester.tap(find.byType(TimelineCountPopup));
     await tester.pumpAndSettle();
     expect(find.text('Unknown website'), findsOneWidget);
     expect(find.text('12345'), findsOneWidget);
+    final retry = find.text('Retry');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(retries, 1);
+    expect(retry, findsNothing);
     expect(tester.takeException(), isNull);
   });
 }
+
+Widget _count(BookmarkUnavailableDetails details) => TimelineCountPopup(
+  count: 7,
+  sections: [if (details.total > 0) details],
+);
 
 Future<void> _pump(
   WidgetTester tester,

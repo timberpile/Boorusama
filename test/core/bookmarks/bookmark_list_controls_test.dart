@@ -1,10 +1,14 @@
+import 'dart:ui' show SemanticsAction;
 import 'dart:async';
+
+import 'package:flutter/services.dart';
 
 import 'package:boorusama/core/bookmarks/src/types/bookmark_view.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_shuffle_provider.dart';
 import 'package:boorusama/core/bookmarks/src/providers/local_providers.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_list_controls.dart';
-import 'package:boorusama/core/bookmarks/src/widgets/bookmark_unavailable_indicator.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/bookmark_unavailable_details.dart';
+import 'package:boorusama/core/posts/listing/src/widgets/timeline_count_popup.dart';
 import 'package:boorusama/core/themes/colors/src/colors.dart';
 import 'package:boorusama/core/images/providers.dart';
 import 'package:boorusama/core/developer_options/providers.dart';
@@ -23,6 +27,7 @@ const _longSource = 'very-long-source-with-a-full-host-name.example.com';
 
 final _view = StateProvider<BookmarkView>((ref) => const BookmarkView.all());
 final _active = StateProvider<bool>((ref) => true);
+final _counts = StateProvider<(int?, bool)>((ref) => (12, false));
 
 void main() {
   Future<ProviderContainer> pumpControls(
@@ -30,12 +35,14 @@ void main() {
     List<Override> overrides = const [],
     double scale = 1,
     bool showCount = true,
+    int? count = 12,
+    bool countLoading = false,
     List<String> sources = const [
       'one.example',
       _longSource,
       '$_longSource.$_longSource',
     ],
-    Widget? unavailableIndicator,
+    Widget? unavailableDetails,
     Widget? seenFilter,
     TextDirection direction = TextDirection.ltr,
   }) async {
@@ -52,6 +59,7 @@ void main() {
         availableBooruUrlsProvider.overrideWith(
           (ref) => Future.value(sources),
         ),
+        _counts.overrideWith((_) => (count, countLoading)),
         ...overrides,
       ],
     );
@@ -80,16 +88,20 @@ void main() {
               body: Align(
                 alignment: Alignment.topLeft,
                 child: Consumer(
-                  builder: (context, ref, _) => TickerMode(
-                    enabled: ref.watch(_active),
-                    child: BookmarkListControls(
-                      view: ref.watch(_view),
-                      count: 12,
-                      seenFilter: seenFilter,
-                      gridConfig: const Icon(Icons.settings),
-                      unavailableIndicator: unavailableIndicator,
-                    ),
-                  ),
+                  builder: (context, ref, _) {
+                    final (count, loading) = ref.watch(_counts);
+                    return TickerMode(
+                      enabled: ref.watch(_active),
+                      child: BookmarkListControls(
+                        view: ref.watch(_view),
+                        count: count,
+                        countLoading: loading,
+                        seenFilter: seenFilter,
+                        gridConfig: const Icon(Icons.settings),
+                        unavailableDetails: unavailableDetails,
+                      ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -176,7 +188,7 @@ void main() {
             scale: 2,
             seenFilter: hasSeen ? const Text('Seen control') : null,
           );
-          expect(find.byType(VerticalDivider), findsNWidgets(hasSeen ? 2 : 1));
+          expect(find.byType(VerticalDivider), findsNWidgets(hasSeen ? 3 : 2));
           final controls = <Finder>[
             if (hasSeen) find.text('Seen control'),
             find.text('Newest'),
@@ -200,43 +212,56 @@ void main() {
   }
 
   testWidgets(
-    'unavailable-post indicator stays visible when ordinary counts are hidden',
+    'count popup exposes unavailable reasons without a second trigger',
     (tester) async {
+      final semantics = tester.ensureSemantics();
       await pumpControls(
         tester,
         showCount: false,
-        unavailableIndicator: const BookmarkUnavailableIndicator(
+        scale: 2,
+        unavailableDetails: const BookmarkUnavailableDetails(
           counts: {'rule34.xxx': 2},
         ),
       );
-      expect(find.text('12 bookmarks'), findsNothing);
-      final button = find.byKey(const ValueKey('bookmark-unavailable-button'));
+      expect(find.text('12 posts'), findsOneWidget);
+      final button = find.byType(TimelineCountPopup);
       expect(button, findsOneWidget);
-      await tester.tap(button);
+      expect(
+        tester
+            .getSemantics(find.bySemanticsLabel('12 posts'))
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isTrue,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(find.text('rule34.xxx'), findsOneWidget);
+      expect(find.text('12 posts'), findsOneWidget);
       expect(find.text('A matching profile is required.'), findsOneWidget);
       expect(tester.takeException(), isNull);
+      semantics.dispose();
     },
   );
 
   testWidgets(
-    'count visibility follows the global preference without hiding source controls',
+    'legacy visibility preference no longer changes the toolbar',
     (tester) async {
       final container = await pumpControls(tester, showCount: false);
-      expect(find.text('12 bookmarks'), findsNothing);
+      expect(find.text('12 posts'), findsOneWidget);
       expect(find.text('Source: All'), findsOneWidget);
       final notifier = container.read(settingsNotifierProvider.notifier);
       await notifier.updateWith(
         (settings) => settings.copyWith(showBookmarkCount: true),
       );
       await tester.pumpAndSettle();
-      expect(find.text('12 bookmarks'), findsOneWidget);
+      expect(find.text('12 posts'), findsOneWidget);
       await notifier.updateWith(
         (settings) => settings.copyWith(showBookmarkCount: false),
       );
       await tester.pumpAndSettle();
-      expect(find.text('12 bookmarks'), findsNothing);
+      expect(find.text('12 posts'), findsOneWidget);
       expect(find.text('Source: All'), findsOneWidget);
     },
   );
@@ -259,7 +284,7 @@ void main() {
           container.read(selectedBooruUrlProvider.notifier).state =
               '$_longSource.$_longSource';
           await tester.pumpAndSettle();
-          final divider = tester.getRect(find.byType(VerticalDivider));
+          final divider = tester.getRect(find.byType(VerticalDivider).last);
           final sort = tester.getRect(find.text('Random'));
           final shuffle = tester.getRect(find.byType(IconButton));
           final sourceRect = tester.getRect(
@@ -270,7 +295,14 @@ void main() {
           expect(divider.left, greaterThanOrEqualTo(shuffle.right));
           expect(divider.right, lessThanOrEqualTo(sourceRect.left));
           expect(divider.center.dy, closeTo(sourceRect.center.dy, 1));
-          final count = find.text('12 bookmarks');
+          final count = find.descendant(
+            of: find.byType(TimelineCountPopup),
+            matching: find.byType(Text),
+          );
+          expect(
+            tester.widget<Text>(count).data,
+            '12 posts',
+          );
           final countCenter = tester.getCenter(count);
           final menu = find.byIcon(Icons.settings);
           final menuRect = tester.getRect(menu);
@@ -303,18 +335,104 @@ void main() {
             tester.getRect(count).right,
             lessThan(tester.getRect(menu).left),
           );
-          final theme = Kurumi.themeOf(tester.element(count));
-          final style = tester.widget<Text>(count).style!;
-          expect(
-            style.fontSize,
-            lessThan(theme.textTheme.bodyMedium!.fontSize!),
-          );
-          expect(style.color, theme.colorScheme.onSurfaceVariant);
           expect(tester.takeException(), isNull);
         },
       );
     }
   }
+
+  for (final direction in TextDirection.values) {
+    testWidgets('leading plain count scrolls out at 320dp / 200% in $direction', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final semantics = tester.ensureSemantics();
+      await pumpControls(tester, scale: 2, count: 100, direction: direction);
+      final controls = find.byType(BookmarkListControls);
+      final height = tester.getSize(controls).height;
+      final menu = find.byIcon(Icons.settings);
+      final menuBounds = tester.getRect(menu);
+      final viewport = find.descendant(
+        of: controls,
+        matching: find.byType(SingleChildScrollView),
+      );
+      final position = tester
+          .state<ScrollableState>(
+            find.descendant(of: viewport, matching: find.byType(Scrollable)),
+          )
+          .position;
+      final count = find.byType(TimelineCountPopup);
+      final text = find.descendant(of: count, matching: find.byType(Text));
+      final aperture = tester.getRect(viewport);
+      final initial = tester.getRect(text);
+      expect(initial.left, greaterThanOrEqualTo(aperture.left));
+      expect(initial.right, lessThanOrEqualTo(aperture.right));
+      expect(tester.widget<Text>(text).data, '100 posts');
+      expect(
+        tester
+            .getSemantics(find.bySemanticsLabel('100 posts'))
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isFalse,
+      );
+      await tester.tapAt(initial.center);
+      await tester.pumpAndSettle();
+      expect(find.text('Unavailable posts'), findsNothing);
+      final divider = tester.getRect(find.byType(VerticalDivider).first);
+      expect(
+        direction == TextDirection.ltr ? divider.left : initial.left,
+        greaterThanOrEqualTo(
+          direction == TextDirection.ltr ? initial.right : divider.right,
+        ),
+      );
+      for (var drag = 0; drag < 8 && position.extentAfter > .1; drag++) {
+        await tester.drag(
+          viewport,
+          Offset(direction == TextDirection.ltr ? -210 : 210, 0),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(position.pixels, closeTo(position.maxScrollExtent, .1));
+      final after = tester.getRect(text);
+      expect(
+        direction == TextDirection.ltr ? after.right : aperture.right,
+        lessThanOrEqualTo(
+          direction == TextDirection.ltr ? aperture.left : after.left,
+        ),
+      );
+      expect(tester.getRect(menu), menuBounds);
+      expect(tester.getSize(controls).height, height);
+      debugPrint(
+        'Bookmark 320 / 200 $direction row=$height aperture=$aperture count=$initial then $after overflow=$menuBounds',
+      );
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+    });
+  }
+
+  testWidgets('zero, loading and unavailable counts stay distinct', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final container = await pumpControls(
+      tester,
+      count: null,
+      countLoading: true,
+    );
+    expect(find.bySemanticsLabel('Counting results'), findsOneWidget);
+    container.read(_counts.notifier).state = (null, false);
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Count unavailable'), findsOneWidget);
+    container.read(_counts.notifier).state = (0, false);
+    await tester.pumpAndSettle();
+    expect(
+      find.bySemanticsLabel('0 posts'),
+      findsOneWidget,
+    );
+    semantics.dispose();
+  });
 
   testWidgets('source popup shows full values and All clears the filter', (
     tester,
@@ -394,8 +512,8 @@ void main() {
     final sortItems = find.byType(KurumiPopupMenuItem);
     expect(sortItems, findsNWidgets(7));
     expect(find.byType(Divider), findsNothing);
-    expect(find.byType(VerticalDivider), findsOneWidget);
-    final divider = tester.getRect(find.byType(VerticalDivider));
+    expect(find.byType(VerticalDivider), findsNWidgets(2));
+    final divider = tester.getRect(find.byType(VerticalDivider).last);
     expect(
       divider.left,
       greaterThan(tester.getRect(find.text('Newest').first).right),

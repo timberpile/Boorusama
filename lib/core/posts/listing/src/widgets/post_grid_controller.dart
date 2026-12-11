@@ -106,6 +106,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
       _retainedMediaFilter ?? _mediaFilter;
   bool get hasLocalMediaFilter => _visibleMediaFilter.isActive;
 
+  bool projectsMediaFilter(PostMediaFilter applied) =>
+      _visibleMediaFilter == applied;
+
   void setMediaFilter(
     PostMediaFilter filter, {
     PostMediaFilter? retainedFilter,
@@ -180,6 +183,14 @@ class PostGridController<T extends Post> extends ChangeNotifier
   int get page => pageNotifier.value;
   int get total => _total;
   int get visibleCount => _filteredItems.length;
+
+  int? get exactResultCount => _exactResultCount;
+  int? _exactResultCount;
+
+  /// Identifies the current explicit refresh for query-wide observations.
+  /// Page navigation and local filters keep the same identity.
+  Object get refreshIdentity => _refreshIdentity;
+  var _refreshIdentity = Object();
 
   final ValueNotifier<int?> count = ValueNotifier(null);
   final ValueNotifier<int?> maxPage = ValueNotifier(null);
@@ -390,18 +401,25 @@ class PostGridController<T extends Post> extends ChangeNotifier
       _setPage(_kFirstPage);
     }
     // Reuse the refresh queue instead of starting a competing page request.
-    refresh(maintainPage: newPageMode == PageMode.paginated);
+    _refresh(
+      maintainPage: newPageMode == PageMode.paginated,
+      invalidateSource: true,
+    );
     notifyListeners();
   }
 
   Future<void> refresh({
     bool maintainPage = false,
     bool preserveSelection = false,
-  }) => _refresh(
-    maintainPage: maintainPage,
-    preserveSelection: preserveSelection,
-    invalidateSource: true,
-  );
+  }) {
+    if (_disposed) return Future.value();
+    _refreshIdentity = Object();
+    return _refresh(
+      maintainPage: maintainPage,
+      preserveSelection: preserveSelection,
+      invalidateSource: true,
+    );
+  }
 
   /// Keep matching retained cards while restarting at page one. The previous
   /// query's cursor stays disabled until the new first page commits.
@@ -589,6 +607,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
         _setFilteringItems(_itemsBeforeMediaFilter);
       }
       _hasMore = _canLoadMore(newItems);
+      _exactResultCount = newItems.exactResultCount;
       count.value = newItems.total;
       maxPage.value = newItems.maxPage;
       _pageSize = newItems.pageSize;
@@ -703,6 +722,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
         if (keepsItems) _setPage(page);
         _hasMore = _canLoadMore(newItems);
         if (!_hasMore && newItems.posts.isEmpty) onNoMoreData?.call();
+        _exactResultCount = newItems.exactResultCount;
         count.value = newItems.total ?? count.value;
         maxPage.value = newItems.maxPage;
         _pageSize = newItems.pageSize;
@@ -820,6 +840,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
   void _clear({bool keepVisible = false}) {
     _blacklistGeneration++;
     _total = 0;
+    _exactResultCount = null;
     if (keepVisible) {
       _items = [];
     } else {

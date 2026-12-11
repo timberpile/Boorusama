@@ -211,8 +211,7 @@ void main() {
           tester,
           () =>
               owners.last.id == next.id &&
-              suggestions.last == '${next.url}|pending' &&
-              find.byType(FollowTopicButton).evaluate().isNotEmpty,
+              suggestions.last == '${next.url}|pending',
         );
         expect(observed.last, isNot(same(oldController)));
         expect(observed.last.tagsController.rawTagsString, query);
@@ -228,6 +227,18 @@ void main() {
           globalBefore,
         );
         expect(binding.currentDestination, following);
+        // Reveal the toolbar without committing or discarding the pending text.
+        observed.last.closeEditor();
+        await _until(
+          tester,
+          () => find
+              .byType(FollowTopicButton)
+              .hitTestable()
+              .evaluate()
+              .isNotEmpty,
+        );
+        expect(observed.last.textController.value.text, 'pending');
+        expect(observed.last.textController.selection.baseOffset, 3);
         expect(
           tester
               .widget<FollowTopicButton>(find.byType(FollowTopicButton))
@@ -268,10 +279,6 @@ void main() {
           tester.widget<TopicFollowPill>(find.byType(TopicFollowPill)).count,
           0,
         );
-        // The draft now always has a raw suggestion. Dismiss that editor before
-        // interacting with the covered result header.
-        observed.last.closeEditor();
-        await tester.pump();
         await tester.tap(find.byType(FollowTopicButton));
         await _until(
           tester,
@@ -290,6 +297,15 @@ void main() {
         );
         // Follow this modified query as one new Topic, then replace engines
         // again. The old route's Topic ID must never reappear as the owner.
+        observed.last.closeEditor();
+        await _until(
+          tester,
+          () => find
+              .byType(FollowTopicButton)
+              .hitTestable()
+              .evaluate()
+              .isNotEmpty,
+        );
         await tester.tap(find.byType(FollowTopicButton));
         await _until(
           tester,

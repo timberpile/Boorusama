@@ -36,10 +36,20 @@ class PostGridConfigIconButton<T> extends ConsumerWidget {
     this.showBlacklist = true,
     this.selectionModeController,
     this.itemCount,
+    this.showWhenEmpty = false,
+    this.extraItems = const [],
+    this.menuLabel,
+    this.viewOptionsLabel,
+    this.icon,
   });
 
   final PostGridController<Post> postController;
   final bool showBlacklist;
+  final bool showWhenEmpty;
+  final List<Widget> extraItems;
+  final String? menuLabel;
+  final String? viewOptionsLabel;
+  final Widget? icon;
   final SelectionModeController? selectionModeController;
 
   /// Mixed timelines can contain selectable native Groups without any Posts.
@@ -65,6 +75,9 @@ class PostGridConfigIconButton<T> extends ConsumerWidget {
     return Consumer(
       builder: (_, ref, _) {
         final config = ref.watchConfigFilter;
+        final colors =
+            Theme.of(context).extension<KurumiExtendedColorScheme>() ??
+            const KurumiExtendedColorScheme();
 
         final settingsNotifier = ref.watch(settingsNotifierProvider.notifier);
         final postStatsPageBuilder = ref
@@ -80,8 +93,15 @@ class PostGridConfigIconButton<T> extends ConsumerWidget {
         return ValueListenableBuilder(
           valueListenable: postController.itemsNotifier,
           builder: (_, posts, _) {
-            return (itemCount ?? posts.length) > 0
+            final hasItems = (itemCount ?? posts.length) > 0;
+            return hasItems || showWhenEmpty
                 ? KurumiPopupMenuButton(
+                    icon: icon,
+                    iconPadding: menuLabel == null
+                        ? const EdgeInsets.all(6)
+                        : const EdgeInsets.all(12),
+                    semanticLabel: menuLabel,
+                    tooltip: menuLabel,
                     iconBackgroundColor:
                         context
                                     .findAncestorWidgetOfExactType<
@@ -90,18 +110,19 @@ class PostGridConfigIconButton<T> extends ConsumerWidget {
                                 null ||
                             TimelineToolbarHostScope.maybeOf(context) != null
                         ? Colors.transparent
-                        : context.extendedColorScheme.surfaceContainerOverlay,
-                    iconColor:
-                        context.extendedColorScheme.onSurfaceContainerOverlay,
+                        : colors.surfaceContainerOverlay,
+                    iconColor: colors.onSurfaceContainerOverlay,
                     items: [
-                      KurumiPopupMenuItem(
-                        title: Text(context.t.generic.action.select),
-                        icon: const Icon(
-                          Symbols.select_all,
-                          size: 18,
+                      ...extraItems,
+                      if (hasItems)
+                        KurumiPopupMenuItem(
+                          title: Text(context.t.generic.action.select),
+                          icon: const Icon(
+                            Symbols.select_all,
+                            size: 18,
+                          ),
+                          onTap: () => selectionModeController.enable(),
                         ),
-                        onTap: () => selectionModeController.enable(),
-                      ),
                       if (postStatsPageBuilder != null && posts.isNotEmpty)
                         KurumiPopupMenuItem(
                           onTap: () {
@@ -159,7 +180,8 @@ class PostGridConfigIconButton<T> extends ConsumerWidget {
                         onTap: () =>
                             _showViewOptions(context, settingsNotifier),
                         title: Text(
-                          context.t.posts.actions.view_options,
+                          viewOptionsLabel ??
+                              context.t.posts.actions.view_options,
                         ),
                         icon: const Icon(
                           Symbols.settings,

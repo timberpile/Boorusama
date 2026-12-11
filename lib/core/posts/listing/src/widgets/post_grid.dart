@@ -79,6 +79,8 @@ class PostGrid<T extends Post> extends ConsumerStatefulWidget {
     this.refreshAtStart = true,
     this.fillShortPages = false,
     this.compactErrors = false,
+    this.showHeaderWhileRefreshing = false,
+    this.showHeaderOnError = false,
   });
 
   final List<Widget>? sliverHeaders;
@@ -109,6 +111,8 @@ class PostGrid<T extends Post> extends ConsumerStatefulWidget {
   final bool refreshAtStart;
   final bool fillShortPages;
   final bool compactErrors;
+  final bool showHeaderWhileRefreshing;
+  final bool showHeaderOnError;
 
   @override
   ConsumerState<PostGrid<T>> createState() => _PostGridState();
@@ -155,6 +159,7 @@ class _PostGridState<T extends Post> extends ConsumerState<PostGrid<T>> {
         controller: _autoScrollController,
         child: RawPostGrid(
           refreshAtStart: widget.refreshAtStart,
+          showHeaderWhileRefreshing: widget.showHeaderWhileRefreshing,
           options: PostGridOptions(
             cacheExtent: widget.cacheExtent,
             hapticFeedbackLevel: ref.watch(hapticFeedbackLevelProvider),
@@ -191,7 +196,7 @@ class _PostGridState<T extends Post> extends ConsumerState<PostGrid<T>> {
           gridHeader: ValueListenableBuilder(
             valueListenable: widget.controller.errors,
             builder: (context, errors, _) {
-              return errors == null
+              return errors == null || widget.showHeaderOnError
                   ? widget.header ??
                         PostGridConfigurationHeader<T>(
                           controller: widget.controller,
@@ -587,6 +592,104 @@ class _PageIndicator<T extends Post> extends ConsumerWidget {
 
 final _expandedProvider = StateProvider.autoDispose<bool?>((ref) => null);
 
+class PostGridCountPopup extends StatelessWidget {
+  const PostGridCountPopup({
+    required this.controller,
+    required this.count,
+    this.loading = false,
+    this.siteEstimate = false,
+    this.loadingLabel,
+    this.compactLoadingLabel,
+    this.label,
+    this.compactLabel,
+    this.details = const [],
+    this.sections = const [],
+    super.key,
+  });
+
+  final PostGridController<Post> controller;
+  final int? count;
+  final bool loading;
+  final bool siteEstimate;
+  final String? loadingLabel;
+  final String? compactLoadingLabel;
+  final String Function(int)? label;
+  final String Function(int)? compactLabel;
+  final List<String> details;
+  final List<Widget> sections;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasBlacklist = controller.hasBlacklist.value;
+    final hidden = countActiveBlacklistPosts(
+      controller.tagCounts.value,
+      controller.activeFilters.value,
+    );
+    return TimelineCountPopup(
+      count: count,
+      loading: loading,
+      siteEstimate: siteEstimate,
+      loadingLabel: loadingLabel,
+      compactLoadingLabel: compactLoadingLabel,
+      label: label,
+      compactLabel: compactLabel,
+      details: details,
+      sections: [
+        if (hasBlacklist)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(context.t.blacklisted_tags.blacklisted_header_title),
+              Text(
+                context.t.posts.hidden_count(
+                  hidden: hidden,
+                  total: controller.allItems.length,
+                ),
+              ),
+              _GridBlacklistControls(controller: controller),
+            ],
+          ),
+        ...sections,
+      ],
+    );
+  }
+}
+
+class _GridBlacklistControls extends StatelessWidget {
+  const _GridBlacklistControls({
+    required this.controller,
+    this.axis = Axis.horizontal,
+  });
+
+  final PostGridController<Post> controller;
+  final Axis axis;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      ValueListenableBuilder(
+        valueListenable: controller.visibleHiddenTags,
+        builder: (_, hiddenTags, _) => BlacklistControls(
+          hiddenTags: hiddenTags,
+          onDisableAll: controller.disableAllTags,
+          onEnableAll: controller.enableAllTags,
+          onChanged: (tag, hide) {
+            if (hide) {
+              controller.enableTag(tag);
+            } else {
+              controller.disableTag(tag);
+            }
+          },
+          axis: axis,
+        ),
+      ),
+      const _BlacklistedTagsInterceptedNotice(),
+    ],
+  );
+}
+
 class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
   const PostGridConfigurationHeader({
     this.axis = Axis.horizontal,
@@ -596,6 +699,8 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
     this.additionalControls = const [],
     this.counterLabel,
     this.showCounter = true,
+    this.countPopup,
+    this.trailing,
     super.key,
   });
 
@@ -606,6 +711,8 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
   final List<Widget> additionalControls;
   final String? Function(PostGridController<T>)? counterLabel;
   final bool showCounter;
+  final Widget? countPopup;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -630,29 +737,11 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
             key: ValueKey((controller, auth)),
             blacklistChanges: controller,
             additionalControls: additionalControls,
-            blacklistControls: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                ValueListenableBuilder(
-                  valueListenable: controller.visibleHiddenTags,
-                  builder: (_, hiddenTags, _) => BlacklistControls(
-                    hiddenTags: hiddenTags,
-                    onDisableAll: controller.disableAllTags,
-                    onEnableAll: controller.enableAllTags,
-                    onChanged: (tag, hide) {
-                      if (hide) {
-                        controller.enableTag(tag);
-                      } else {
-                        controller.disableTag(tag);
-                      }
-                    },
-                    axis: axis,
-                  ),
-                ),
-                const _BlacklistedTagsInterceptedNotice(),
-              ],
+            blacklistControls: _GridBlacklistControls(
+              controller: controller,
+              axis: axis,
             ),
+            countPopup: countPopup,
             axis: axis,
             postCount: controller.total,
             counterLabel: controller.hasLocalMediaFilter
@@ -665,15 +754,18 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
                 : null,
             hasBlacklist: hasBlacklist,
             trailing: !blacklistOnly && axis == Axis.horizontal
-                ? PostGridConfigIconButton(
-                    postController: controller,
-                    selectionModeController: selectionModeController,
+                ? trailing ??
+                      PostGridConfigIconButton(
+                        postController: controller,
+                        selectionModeController: selectionModeController,
+                      )
+                : null,
+            hiddenCount: countPopup == null
+                ? countActiveBlacklistPosts(
+                    controller.tagCounts.value,
+                    controller.activeFilters.value,
                   )
                 : null,
-            hiddenCount: countActiveBlacklistPosts(
-              controller.tagCounts.value,
-              controller.activeFilters.value,
-            ),
           ),
         );
       },

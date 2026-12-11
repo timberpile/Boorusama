@@ -15,6 +15,7 @@ import '../../foundation/filesystem/durable_sync_io.dart';
 import '../../foundation/filesystem/io_file_system.dart';
 import '../../foundation/utils/file_utils.dart';
 import '../bookmarks/src/types/bookmark_search_token.dart';
+import '../posts/filter/src/types/post_media_filter.dart';
 import '../posts/post/types.dart';
 import '../posts/rating/types.dart';
 import '../search/options/catalog/local_media.dart';
@@ -246,6 +247,73 @@ class LocalMediaLibrary {
         )
         .map(_item)
         .toList(growable: false);
+  }
+
+  /// Counts the applied local query without materializing media or tag rows.
+  /// GIF timing may be resolved by the grid from the file rather than SQLite.
+  int? countMatching({
+    String query = '',
+    PostMediaFilter mediaFilter = const PostMediaFilter(),
+  }) {
+    final filters = _queryFilters(query);
+    if (filters == null) return 0;
+    if (!mediaFilter.isActive) {
+      return _db
+              .select(
+                'SELECT COUNT(*) AS count FROM media WHERE ${filters.condition}',
+                filters.arguments,
+              )
+              .single['count']
+          as int;
+    }
+
+    final formats = [
+      for (final format in LocalMediaFormat.values)
+        if (OriginalMediaFormat.fromExtension(format.extension)
+            case final original?)
+          if ((mediaFilter.formats.isEmpty ||
+                  mediaFilter.formats.contains(original)) &&
+              (mediaFilter.mediaType == null ||
+                  mediaFilter.mediaType == original.mediaType) &&
+              (!mediaFilter.filtersDuration || !original.isAlwaysStatic))
+            format,
+    ];
+    if (formats.isEmpty) return 0;
+    final placeholders = List.filled(formats.length, '?').join(', ');
+    final where = '${filters.condition} AND format IN ($placeholders)';
+    final arguments = [...filters.arguments, ...formats.map((f) => f.name)];
+    if (!mediaFilter.filtersDuration) {
+      return _db
+              .select(
+                'SELECT COUNT(*) AS count FROM media WHERE $where',
+                arguments,
+              )
+              .single['count']
+          as int;
+    }
+
+    final duration = [
+      'duration_ms > 0',
+      if (mediaFilter.minimumSeconds != null) 'duration_ms / 1000.0 >= ?',
+      if (mediaFilter.maximumSeconds != null) 'duration_ms / 1000.0 <= ?',
+    ].join(' AND ');
+    final row = _db
+        .select(
+          '''
+      SELECT COUNT(*) FILTER (WHERE $duration) AS count,
+        COUNT(*) FILTER (
+          WHERE format = 'gif' AND (duration_ms IS NULL OR duration_ms <= 0)
+        ) AS unresolved
+      FROM media WHERE $where
+      ''',
+          [
+            ?mediaFilter.minimumSeconds,
+            ?mediaFilter.maximumSeconds,
+            ...arguments,
+          ],
+        )
+        .single;
+    return row['unresolved'] == 0 ? row['count'] as int : null;
   }
 
   List<({String name, String category, int count})> suggestTags(

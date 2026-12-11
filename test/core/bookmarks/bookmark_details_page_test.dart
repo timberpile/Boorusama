@@ -863,13 +863,17 @@ void main() {
       final container = ProviderScope.containerOf(pageContext);
       final controller = PostScope.of<Post>(pageContext);
       final expectedCount = view.kind == BookmarkViewKind.all ? 8 : 4;
+      Finder countLabel(int count) => find.descendant(
+        of: find.byType(TimelineCountPopup),
+        matching: find.text(pageContext.t.posts.counter(n: count)),
+      );
       expect(controller.items.length, expectedCount);
-      expect(find.text('$expectedCount bookmarks'), findsOneWidget);
+      expect(countLabel(expectedCount), findsOneWidget);
       await tester.enterText(search, 'absent_tag');
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await pumpHeader();
       expect(controller.items, isEmpty);
-      expect(find.text('0 bookmarks'), findsOneWidget);
+      expect(countLabel(0), findsOneWidget);
       expect(search, findsOneWidget);
       expect(find.text('Source: All'), findsOneWidget);
       expect(find.text('Newest'), findsOneWidget);
@@ -885,7 +889,7 @@ void main() {
       await pumpHeader();
       expect(container.read(selectedBooruUrlProvider), isNull);
       expect(controller.items.length, expectedCount);
-      expect(find.text('$expectedCount bookmarks'), findsOneWidget);
+      expect(countLabel(expectedCount), findsOneWidget);
       expect(find.text('Source: All'), findsOneWidget);
       await _tapFilter(tester, 'Source: All');
       await pumpHeader();

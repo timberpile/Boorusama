@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:boorusama/core/local_media/local_media_library.dart';
 import 'package:boorusama/core/local_media/local_media_models.dart';
 import 'package:boorusama/core/local_media/local_media_reference.dart';
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
 import 'package:boorusama/core/posts/rating/types.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -88,6 +89,78 @@ void main() {
     await library.close();
     await root.delete(recursive: true);
   });
+
+  test(
+    'timeline counts use the complete text query and media predicates',
+    () async {
+      final budget = LocalMediaImportBudget();
+      for (var index = 0; index < 68; index++) {
+        final bytes = switch (index) {
+          0 => [0, 0, 0, 0, ...'ftyp'.codeUnits, index],
+          1 => [...'GIF89a'.codeUnits, index],
+          _ => [...png, index],
+        };
+        await library.import(
+          Stream.value(Uint8List.fromList(bytes)),
+          inspect: (_, format) async => (
+            width: 1,
+            height: 2,
+            durationMs: format.isVideo ? 1251 : null,
+          ),
+          cancellation: LocalMediaCancellation(),
+          budget: budget,
+          tags: [
+            (name: 'tagged', category: 'general'),
+            if (index.isEven) (name: 'even', category: 'general'),
+          ],
+        );
+      }
+
+      expect(library.list(query: 'tagged', limit: 61), hasLength(61));
+      expect(library.countMatching(query: 'tagged'), 68);
+      expect(library.list(query: 'tagged', offset: 60), hasLength(8));
+      expect(library.countMatching(query: 'tagged -even tagcount:1'), 34);
+      expect(library.countMatching(query: 'order:oldest rating:unknown'), 68);
+      expect(library.countMatching(query: 'filetype:invalid'), 0);
+      expect(library.countMatching(query: 'missing'), 0);
+      expect(library.countMatching(query: '-filetype:png'), 2);
+
+      final filters = [
+        const PostMediaFilter(mediaType: MediaType.image),
+        const PostMediaFilter(mediaType: MediaType.gif),
+        const PostMediaFilter(
+          formats: {OriginalMediaFormat.png, OriginalMediaFormat.mp4},
+          mediaType: MediaType.video,
+        ),
+        const PostMediaFilter(
+          mediaType: MediaType.video,
+          minimumSeconds: 1.251,
+          maximumSeconds: 1.251,
+        ),
+        const PostMediaFilter(mediaType: MediaType.video, maximumSeconds: 1.25),
+        const PostMediaFilter(mediaType: MediaType.image, minimumSeconds: 0),
+      ];
+      for (final filter in filters) {
+        for (final query in ['', '-even', 'filetype:png', 'rating:unknown']) {
+          final expected = library
+              .list(query: query, limit: 100)
+              .where((item) => filter.matches(item.toPost()))
+              .length;
+          expect(
+            library.countMatching(query: query, mediaFilter: filter),
+            expected,
+          );
+        }
+      }
+      const duration = PostMediaFilter(minimumSeconds: 1);
+      expect(library.countMatching(mediaFilter: duration), isNull);
+      expect(library.countMatching(query: 'even', mediaFilter: duration), 1);
+
+      final first = library.list(limit: 1).single.reference;
+      await library.delete(first);
+      expect(library.countMatching(query: 'tagged'), 67);
+    },
+  );
 
   test('hashes the original, indexes searchable tags and deduplicates concurrent imports', () async {
     final results = await Future.wait([

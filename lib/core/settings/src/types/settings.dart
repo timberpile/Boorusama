@@ -321,6 +321,8 @@ class Settings extends Equatable {
   final SearchBarScrollBehavior searchBarScrollBehavior;
   final bool autoHideMainNavigation;
   final bool postLongPressContextMenu;
+
+  /// Retained for settings and backup round trips with older releases.
   final bool showBookmarkCount;
   final bool keepBookmarkPickerOpen;
 

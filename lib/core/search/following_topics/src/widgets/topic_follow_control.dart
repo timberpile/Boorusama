@@ -32,6 +32,7 @@ class FollowTopicButton extends ConsumerStatefulWidget {
     this.original,
     this.onOpen,
     this.compact = false,
+    this.iconOnly = false,
     this.showCount = true,
     this.onFeedback,
     super.key,
@@ -43,6 +44,7 @@ class FollowTopicButton extends ConsumerStatefulWidget {
   final TopicSearchOrigin? original;
   final Future<void> Function()? onOpen;
   final bool compact;
+  final bool iconOnly;
   final bool showCount;
   final ValueChanged<String?>? onFeedback;
 
@@ -139,6 +141,7 @@ class _FollowTopicButtonState extends ConsumerState<FollowTopicButton> {
           ) ??
           false,
       compact: widget.compact,
+      iconOnly: widget.iconOnly,
       showCount: widget.showCount,
       busy: _busy || topics.isLoading,
       onPressed: _busy || !topics.hasValue ? null : _open,
@@ -151,6 +154,7 @@ class TopicFollowPill extends StatelessWidget {
     required this.count,
     required this.onPressed,
     this.compact = false,
+    this.iconOnly = false,
     this.showCount = true,
     this.busy = false,
     this.modified = false,
@@ -159,6 +163,7 @@ class TopicFollowPill extends StatelessWidget {
 
   final int count;
   final bool compact;
+  final bool iconOnly;
   final bool showCount;
   final bool busy;
   final bool modified;
@@ -175,23 +180,29 @@ class TopicFollowPill extends StatelessWidget {
             child: CircularProgressIndicator(strokeWidth: 2),
           )
         : const Icon(Symbols.rss_feed, size: 20);
-    final child = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (compact)
-          SizedBox.square(dimension: 20, child: Center(child: icon))
-        else
-          icon,
-        SizedBox(width: compact ? 4 : 8),
-        Flexible(
-          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-        ),
-        if (following && showCount) ...[
-          SizedBox(width: compact ? 4 : 8),
-          Badge(label: Text('$count')),
-        ],
-      ],
-    );
+    final child = iconOnly
+        ? icon
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (compact)
+                SizedBox.square(dimension: 20, child: Center(child: icon))
+              else
+                icon,
+              SizedBox(width: compact ? 4 : 8),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (following && showCount) ...[
+                SizedBox(width: compact ? 4 : 8),
+                Badge(label: Text('$count')),
+              ],
+            ],
+          );
     // The painted compact button is smaller, not its input/semantics target.
     final buttonStyle = FilledButton.styleFrom(
       shape: followButtonShape,
