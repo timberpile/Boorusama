@@ -54,6 +54,7 @@ extension LocalMediaRestore on LocalMediaLibrary {
     required void Function() checkCancelled,
     void Function(int completed, int total)? onProgress,
   }) async {
+    if (mode == LocalMediaRestoreMode.replace) _hasDevelopmentTable(_db);
     final work = _restoreWork(journalPath);
     final stage = Directory(p.join(work.path, 'candidate'));
     await stage.create(recursive: true);
@@ -156,7 +157,7 @@ extension LocalMediaRestore on LocalMediaLibrary {
         // move from one that reached the live library.
         await _syncMediaDirectories(stage, files);
         final before = File(p.join(work.path, 'previous.db'));
-        await snapshotForBackup(before);
+        await snapshotForBackup(before, forRollback: true);
         await syncPosixPathAsync(before.path, readWrite: true);
         digest = (await sha256.bind(before.openRead()).first).toString();
       }
@@ -446,8 +447,10 @@ void _copyBackupMetadata(
   final insert = to.prepare(
     'INSERT INTO media (${mediaColumns.join(', ')}) VALUES (${List.filled(mediaColumns.length, '?').join(', ')})',
   );
-  const relationColumns = {
+  final relationColumns = {
     'media_tag': ['name', 'category'],
+    if (LocalMediaBackupInventory._hasLinks(from))
+      'media_original_link': ['uri'],
     'media_exact_match': [
       'type_id',
       'booru_id',

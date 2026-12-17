@@ -7,6 +7,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:boorusama/core/configs/config/types.dart';
+import 'package:boorusama/core/content/content_access.dart';
+import 'package:boorusama/core/content/content_access_provider.dart';
+import 'package:boorusama/core/posts/links/boorusama_post_link.dart';
+import 'package:boorusama/core/posts/shares/src/gif_editor_page.dart';
+import 'package:boorusama/core/local_media/local_media_library.dart';
+import 'package:boorusama/core/local_media/local_media_providers.dart';
+import 'package:boorusama/core/posts/image_text_editor/caption_stage.dart';
 import 'package:boorusama/core/ddos/handler/providers.dart';
 import 'package:boorusama/core/http/client/providers.dart';
 import 'package:boorusama/core/downloads/urls/providers.dart';
@@ -30,12 +37,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart'
-    show MissingPluginException, MethodChannel;
+    show MissingPluginException, MethodCall, MethodChannel;
 import 'package:i18n/src/gen/strings.g.dart'
     show TranslationProvider, AppLocale, LocaleSettings;
 import 'package:image/image.dart' as image;
 import 'package:kurumi/kurumi.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:oktoast/oktoast.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../bulk_downloads/common.dart';
@@ -181,12 +189,17 @@ void main() {
       );
       addTearDown(() => root!.delete(recursive: true));
       final files = <String>[];
+      final library = (await tester.runAsync(
+        () => LocalMediaLibrary.open(root!),
+      ))!;
+      addTearDown(library.close);
       final encoder = _Encoder();
       await _open(
         tester,
         post: _video,
         backend: encoder,
         root: root,
+        library: library,
         adapter: ShareActionAdapter((params) async {
           expect(params.files!.single.mimeType, 'image/gif');
           files.add(params.files!.single.path);
@@ -209,10 +222,51 @@ void main() {
         tester,
         () => find.byKey(const ValueKey('gif-share')).evaluate().isNotEmpty,
       );
-      await tester.runAsync(
-        () => tester.tap(find.byKey(const ValueKey('gif-share'))),
+      final edit = find.byKey(const ValueKey('gif-remix'));
+      final save = find.byKey(const ValueKey('gif-save-local'));
+      await tester.ensureVisible(edit);
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(edit.hitTestable()));
+      await _driveUntil(
+        tester,
+        () => find.byType(CaptionStage).evaluate().isNotEmpty,
       );
+      expect(library.list(), isEmpty);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await _driveUntil(
+        tester,
+        () => tester.widget<OutlinedButton>(save).onPressed != null,
+        advance: const Duration(milliseconds: 50),
+      );
+      await tester.ensureVisible(save);
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(save.hitTestable()));
+      await _driveUntil(
+        tester,
+        () => library.list().isNotEmpty && _canOpenLocal(tester),
+      );
+      expect(find.byType(SnackBar), findsNothing);
+      expect(
+        find.byKey(const ValueKey('kurumi-success-toast')),
+        findsOneWidget,
+      );
+      dismissAllToast();
+      await tester.pump(const Duration(milliseconds: 350));
+      final share = find.byKey(const ValueKey('gif-share'));
+      await tester.ensureVisible(share);
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(share.hitTestable()));
       await _driveUntil(tester, () => files.isNotEmpty);
+      await tester.runAsync(() async {
+        final saved = await library.resolve(library.list().single.reference);
+        expect(
+          await saved!.readAsBytes(),
+          orderedEquals(await File(files.single).readAsBytes()),
+        );
+      });
       await tester.runAsync(() async {
         await tester.pageBack();
       });
@@ -247,6 +301,293 @@ void main() {
       expect(find.byTooltip('Share Video'), findsOneWidget);
     },
   );
+
+  for (final stage in [
+    'download',
+    'filtered download',
+    'filtered before tap',
+    'wrong site',
+    'inspection',
+    'inspection cancelled',
+    'inspection disposed',
+    'inspection invalid',
+    'partial',
+    'short',
+    'preview',
+    'trim',
+    'conversion',
+    'result',
+  ]) {
+    testWidgets('Share GIF access boundary at $stage', (
+      tester,
+    ) async {
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('gif-share-revoke-'),
+      ))!;
+      addTearDown(() => root.delete(recursive: true));
+      final gate = Completer<void>();
+      final encoder = _Encoder(
+        conversionGate: stage == 'conversion' ? gate.future : null,
+        inspectionGate: stage.startsWith('inspection') ? gate.future : null,
+        inspectError: stage == 'inspection invalid'
+            ? const GifConversionException(GifConversionFailure.incomplete)
+            : null,
+      );
+      final download = _Download(
+        stage: stage,
+        gate: stage == 'filtered download' ? gate.future : null,
+      );
+      final library = (await tester.runAsync(
+        () => LocalMediaLibrary.open(root),
+      ))!;
+      addTearDown(library.close);
+      final shared = <Uint8List>[];
+      final access = ContentAccessContext.profile(
+        config: BooruConfig.fromJson({
+          ...BooruConfig.empty.toJson(),
+          'id': '11111111-1111-4111-8111-111111111111',
+          'booruId': _auth.booruId,
+          'booruIdHint': _auth.booruIdHint,
+          'url': 'http://site.test',
+        }),
+        authEpoch: 1,
+        policyEpoch: 1,
+      );
+      final auth = access.config!.auth;
+      final post = Post(
+        origin: PostOrigin.fromSource(
+          booruType: auth.booruType,
+          booruId: auth.booruId,
+          source: stage == 'wrong site' ? 'https://other.test' : auth.url,
+        ),
+        core: _video.core,
+        booruData: _video.booruData,
+      );
+      await _open(
+        tester,
+        post: post,
+        root: root,
+        backend: encoder,
+        access: access,
+        download: download,
+        library: library,
+        adapter: ShareActionAdapter((params) async {
+          shared.add(await File(params.files!.single.path).readAsBytes());
+          return const ShareResult('', ShareResultStatus.success);
+        }),
+      );
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(UnifiedPostShareSheet)),
+      );
+      if (stage == 'wrong site' || stage == 'filtered before tap') {
+        scope.read(_visibility.notifier).state = const AsyncData(false);
+        await tester.pump();
+        expect(find.byTooltip('Share Video'), findsNothing);
+        if (stage == 'wrong site') {
+          expect(find.byKey(const ValueKey('create-gif')), findsNothing);
+          expect(download.calls, 0);
+          return;
+        }
+      }
+      await tester.runAsync(
+        () => tester.tap(find.byKey(const ValueKey('create-gif'))),
+      );
+      final temp = Directory('${root.path}/boorusama-share');
+      if (stage.startsWith('inspection')) {
+        await _driveUntil(tester, () => encoder.inspections == 1);
+        expect(
+          (temp.listSync().single as File).readAsBytesSync(),
+          orderedEquals(
+            File('test/fixtures/post_quality/remix.mp4').readAsBytesSync(),
+          ),
+        );
+        scope.read(_authorized.notifier).state = false;
+        await tester.pump();
+        expect(download.token!.isCancelled, isFalse);
+        expect(find.byType(GifEditorPage), findsNothing);
+        expect(encoder.calls, 0);
+        if (stage == 'inspection cancelled') {
+          await _driveUntil(
+            tester,
+            () => find.text('Cancel').evaluate().isNotEmpty,
+          );
+          await tester.tap(find.text('Cancel').hitTestable());
+          expect(download.token!.isCancelled, isTrue);
+        } else if (stage == 'inspection disposed') {
+          await tester.pumpWidget(const SizedBox.shrink());
+          expect(download.token!.isCancelled, isTrue);
+        }
+        gate.complete();
+        if (stage != 'inspection') {
+          await _driveUntil(tester, () => temp.listSync().isEmpty);
+          expect(find.byType(GifEditorPage), findsNothing);
+          expect(download.calls, 1);
+          expect(library.list(), isEmpty);
+          return;
+        }
+      }
+      if (stage == 'filtered download') {
+        await _driveUntil(tester, () => download.calls == 1);
+        scope.read(_visibility.notifier).state = const AsyncData(false);
+        await tester.pump();
+        expect(download.token!.isCancelled, isFalse);
+        gate.complete();
+      }
+      if (stage == 'download' || stage == 'partial' || stage == 'short') {
+        await _driveUntil(tester, () => download.calls == 1);
+        if (stage == 'download') {
+          scope.read(_authorized.notifier).state = false;
+          await tester.pump();
+          await _driveUntil(tester, () => download.cancelled);
+        } else {
+          await _driveUntil(
+            tester,
+            () => find.text('Retry').evaluate().isNotEmpty,
+          );
+        }
+        expect(encoder.inspections, 0);
+        expect(find.byType(GifEditorPage), findsNothing);
+        await _driveUntil(tester, () => temp.listSync().isEmpty);
+        return;
+      }
+      final convert = find.byKey(const ValueKey('gif-convert'));
+      await _driveUntil(tester, () => convert.evaluate().isNotEmpty);
+      expect(find.byType(GifLoopVideoPreview), findsOneWidget);
+      if (stage == 'trim') {
+        await tester.tap(find.byKey(const ValueKey('gif-open-trim')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('gif-trim-apply')), findsOneWidget);
+      } else if (stage == 'conversion' || stage == 'result') {
+        await tester.runAsync(() => tester.tap(convert.hitTestable()));
+        await _driveUntil(tester, () => encoder.entered.isCompleted);
+        if (stage == 'result') {
+          await _driveUntil(
+            tester,
+            () => find.byKey(const ValueKey('gif-share')).evaluate().isNotEmpty,
+          );
+        } else {
+          expect(encoder.lastToken!.isCancelled, isFalse);
+        }
+      }
+
+      scope.read(_authorized.notifier).state = false;
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(GifEditorPage, skipOffstage: false), findsOneWidget);
+      if (stage == 'trim') {
+        await tester.tap(find.byKey(const ValueKey('gif-trim-apply')));
+        await tester.pumpAndSettle();
+      }
+      if (stage == 'conversion') {
+        expect(encoder.lastToken!.isCancelled, isFalse);
+        gate.complete();
+      } else if (stage != 'result') {
+        await tester.runAsync(() => tester.tap(convert.hitTestable()));
+      }
+      final share = find.byKey(const ValueKey('gif-share'));
+      await _driveUntil(tester, () => share.evaluate().isNotEmpty);
+      if (stage == 'preview') {
+        final edit = find.byKey(const ValueKey('gif-remix'));
+        await tester.ensureVisible(edit);
+        await tester.pump();
+        await tester.runAsync(() => tester.tap(edit.hitTestable()));
+        await _driveUntil(
+          tester,
+          () => find.byType(CaptionStage).evaluate().isNotEmpty,
+        );
+        await tester.binding.handlePopRoute();
+        await _driveUntil(
+          tester,
+          () =>
+              share.evaluate().isNotEmpty &&
+              tester.widget<ButtonStyleButton>(share).onPressed != null,
+          advance: const Duration(milliseconds: 50),
+        );
+      }
+      expect(library.list(), isEmpty);
+      await tester.ensureVisible(share);
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(share.hitTestable()));
+      await _driveUntil(tester, () => shared.isNotEmpty);
+      expect(inspectGifOutput(shared.single).frameCount, greaterThan(1));
+      final save = find.byKey(const ValueKey('gif-save-local'));
+      await tester.ensureVisible(save);
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(save.hitTestable()));
+      await _driveUntil(
+        tester,
+        () => library.list().isNotEmpty && _canOpenLocal(tester),
+      );
+      final item = library.list().single;
+      expect(library.originalPost(item)?.site, Uri.parse(auth.url));
+      expect(
+        library.originalPost(item),
+        BoorusamaPostLink.fromPost(post, auth: auth),
+      );
+      expect(
+        await tester.runAsync(
+          () async => (await library.resolve(item.reference))!.readAsBytes(),
+        ),
+        orderedEquals(shared.single),
+      );
+      dismissAllToast();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('create-gif')), findsNothing);
+      expect(download.calls, 1);
+      expect(encoder.calls, 1);
+      await _driveUntil(tester, () => temp.listSync().isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Share Create GIF offers the complete 624-frame output', (
+    tester,
+  ) async {
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('gif-share-long-'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    final encoder = _Encoder(
+      duration: const Duration(seconds: 26),
+      frameRate: 24,
+    );
+    int? sharedFrames;
+    await _open(
+      tester,
+      post: _video,
+      backend: encoder,
+      root: root,
+      adapter: ShareActionAdapter((params) async {
+        final file = params.files!.single;
+        expect(file.mimeType, 'image/gif');
+        sharedFrames = inspectGifOutput(await file.readAsBytes()).frameCount;
+        return const ShareResult('', ShareResultStatus.success);
+      }),
+    );
+    await tester.runAsync(
+      () => tester.tap(find.byKey(const ValueKey('create-gif'))),
+    );
+    final convert = find.byKey(const ValueKey('gif-convert'));
+    await _driveUntil(tester, () => convert.evaluate().isNotEmpty);
+    await tester.runAsync(() => tester.tap(convert.hitTestable()));
+    final share = find.byKey(const ValueKey('gif-share'));
+    await _driveUntil(tester, () => share.evaluate().isNotEmpty);
+    await tester.ensureVisible(share);
+    await tester.pump();
+    await tester.runAsync(() => tester.tap(share.hitTestable()));
+    await _driveUntil(tester, () => sharedFrames != null);
+    expect(sharedFrames, 624);
+    expect(encoder.calls, 1);
+    await tester.binding.handlePopRoute();
+    await _driveUntil(
+      tester,
+      () => Directory('${root.path}/boorusama-share').listSync().isEmpty,
+      advance: const Duration(milliseconds: 50),
+    );
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('Create GIF preserves the 1152x720 source aspect ratio', (
     tester,
@@ -712,12 +1053,43 @@ void main() {
         () => tester.tap(find.byKey(const ValueKey('gif-convert'))),
       );
       await _driveUntil(tester, () => encoder.entered.isCompleted);
+      await tester.pump();
+      expect(find.byKey(const ValueKey('gif-cancel')), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const ValueKey('gif-convert')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<OutlinedButton>(find.byKey(const ValueKey('gif-open-trim')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, Icons.restart_alt),
+            )
+            .onPressed,
+        isNull,
+      );
+      for (final slider in tester.widgetList<Slider>(find.byType(Slider))) {
+        expect(slider.onChanged, isNull);
+      }
+      for (final chip in tester.widgetList<ChoiceChip>(
+        find.byType(ChoiceChip),
+      )) {
+        expect(chip.onSelected, isNull);
+      }
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
       );
       await tester.pump();
       expect(encoder.lastToken!.isCancelled, isFalse);
+      await tester.pump(const Duration(milliseconds: 500));
       expect(find.byKey(const ValueKey('gif-cancel')), findsOneWidget);
       expect(find.byKey(const ValueKey('gif-preview')), findsOneWidget);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -755,6 +1127,7 @@ void main() {
       addTearDown(() => root!.delete(recursive: true));
       final reply = Completer<bool>();
       String? savedPath;
+      int? requestId;
       const channel = MethodChannel('boorusama/gif_save');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -763,6 +1136,7 @@ void main() {
         saveCalls++;
         final args = Map<String, Object?>.from(call.arguments as Map);
         savedPath = args['source']! as String;
+        requestId = args['requestId']! as int;
         expect(call.method, 'saveToDirectory');
         expect(args['name'], 'boorusama_42.gif');
         expect(args['directory'], '/storage/emulated/0/Download/GIFs');
@@ -795,6 +1169,36 @@ void main() {
         () => tester.tap(find.byKey(const ValueKey('gif-save'))),
       );
       await _driveUntil(tester, () => saveCalls == 2);
+      final progress = find.byType(LinearProgressIndicator);
+      expect(progress, findsNothing);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.widget<LinearProgressIndicator>(progress).value, isNull);
+      Future<void> copied(int written, int total, int request) async {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(
+            MethodCall('saveProgress', {
+              'requestId': request,
+              'written': written,
+              'total': total,
+            }),
+          ),
+          (_) {},
+        );
+        await tester.pump();
+      }
+
+      final total = File(savedPath!).lengthSync();
+      await copied(total ~/ 2, total, requestId! - 1);
+      expect(tester.widget<LinearProgressIndicator>(progress).value, isNull);
+      await copied(total ~/ 2, total, requestId!);
+      expect(
+        tester.widget<LinearProgressIndicator>(progress).value,
+        (total ~/ 2) / total,
+      );
+      await copied(total, 0, requestId!);
+      expect(tester.widget<LinearProgressIndicator>(progress).value, isNull);
+      expect(find.byType(SnackBar), findsNothing);
       await tester.runAsync(() async {
         await tester.pageBack();
       });
@@ -802,6 +1206,8 @@ void main() {
       expect(await tester.runAsync(() => File(savedPath!).exists()), isTrue);
       reply.complete(true);
       await _driveUntil(tester, () => !File(savedPath!).existsSync());
+      await copied(total, total, requestId!);
+      expect(find.byType(SnackBar), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -956,7 +1362,7 @@ void main() {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 600)),
     );
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.scrollUntilVisible(
       find.byKey(const ValueKey('gif-cancel')),
       100,
@@ -1014,6 +1420,26 @@ void main() {
   });
 }
 
+class _ShareScopes extends ContentAccessScopes {
+  _ShareScopes(this.access);
+  final ContentAccessContext access;
+
+  @override
+  Map<String, ContentProfileScope> build() => {
+    if (ref.watch(_authorized))
+      access.config!.id: (
+        config: access.config!,
+        authEpoch: access.key.authEpoch,
+        bindingEpoch: ref.watch(_visibility).requireValue ? 1 : 2,
+      ),
+  };
+}
+
+final _authorized = StateProvider((_) => true);
+final _visibility = StateProvider<AsyncValue<bool>>(
+  (_) => const AsyncData(true),
+);
+
 final _video = dummyPost(
   id: 42,
   format: 'mp4',
@@ -1021,23 +1447,50 @@ final _video = dummyPost(
   videoUrl: 'https://site.test/full.mp4',
 );
 
+bool _canOpenLocal(WidgetTester tester) {
+  final open = find.byKey(const ValueKey('gif-open-local'));
+  return open.evaluate().isNotEmpty &&
+      tester.widget<OutlinedButton>(open).onPressed != null;
+}
+
 Future<void> _open(
   WidgetTester tester, {
   required Post post,
   required GifEncoderBackend? backend,
   Directory? root,
+  LocalMediaLibrary? library,
   ShareActionAdapter? adapter,
   double textScale = 1,
+  ContentAccessContext? access,
+  _Download? download,
 }) async {
   final fs = _FileSystem();
   when(fs.getTemporaryPath).thenAnswer((_) async => root?.path);
   final cache = _Cache();
   when(() => cache.generateCacheKey(any())).thenReturn('key');
   when(() => cache.getCachedFileBytes(any())).thenReturn(null);
-  final dio = Dio()..httpClientAdapter = _Download();
+  final dio = Dio()..httpClientAdapter = download ?? _Download();
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        if (access != null) ...[
+          contentAccessScopesProvider.overrideWith(() => _ShareScopes(access)),
+          contentAccessContextProvider.overrideWith(
+            (ref, key) =>
+                key == access.key &&
+                    ref.watch(_authorized) &&
+                    ref.watch(_visibility).requireValue
+                ? access
+                : null,
+          ),
+          contentPostVisibilityProvider.overrideWith(
+            (ref, request) => ref.watch(_visibility),
+          ),
+        ],
+        if (library != null) ...[
+          localMediaAvailableProvider.overrideWithValue(true),
+          localMediaLibraryProvider.overrideWith((_) => library),
+        ],
         loggerProvider.overrideWithValue(AppLogger()),
         gifEncoderBackendProvider.overrideWithValue(backend),
         gifSaveServiceProvider.overrideWithValue(
@@ -1062,26 +1515,29 @@ Future<void> _open(
         httpHeadersProvider.overrideWith((ref, config) => const {}),
         dioForWidgetProvider.overrideWith((ref, config) => dio),
       ],
-      child: MaterialApp(
-        theme: ThemeData(extensions: const [KurumiExtendedColorScheme()]),
-        builder: (context, child) => KurumiTheme(
-          data: KurumiThemeData.fromMaterial(Theme.of(context)),
-          child: TranslationProvider(
-            child: MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: TextScaler.linear(textScale)),
-              child: child!,
+      child: OKToast(
+        child: MaterialApp(
+          theme: ThemeData(extensions: const [KurumiExtendedColorScheme()]),
+          builder: (context, child) => KurumiTheme(
+            data: KurumiThemeData.fromMaterial(Theme.of(context)),
+            child: TranslationProvider(
+              child: MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: TextScaler.linear(textScale)),
+                child: child!,
+              ),
             ),
           ),
-        ),
-        home: Scaffold(
-          body: UnifiedPostShareSheet(
-            post: post,
-            auth: _auth,
-            viewer: _viewer,
-            imageCacheManager: cache,
-            shareAdapter: adapter,
+          home: Scaffold(
+            body: UnifiedPostShareSheet(
+              post: post,
+              auth: access?.config?.auth ?? _auth,
+              accessKey: access?.key,
+              viewer: _viewer,
+              imageCacheManager: cache,
+              shareAdapter: adapter,
+            ),
           ),
         ),
       ),
@@ -1091,36 +1547,59 @@ Future<void> _open(
 }
 
 class _Download implements HttpClientAdapter {
+  _Download({this.stage, this.gate});
+  final Future<void>? gate;
+  CancelToken? token;
+  final String? stage;
+  var calls = 0;
+  var cancelled = false;
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
-  ) async => ResponseBody.fromBytes(
-    [1, 2, 3],
-    200,
-    headers: {
-      Headers.contentTypeHeader: ['video/mp4'],
-    },
-  );
+  ) async {
+    calls++;
+    token = options.cancelToken;
+    if (gate != null) await gate;
+    if (stage == 'download') {
+      await cancelFuture;
+      cancelled = true;
+    }
+    return ResponseBody.fromBytes(
+      File('test/fixtures/post_quality/remix.mp4').readAsBytesSync(),
+      stage == 'partial' ? 206 : 200,
+      headers: {
+        Headers.contentTypeHeader: ['video/mp4'],
+        if (stage == 'short') Headers.contentLengthHeader: ['99999999'],
+      },
+    );
+  }
+
   @override
   void close({bool force = false}) {}
 }
 
 class _Encoder implements GifEncoderBackend {
   _Encoder({
+    this.conversionGate,
+    this.inspectionGate,
     this.pending = false,
     this.failure = false,
     this.inspectError,
     this.duration = const Duration(seconds: 2),
+    this.frameRate = 12,
     this.width = 16,
     this.height = 16,
   });
+  final double frameRate;
   final int width;
   final int height;
   final Duration duration;
   var inspections = 0;
   final bool pending;
+  final Future<void>? conversionGate;
+  final Future<void>? inspectionGate;
   final bool failure;
   final Exception? inspectError;
   final entered = Completer<void>();
@@ -1133,6 +1612,7 @@ class _Encoder implements GifEncoderBackend {
     required CancelToken cancelToken,
   }) async {
     inspections++;
+    if (inspectionGate != null) await inspectionGate;
     if (inspectError case final error?) throw error;
     return GifSourceMetadata(
       duration: duration,
@@ -1141,7 +1621,7 @@ class _Encoder implements GifEncoderBackend {
       height: height,
       rotationDegrees: 0,
       sampleAspectRatio: 1,
-      frameRate: 12,
+      frameRate: frameRate,
     );
   }
 
@@ -1158,6 +1638,7 @@ class _Encoder implements GifEncoderBackend {
       throw const GifConversionException(GifConversionFailure.encoder);
     }
     if (!entered.isCompleted) entered.complete();
+    if (conversionGate != null) await conversionGate;
     if (pending) {
       await cancelToken.whenCancel;
       return;
@@ -1185,13 +1666,17 @@ class _Encoder implements GifEncoderBackend {
   }) async => inspectGifOutput(await File(request.outputPath).readAsBytes());
 }
 
-Future<void> _driveUntil(WidgetTester tester, bool Function() complete) async {
+Future<void> _driveUntil(
+  WidgetTester tester,
+  bool Function() complete, {
+  Duration? advance,
+}) async {
   // File I/O uses real time; Riverpod/rendering also need fake-clock pumps.
   for (var attempt = 0; attempt < 100 && !complete(); attempt++) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
-    await tester.pump();
+    await tester.pump(advance);
   }
   expect(
     complete(),

@@ -49,6 +49,25 @@ public final class GifDocumentTransferTest {
         transfer.copy(runtime, target);
         assertArrayEquals(bytes, target.bytes.toByteArray());
     }
+    @Test public void reportsWrittenBytesBeforeFlushAndClose() throws Exception {
+        final long[] last = {0};
+        final boolean[] finalizing = {false};
+        transfer.copy(source, target, (written, total) -> {
+            assertEquals(target.bytes.size(), written);
+            assertFalse(target.closed);
+            if (total == 0) {
+                assertEquals(bytes.length, written);
+                finalizing[0] = true;
+            } else {
+                assertEquals(bytes.length, total);
+                assertTrue(written > last[0]);
+                last[0] = written;
+            }
+        });
+        assertTrue(finalizing[0]);
+        assertTrue(target.closed);
+        assertArrayEquals(bytes, target.bytes.toByteArray());
+    }
     @Test public void invalidSignatureNeverOpensDestination() throws Exception {
         bytes[0] = 0;
         Files.write(source.toPath(), bytes);

@@ -100,7 +100,13 @@ double? _readTimingFile(({String path, int? size}) input) {
 /// A valid single-frame GIF is still media. A multiframe GIF with any
 /// unspecified frame delay has no reliable loop duration.
 double? gifTimingFromBytes(Uint8List bytes) {
-  final info = inspectGifOutput(bytes, requireFixedTiming: true);
+  final info = inspectGifOutput(
+    bytes,
+    requireFixedTiming: true,
+    // Validation decodes one frame at a time, unlike Remix's compositing
+    // pass. Bound metadata and total work separately from editing limits.
+    decodeBudget: const (frames: 10000, pixels: 1000000000),
+  );
   final delays = info.frameDelayCentiseconds;
   if (!info.fullDecodeSucceeded || delays == null) return null;
   if (delays.length == 1) return 0;

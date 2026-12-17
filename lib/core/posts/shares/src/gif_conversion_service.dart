@@ -2,6 +2,7 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -28,6 +29,25 @@ class GifPreparedSource {
   }
 }
 
+/// Keep the verified canvas and actual timing with the leased file. The
+/// encoder can emit a different frame count than the selection predicts.
+class GifOutputLease extends ShareMediaLease {
+  GifOutputLease._({
+    required super.path,
+    required GifOutputValidation validation,
+  }) : width = validation.canvasWidth!,
+       height = validation.canvasHeight!,
+       frames = validation.frameCount!,
+       durationMs =
+           validation.frameDelayCentiseconds!.reduce((a, b) => a + b) * 10,
+       super(mimeType: 'image/gif', validatedSha256: validation.sha256);
+
+  final int width;
+  final int height;
+  final int frames;
+  final int durationMs;
+}
+
 class GifConversionService {
   GifConversionService({
     required this.preparation,
@@ -46,6 +66,41 @@ class GifConversionService {
     required String sourceUrl,
     required Map<String, String> headers,
     required CancelToken cancelToken,
+    void Function()? onAcquired,
+    void Function(GifConversionProgress)? onProgress,
+  }) => _prepareSource(
+    cancelToken: cancelToken,
+    onAcquired: onAcquired,
+    onProgress: onProgress,
+    acquire: () => preparation.prepare(
+      url: sourceUrl,
+      fallbackExtension: null,
+      kind: ShareMediaKind.video,
+      requireFullResponse: true,
+      headers: headers,
+      cancelToken: cancelToken,
+      onProgress: (value) => onProgress?.call(
+        GifConversionProgress(GifConversionStage.downloading, value),
+      ),
+    ),
+  );
+
+  Future<GifPreparedSource> prepareLocalSource({
+    required String path,
+    required String extension,
+    required String expectedSha256,
+    required CancelToken cancelToken,
+  }) => _prepareSource(
+    expectedSha256: expectedSha256,
+    acquire: () => preparation.prepareLocalVideo(path, extension, cancelToken),
+    cancelToken: cancelToken,
+  );
+
+  Future<GifPreparedSource> _prepareSource({
+    required Future<ShareMediaLease> Function() acquire,
+    void Function()? onAcquired,
+    String? expectedSha256,
+    required CancelToken cancelToken,
     void Function(GifConversionProgress)? onProgress,
   }) async {
     final encoder = backend;
@@ -57,15 +112,25 @@ class GifConversionService {
     ShareMediaLease? source;
     var stage = GifConversionStage.downloading;
     try {
-      source = await preparation.prepare(
-        url: sourceUrl,
-        fallbackExtension: null,
-        kind: ShareMediaKind.video,
-        headers: headers,
-        cancelToken: cancelToken,
-        onProgress: (value) =>
-            onProgress?.call(GifConversionProgress(stage, value)),
-      );
+      checkShareCancellation(cancelToken);
+      source = await acquire();
+      checkShareCancellation(cancelToken);
+      // Final authorization belongs to acquisition. Inspection is local, but
+      // the lease remains ours to release if either check fails.
+      onAcquired?.call();
+      // A library lookup confirms size only. Verify the private copy before
+      // trusting the local video's identity or attributing its metadata.
+      if (expectedSha256 != null) {
+        final bytes = File(source.path).openRead().map((chunk) {
+          checkShareCancellation(cancelToken);
+          return chunk;
+        });
+        final digest = await sha256.bind(bytes).single;
+        checkShareCancellation(cancelToken);
+        if (digest.toString() != expectedSha256) {
+          throw const ShareMediaException(ShareMediaFailure.unavailable);
+        }
+      }
       stage = GifConversionStage.inspecting;
       onProgress?.call(GifConversionProgress(stage, null));
       final metadata = await encoder.inspect(
@@ -109,7 +174,7 @@ class GifConversionService {
     }
   }
 
-  Future<ShareMediaLease> convertPrepared({
+  Future<GifOutputLease> convertPrepared({
     required GifPreparedSource source,
     required GifExportSettings settings,
     required CancelToken cancelToken,
@@ -123,7 +188,7 @@ class GifConversionService {
     preparedSource: source,
   );
 
-  Future<ShareMediaLease> convert({
+  Future<GifOutputLease> convert({
     required String sourceUrl,
     required Map<String, String> headers,
     GifExportSettings? settings,
@@ -142,7 +207,7 @@ class GifConversionService {
     var stage = GifConversionStage.downloading;
     ShareMediaLease? source;
     File? output;
-    ShareMediaLease? result;
+    GifOutputLease? result;
     GifConversionException? primaryFailure;
     StackTrace? primaryStack;
     try {
@@ -243,7 +308,19 @@ class GifConversionService {
       onProgress?.call(GifConversionProgress(stage, null));
       GifOutputValidation validation;
       try {
-        validation = await encoder.validateOutput(request, cancelToken: token);
+        validation = switch (encoder) {
+          final GifOutputProgressBackend reporting =>
+            await reporting.validateOutputWithProgress(
+              request,
+              cancelToken: token,
+              onProgress: (value) {
+                if (!token.isCancelled) {
+                  onProgress?.call(GifConversionProgress(stage, value));
+                }
+              },
+            ),
+          _ => await encoder.validateOutput(request, cancelToken: token),
+        };
       } catch (_) {
         checkShareCancellation(token);
         throw const GifConversionException(GifConversionFailure.invalidOutput);
@@ -253,7 +330,7 @@ class GifConversionService {
         throw const GifConversionException(GifConversionFailure.invalidOutput);
       }
       checkShareCancellation(token);
-      result = ShareMediaLease(path: output.path, mimeType: 'image/gif');
+      result = GifOutputLease._(path: output.path, validation: validation);
     } catch (error, stack) {
       primaryFailure = _mapFailure(error, token);
       primaryStack = stack;
@@ -351,12 +428,7 @@ bool gifOutputMatchesPlan(GifOutputValidation validation, GifExportPlan plan) {
     return false;
   }
 
-  final expectedCount =
-      (plan.duration.inMicroseconds *
-              plan.encodedSourceFrameRate /
-              Duration.microsecondsPerSecond)
-          .ceil();
-  if ((count - expectedCount).abs() > 1) {
+  if ((count - plan.expectedFrameCount).abs() > 1) {
     return false;
   }
 

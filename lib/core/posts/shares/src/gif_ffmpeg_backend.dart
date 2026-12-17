@@ -18,7 +18,11 @@ abstract interface class GifCommandRunner {
 }
 
 class FfmpegGifBackend
-    implements GifEncoderBackend, GifTimelineBackend, GifTimelineRegionBackend {
+    implements
+        GifEncoderBackend,
+        GifOutputProgressBackend,
+        GifTimelineBackend,
+        GifTimelineRegionBackend {
   const FfmpegGifBackend(this.runner, {this.rotationReader});
 
   final GifCommandRunner runner;
@@ -181,23 +185,61 @@ class FfmpegGifBackend
   Future<GifOutputValidation> validateOutput(
     GifEncodeRequest request, {
     required CancelToken cancelToken,
-  }) async {
-    await runner.run([
-      '-v',
-      'error',
-      '-xerror',
-      '-ignore_loop',
-      '1',
-      '-i',
-      request.outputPath,
-      '-an',
-      '-threads',
-      '1',
-      '-f',
-      'null',
-      '-',
-    ], cancelToken);
-    final result = await compute(_inspectOutputFile, request.outputPath);
+  }) => _validateOutput(request, cancelToken);
+
+  @override
+  Future<GifOutputValidation> validateOutputWithProgress(
+    GifEncodeRequest request, {
+    required CancelToken cancelToken,
+    required void Function(double? fraction) onProgress,
+  }) => _validateOutput(request, cancelToken, onProgress);
+
+  Future<GifOutputValidation> _validateOutput(
+    GifEncodeRequest request,
+    CancelToken cancelToken, [
+    void Function(double? fraction)? onProgress,
+  ]) async {
+    var last = 0.0;
+    await runner.run(
+      [
+        '-v',
+        'error',
+        '-xerror',
+        '-ignore_loop',
+        '1',
+        '-i',
+        request.outputPath,
+        '-an',
+        '-threads',
+        '1',
+        '-f',
+        'null',
+        '-',
+      ],
+      cancelToken,
+      onTime: (milliseconds) {
+        if (onProgress == null ||
+            cancelToken.isCancelled ||
+            milliseconds <= 0) {
+          return;
+        }
+        final ratio =
+            (milliseconds / request.plan.outputDuration.inMilliseconds).clamp(
+              0.0,
+              1.0,
+            );
+        if (ratio - last < .01) return;
+        last = ratio;
+        onProgress(ratio);
+      },
+    );
+    onProgress?.call(null);
+    final result = await compute(_inspectOutputFile, (
+      path: request.outputPath,
+      width: request.plan.width,
+      height: request.plan.height,
+      maxFrames: request.plan.expectedFrameCount + 1,
+    ));
     if (cancelToken.isCancelled) {
       throw const GifConversionException(GifConversionFailure.cancelled);
     }
@@ -205,8 +247,16 @@ class FfmpegGifBackend
   }
 }
 
-Future<GifOutputValidation> _inspectOutputFile(String path) async =>
-    inspectGifOutput(await File(path).readAsBytes());
+Future<GifOutputValidation> _inspectOutputFile(
+  ({String path, int width, int height, int maxFrames}) request,
+) async => inspectGifOutput(
+  await File(request.path).readAsBytes(),
+  expectedCanvas: (request.width, request.height),
+  decodeBudget: (
+    frames: request.maxFrames,
+    pixels: request.width * request.height * request.maxFrames,
+  ),
+);
 
 GifSourceMetadata gifMetadataFromProbe(String output, {int? fallbackRotation}) {
   final json = jsonDecode(output);

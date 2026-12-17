@@ -1,6 +1,7 @@
 part of 'local_media_library.dart';
 
 const localMediaBackupSourceId = 'local_media';
+const localMediaBackupSourceVersion = 2;
 const localMediaBackupPrefix = 'sources/local_media/';
 const localMediaBackupDatabasePath = '${localMediaBackupPrefix}library.db';
 const localMediaBackupMaxItems = 100000;
@@ -30,7 +31,10 @@ final class LocalMediaBackupEntry {
 final class LocalMediaBackupInventory {
   LocalMediaBackupInventory._(this.entries, this.bytes);
 
-  factory LocalMediaBackupInventory.read(File file) {
+  factory LocalMediaBackupInventory.read(
+    File file, {
+    int sourceVersion = localMediaBackupSourceVersion,
+  }) {
     if (file.lengthSync() > localMediaBackupMaxDatabase) {
       throw const FormatException('Local Media snapshot is too large');
     }
@@ -38,6 +42,11 @@ final class LocalMediaBackupInventory {
     try {
       if (db.userVersion != LocalMediaLibrary.schemaVersion) {
         throw const FormatException('Unsupported Local Media snapshot version');
+      }
+      if ((sourceVersion != 1 &&
+              sourceVersion != localMediaBackupSourceVersion) ||
+          _hasLinks(db) != (sourceVersion == localMediaBackupSourceVersion)) {
+        throw const FormatException('Unexpected Local Media source schema');
       }
       _validateDatabase(db);
       final count =
@@ -129,18 +138,24 @@ final class LocalMediaBackupInventory {
   static bool _validOptionalString(Object? value) =>
       value == null || value is String;
 
-  static const _relations = [
+  // Published v1 snapshots predate Remix provenance.
+  static bool _hasLinks(Database db) => db
+      .select(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'media_original_link'",
+      )
+      .isNotEmpty;
+
+  static List<String> _relations(Database db) => [
+    if (_hasLinks(db)) 'media_original_link',
     'media_tag',
     'media_exact_match',
     'media_similar_match',
   ];
 
   static void _validateDatabase(Database db) {
-    const expected = {
+    final expected = {
       'media',
-      'media_tag',
-      'media_exact_match',
-      'media_similar_match',
+      ..._relations(db),
       'pending',
     };
     final tables = db.select(
@@ -190,7 +205,7 @@ final class LocalMediaBackupInventory {
   }
 
   static void _validateTextBounds(Database db) {
-    const limits = {
+    final limits = {
       'media': {
         'sha256': 64,
         'md5': 32,
@@ -202,12 +217,14 @@ final class LocalMediaBackupInventory {
         'source_md5': 128,
       },
       'media_tag': {'name': 640, 'category': 640},
-      'media_exact_match': {'host': 8192, 'profile_id': 2048, 'post_id': 8192},
-      'media_similar_match': {
-        'host': 8192,
-        'profile_id': 2048,
-        'post_id': 8192,
-      },
+      if (_hasLinks(db))
+        'media_original_link': {'uri': BoorusamaPostLink.maxLength},
+      for (final table in ['media_exact_match', 'media_similar_match'])
+        table: {
+          'host': 8192,
+          'profile_id': 2048,
+          'post_id': 8192,
+        },
     };
     for (final table in limits.entries) {
       final invalidValue = table.value.entries
@@ -237,10 +254,10 @@ final class LocalMediaBackupInventory {
         )) {
       throw const FormatException('Invalid Local Media ID sequence');
     }
-    for (final table in _relations) {
+    for (final table in _relations(db)) {
       if (db.select('''
         SELECT 1 FROM $table AS t LEFT JOIN media AS m ON m.id = t.media_id
-        WHERE m.id IS NULL LIMIT 1
+        WHERE m.id IS NULL ${table == 'media_original_link' ? 'OR m.editor_made != 1' : ''} LIMIT 1
       ''').isNotEmpty) {
         throw const FormatException(
           'Local Media metadata has a missing parent',
@@ -251,7 +268,11 @@ final class LocalMediaBackupInventory {
         final cursor = statement.selectCursor();
         while (cursor.moveNext()) {
           final row = cursor.current;
-          if (table == 'media_tag') {
+          if (table == 'media_original_link') {
+            if (LocalMediaLibrary._canonicalLink(row['uri']) == null) {
+              throw const FormatException('Invalid original post link');
+            }
+          } else if (table == 'media_tag') {
             final name = row['name'] as String;
             final category = row['category'] as String;
             if (normalizeLocalMediaTag((name: name, category: category)).name !=
@@ -329,8 +350,15 @@ extension LocalMediaBackup on LocalMediaLibrary {
         return operation();
       });
 
-  Future<void> snapshotForBackup(File destination) => Isolate.run(
-    _BackupSnapshotJob(p.join(_root.path, 'library.db'), destination.path).run,
+  Future<void> snapshotForBackup(
+    File destination, {
+    bool forRollback = false,
+  }) => Isolate.run(
+    _BackupSnapshotJob(
+      p.join(_root.path, 'library.db'),
+      destination.path,
+      forRollback,
+    ).run,
   );
 
   File backupMediaFile(LocalMediaBackupEntry entry) =>
@@ -342,11 +370,29 @@ extension LocalMediaBackup on LocalMediaLibrary {
   }
 }
 
+// Never migrate unpublished profile-bound records or omit them silently.
+bool _hasDevelopmentTable(Database db) {
+  if (db
+      .select(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'media_original_post'",
+      )
+      .isEmpty) {
+    return false;
+  }
+  if (db.select('SELECT 1 FROM media_original_post LIMIT 1').isNotEmpty) {
+    throw const FormatException(
+      'Unpublished Local Media provenance requires manual review',
+    );
+  }
+  return true;
+}
+
 final class _BackupSnapshotJob {
-  const _BackupSnapshotJob(this.database, this.destination);
+  const _BackupSnapshotJob(this.database, this.destination, this.forRollback);
 
   final String database;
   final String destination;
+  final bool forRollback;
 
   Future<void> run() async {
     final source = LocalMediaBackupInventory._open(File(database));
@@ -355,6 +401,10 @@ final class _BackupSnapshotJob {
       try {
         await source.backup(target, nPage: -1).drain<void>();
         target.execute('PRAGMA journal_mode = DELETE');
+        // Only the disposable export copy may omit an empty review table.
+        if (!forRollback && _hasDevelopmentTable(target)) {
+          target.execute('DROP TABLE media_original_post');
+        }
       } finally {
         target.close();
       }

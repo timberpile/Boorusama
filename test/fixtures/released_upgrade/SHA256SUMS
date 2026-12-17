@@ -24,3 +24,6 @@ fd4c065bd9916d44644962c48f1dde94b2961eb4e4148c485e62d174e53fb250  ./v4.6.1-timbe
 93bd01cb0cb73ed0e3f7514f8c4828aae19eaed4348be23a7e28d27d15c07d57  ./v4.6.1-timberpile.3/interrupted-import/import_transactions/released-rollback/plan.json
 4ce02271632c89540a65bcc07929f5823d0c51107f45e984f62c589e0dd2611f  ./v4.6.1-timberpile.3/interrupted-import/import_transactions/released-rollback/rollback/bookmarks.data
 f84912561f5aeee3fd1a2cd496b277829ff3680416ba186c2a193f3ef5dfb144  v4.5.0-timberpile.3/storage/data/download.db
+520702df5344d08c23b5d82bbfcc5348f524230694506ed16177c7c7009bb747  v4.6.3-timberpile.1/library.db
+0f7250cbf8c53283af4c59919b4abb16bc384fd4859e187ba853ffdb1b25c9e4  v4.6.3-timberpile.1/local.bsexport
+275f1bcbbb585c71e3b2184304eccfa0e37de92022ca3b6f4e9c10df32318d85  v4.6.3-timberpile.1/media/27/275f1bcbbb585c71e3b2184304eccfa0e37de92022ca3b6f4e9c10df32318d85.png

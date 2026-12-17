@@ -226,7 +226,7 @@ class DanbooruPostActionToolbar extends ConsumerWidget {
                 ViewerToolbarSimpleButtonData(
                   action: ViewerToolbarAction.edit,
                   icon: Icons.edit_outlined,
-                  title: context.t.generic.action.edit,
+                  title: context.t.post.action.edit_metadata,
                   placement: ButtonPlacement.menuOnly,
                   onPressed: () => ref.danbooruEdit(post),
                 ),

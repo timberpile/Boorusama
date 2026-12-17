@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -38,6 +39,7 @@ class GifSaveChannel(private val context: Context, messenger: BinaryMessenger) {
                 val source = call.argument<String>("source")
                 val name = call.argument<String>("name")
                 val directory = call.argument<String>("directory")
+                val requestId = call.argument<Number>("requestId")?.toLong()
                 if (source == null || directory.isNullOrEmpty() || name == null ||
                     !name.matches(Regex("[A-Za-z0-9._-]+\\.gif"))) {
                     result.error("gif_save_failed", "GIF destination is unavailable", null)
@@ -46,7 +48,21 @@ class GifSaveChannel(private val context: Context, messenger: BinaryMessenger) {
                         var target: Target? = null
                         try {
                             target = destination(directory, name)
-                            transfer.copy(File(source), target)
+                            var lastUpdate = -120L
+                            transfer.copy(File(source), target) { written, total ->
+                                val now = SystemClock.elapsedRealtime()
+                                if (requestId != null &&
+                                    (total == 0L || written == total || now - lastUpdate >= 120L)) {
+                                    lastUpdate = now
+                                    main.post {
+                                        channel.invokeMethod("saveProgress", mapOf(
+                                            "requestId" to requestId,
+                                            "written" to written,
+                                            "total" to total,
+                                        ))
+                                    }
+                                }
+                            }
                             target.complete()
                             main.post { result.success(true) }
                         } catch (error: Exception) {

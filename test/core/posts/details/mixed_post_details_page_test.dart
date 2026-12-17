@@ -1,3 +1,22 @@
+import 'package:boorusama/core/posts/shares/src/gif_trim_editor.dart';
+import 'package:boorusama/core/widgets/booru_menu_button_row.dart';
+import 'package:boorusama/core/ddos/handler/providers.dart';
+import 'package:boorusama/core/posts/image_text_editor/remix_colors.dart';
+import 'package:boorusama/core/posts/image_text_editor/remix_exit.dart';
+import 'package:boorusama/core/posts/image_text_editor/remix_gif.dart';
+import 'package:boorusama/core/posts/image_text_editor/remix_result.dart';
+import 'package:boorusama/core/posts/image_text_editor/gif_remix_page.dart';
+import 'package:boorusama/core/posts/shares/src/gif_editor_page.dart';
+import 'package:boorusama/core/posts/shares/src/gif_export_contract.dart';
+import 'package:boorusama/core/posts/shares/src/gif_ffmpeg_runner.dart';
+import 'package:boorusama/core/posts/shares/src/gif_output_inspection.dart';
+import 'package:boorusama/core/posts/shares/src/gif_save_service.dart';
+import 'package:image/image.dart' as image_tools;
+import 'package:boorusama/core/content/content_media_dio.dart';
+import 'package:boorusama/core/posts/image_text_editor/caption_composition.dart';
+import 'package:boorusama/core/posts/image_text_editor/caption_editor_page.dart';
+import 'package:boorusama/core/posts/image_text_editor/caption_source.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:boorusama/core/posts/details_pageview/src/post_details_overlay.dart';
 import 'package:go_router/go_router.dart';
@@ -91,6 +110,7 @@ import 'package:flutter/services.dart'
         MethodCall,
         MethodChannel,
         SystemChannels,
+        StandardMethodCodec,
         LogicalKeyboardKey;
 
 // Flutter imports:
@@ -118,6 +138,8 @@ import 'package:boorusama/boorus/danbooru/posts/details/widgets.dart';
 import 'package:boorusama/boorus/e621/e621.dart';
 import 'package:boorusama/boorus/e621/e621_builder.dart';
 import 'package:boorusama/boorus/e621/posts/post_data.dart';
+import 'package:boorusama/boorus/gelbooru_v2/posts/post_data.dart'
+    show GelbooruV2PostData;
 import 'package:boorusama/boorus/pixiv/pixiv.dart';
 import 'package:booru_clients/pixiv.dart';
 import 'package:boorusama/boorus/pixiv/client_provider.dart';
@@ -171,10 +193,13 @@ import 'package:boorusama/core/navigation/navigation_chrome_controller.dart';
 import 'package:boorusama/core/navigation/navigation_overlay_insets.dart';
 import 'package:boorusama/core/posts/shares/src/providers.dart';
 import 'package:boorusama/core/posts/post/types.dart';
+import 'package:boorusama/core/posts/post/providers.dart';
 import 'package:boorusama/core/posts/rating/types.dart';
 import 'package:boorusama/core/posts/sources/types.dart';
 import 'package:boorusama/core/premiums/providers.dart';
 import 'package:boorusama/core/router.dart';
+import 'package:boorusama/core/posts/links/boorusama_post_link.dart';
+import 'package:boorusama/core/posts/links/boorusama_post_link_page.dart';
 import 'package:boorusama/core/settings/providers.dart';
 import 'package:boorusama/core/settings/types.dart';
 import 'package:boorusama/core/themes/colors/providers.dart';
@@ -201,7 +226,4384 @@ import '../../../support/fakes/memory_repositories.dart'
 
 const _viewerCaptureDirectory = String.fromEnvironment('VIEWER_CAPTURE_DIR');
 
+Uint8List _overLimitAnimation() {
+  final encoder = image_tools.GifEncoder();
+  final palette = image_tools.PaletteUint8(256, 3)..setRgb(0, 26, 127, 92);
+  final frame = image_tools.Image(width: 2, height: 2, palette: palette);
+  for (var index = 0; index < 501; index++) {
+    encoder.addFrame(frame, duration: index.isEven ? 3 : 7);
+  }
+  return encoder.finish()!;
+}
+
+Uint8List _remixAnimation() {
+  final encoder = image_tools.GifEncoder(repeat: 2);
+  for (final (index, delay) in [13, 27, 19].indexed) {
+    final palette = image_tools.PaletteUint8(256, 3)
+      ..setRgb(0, 26, 127, 92)
+      ..setRgb(1, 24, 35, 241);
+    final image = image_tools.Image(width: 192, height: 192, palette: palette);
+    for (final pixel in image) {
+      if (pixel.y >= 24 &&
+          pixel.y < 40 &&
+          pixel.x >= 60 + index * 32 &&
+          pixel.x < 76 + index * 32) {
+        pixel.index = 1;
+      }
+    }
+    encoder.addFrame(image, duration: delay);
+  }
+  return encoder.finish()!;
+}
+
 void main() {
+  for (final (width, scale) in [(320.0, 1.0), (360.0, 1.0), (360.0, 2.0)]) {
+    testWidgets(
+      'Discard dialog fits actions safely at $width dp and ${scale}x',
+      (
+        tester,
+      ) async {
+        _mobileViewport(tester, size: Size(width, 680));
+        await _loadViewerCaptureFonts(tester);
+        final capture = GlobalKey();
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: capture,
+            child: BooruLocalization(
+              child: MaterialApp(
+                debugShowCheckedModeBanner: false,
+                theme: ThemeData(fontFamily: 'Roboto'),
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(textScaler: TextScaler.linear(scale)),
+                  child: child!,
+                ),
+                home: const Scaffold(),
+              ),
+            ),
+          ),
+        );
+        Future<bool?> show() =>
+            confirmRemixDiscard(tester.element(find.byType(Scaffold)));
+        final result = show();
+        await tester.pumpAndSettle();
+        final name = width == 320 ? 'discard-narrow' : 'discard-$scale';
+        await _captureRemix(tester, capture, '$name.png');
+        final discard = find.widgetWithText(OutlinedButton, 'Discard');
+        final keep = find.widgetWithText(FilledButton, 'Keep Editing');
+        expect(discard, findsOneWidget);
+        final button = tester.widget<OutlinedButton>(discard);
+        final error = Theme.of(tester.element(discard)).colorScheme.error;
+        expect(button.style!.foregroundColor!.resolve({}), error);
+        expect(button.style!.side!.resolve({})!.color, error);
+        final left = tester.getRect(discard);
+        final right = tester.getRect(keep);
+        expect(left.width, right.width);
+        if (scale == 1) {
+          expect(left.size, right.size);
+          expect(left.top, right.top);
+          expect(right.left - left.right, 8);
+        } else {
+          expect(left.left, right.left);
+          expect(right.top - left.bottom, 8);
+        }
+        await tester.tap(keep);
+        await tester.pumpAndSettle();
+        expect(await result, isFalse);
+        final dismissed = show();
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(5, 5));
+        await tester.pumpAndSettle();
+        expect(await dismissed, isNull);
+        final confirmed = show();
+        await tester.pumpAndSettle();
+        await tester.tap(discard);
+        await tester.pumpAndSettle();
+        expect(await confirmed, isTrue);
+      },
+    );
+  }
+
+  for (final scenario in [
+    'captions',
+    'focused drag',
+    'drag blocks semantic edits',
+    'drag interrupted by GIF failure',
+    'Text cancel after GIF failure',
+    'Draw cancel after GIF failure',
+    'Draw stale apply after GIF failure',
+    'Text stale apply after GIF failure',
+    'placement',
+    'preview',
+    'hint',
+    'hint interrupted',
+    'colors',
+    'alignment popup',
+    'alignment keyboard',
+    'alignment interrupted by GIF failure',
+    'alignment ignores stale selection after GIF failure',
+    'alignment interrupted by delete',
+    'choice edges',
+    'wide choice edges',
+    'picker layout',
+    'picker large',
+    'picker fallback',
+    'palette',
+    'wide palette',
+    'custom color keyboard hidden',
+    'custom color keyboard shown',
+    'toggle',
+    'wide toggle',
+    'lines',
+    'wide lines',
+    'backgrounds',
+    'draw',
+    'crop',
+    'mirror',
+    'combined',
+    'deleted still',
+    'deleted linked source and offline retry',
+    'lost result',
+    'deleted GIF',
+    'replaced library',
+    'animated',
+    'tall',
+    'wide',
+    'standard',
+  ]) {
+    testWidgets(
+      scenario == 'captions'
+          ? 'Local Media Viewer captions at 320 dp with IME, drag and pinch-twist'
+          : 'Remix tools $scenario via Local Media Viewer',
+      (tester) async {
+        final wide = scenario.startsWith('wide');
+        final linked = scenario == 'deleted linked source and offline retry';
+        final standard = scenario == 'standard' || wide || linked;
+        _mobileViewport(
+          tester,
+          size: wide
+              ? const Size(900, 600)
+              : standard
+              ? const Size(356, 784)
+              : const Size(320, 640),
+        );
+        tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+        tester.view.padding = const FakeViewPadding(bottom: 24);
+        addTearDown(tester.view.resetViewPadding);
+        addTearDown(tester.view.resetPadding);
+        addTearDown(tester.view.resetViewInsets);
+        final height = scenario == 'tall' ? 350 : 192;
+        final input = image_tools.Image(width: 192, height: height);
+        image_tools.fill(input, color: image_tools.ColorRgb8(26, 127, 92));
+        final animated =
+            scenario == 'animated' ||
+            scenario == 'deleted GIF' ||
+            scenario.endsWith('GIF failure') ||
+            wide;
+        final captionSource = animated
+            ? _remixAnimation()
+            : image_tools.encodePng(input);
+        final directory = Directory.systemTemp.createTempSync('caption-local');
+        final link = linked ? BoorusamaPostLink.fromPost(_posts.first)! : null;
+        final repo = _OriginalPostRepo(_posts.first);
+        final library = (await tester.runAsync(
+          () => LocalMediaLibrary.open(directory),
+        ))!;
+        final original = (await tester.runAsync(() async {
+          await library.import(
+            Stream.value(captionSource),
+            inspect: (_, _) async =>
+                (width: 192, height: height, durationMs: null),
+            cancellation: LocalMediaCancellation(),
+            budget: LocalMediaImportBudget(),
+            tags: const [(name: 'artist_one', category: 'artist')],
+            rating: Rating.sensitive,
+            source: 'https://art.example/work',
+            editorMade: linked,
+            originalPost: link,
+          );
+          return library.list().single;
+        }))!;
+        final post = original.toPost();
+        final router = _captionViewerRouter(post);
+        final harness = _Harness(
+          router: router,
+          posts: [post],
+          configurations: linked ? [_configs.first, _globalConfig] : const [],
+          overrides: [
+            if (linked) ...[
+              originAwarePostRepoProvider.overrideWith((_, config) {
+                expect(config.id, _configs.first.id);
+                return repo;
+              }),
+              blacklistTagsProvider.overrideWith((_, _) => <String>{}),
+              contentEffectiveBlacklistProvider.overrideWith(
+                (_, _) => const AsyncData(<String>{}),
+              ),
+            ],
+            bookmarkProvider.overrideWith(_ViewerBookmarks.new),
+            localMediaLibraryProvider.overrideWith((_) => library),
+          ],
+        );
+        final capture = GlobalKey();
+        final captureTheme = await _remixCaptureTheme(tester);
+        try {
+          await tester.pumpWidget(
+            RepaintBoundary(
+              key: capture,
+              child: harness.buildRouter(
+                router,
+                textScale: standard || scenario == 'picker layout'
+                    ? 1
+                    : scenario == 'picker fallback'
+                    ? 2.25
+                    : 2,
+                theme: captureTheme,
+              ),
+            ),
+          );
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () =>
+                  harness.container
+                      .read(localMediaPresentationProvider(original.reference))
+                      .valueOrNull
+                      ?.file !=
+                  null,
+              reason: 'local source resolution',
+            ),
+          );
+          await _openCaptionFromViewer(tester);
+          await _waitForCaption(tester);
+          final field = find.byType(EditableText);
+          final add = find.widgetWithText(TextButton, 'Text');
+          final remove = find.bySemanticsLabel('Remove Text');
+          final cancel = find.descendant(
+            of: find.byType(KurumiAppBar),
+            matching: find.byTooltip('Cancel'),
+          );
+          ({Rect viewport, Rect image, CaptionCamera camera}) geometry() {
+            final painter = _captionPainter(tester);
+            final viewport = tester.getRect(_captionPreview);
+            return (
+              viewport: viewport,
+              image: painter.camera
+                  .imageRect(viewport.size, captionImageSize(painter.image))
+                  .shift(viewport.topLeft),
+              camera: painter.camera,
+            );
+          }
+
+          void ime(double bottom) {
+            tester.view.viewInsets = FakeViewPadding(bottom: bottom);
+            tester.view.padding = FakeViewPadding(bottom: bottom > 0 ? 0 : 24);
+          }
+
+          Future<void> startCaption(String text) async {
+            await tester.tap(add.hitTestable());
+            await tester.pump();
+            expect(tester.widget<EditableText>(field).controller.text, isEmpty);
+            expect(tester.testTextInput.isVisible, isTrue);
+            await tester.enterText(field, text);
+            await tester.pump();
+          }
+
+          Future<void> backFromPopup() async {
+            await tester.binding.handlePopRoute();
+            await tester.pump();
+            expect(field, findsNothing);
+            expect(tester.testTextInput.isVisible, isFalse);
+          }
+
+          if (scenario == 'drag blocks semantic edits') {
+            await startCaption('Moving');
+            await backFromPopup();
+            const edit = 'Edit Moving';
+            final actions = tester.widget<Semantics>(_zoomAction(edit));
+            final queued = actions.properties.customSemanticsActions!.entries;
+            final queuedEdit = queued
+                .singleWhere((entry) => entry.key.label == edit)
+                .value;
+            final queuedRemove = queued
+                .singleWhere((entry) => entry.key.label == 'Remove Moving')
+                .value;
+            final caption = _captionPainter(tester).captions.single;
+            final drag = await tester.startGesture(
+              _captionPoint(tester, caption),
+            );
+            await drag.moveBy(const Offset(32, -24));
+            await tester.pump();
+            expect(remove, findsOneWidget);
+            queuedEdit();
+            queuedRemove();
+            await tester.pump();
+            expect(_captionPainter(tester).captions, hasLength(1));
+            expect(_zoomAction(edit), findsNothing);
+            await _captureRemix(tester, capture, 'semantic-edit-blocked.png');
+            await drag.up();
+            await tester.pump();
+            expect(remove, findsNothing);
+            expect(add.hitTestable(), findsOneWidget);
+            expect(field, findsNothing);
+            await _captureRemix(tester, capture, 'semantic-drag-recovered.png');
+            _invokeZoomAction(tester, edit);
+            await tester.pump();
+            expect(
+              tester.widget<EditableText>(field).controller.text,
+              'Moving',
+            );
+            return;
+          }
+
+          RemixPlayback playback() => tester
+              .widgetList<ListenableBuilder>(find.byType(ListenableBuilder))
+              .map((builder) => builder.listenable)
+              .whereType<RemixPlayback>()
+              .single;
+
+          Future<void> retryGif() async {
+            await tester.runAsync(() async {
+              await tester.tap(find.text('Retry').hitTestable());
+              await pumpUntil(
+                tester,
+                () => _captionPreview.evaluate().isNotEmpty,
+                reason: 'GIF retry',
+              );
+            });
+            await tester.pump();
+          }
+
+          if (scenario == 'drag interrupted by GIF failure') {
+            await startCaption('Moving');
+            await backFromPopup();
+            final animation = playback();
+            Offset point() =>
+                _captionPoint(tester, _captionPainter(tester).captions.single);
+            final drag = await tester.startGesture(point());
+            await drag.moveBy(const Offset(32, -24));
+            await tester.pump();
+            await drag.moveTo(tester.getCenter(remove));
+            await tester.pump();
+            expect(find.byIcon(Icons.delete), findsOneWidget);
+            await drag.moveTo(geometry().image.center);
+            await tester.pump();
+            final position = point();
+            animation.reportFailure();
+            await drag.moveBy(const Offset(20, 0));
+            await tester.pump();
+            expect(_captionPreview, findsNothing);
+            await _captureRemix(tester, capture, 'gif-drag-failed.png');
+            await retryGif();
+            expect(remove, findsNothing);
+            expect(add.hitTestable(), findsOneWidget);
+            expect(point(), position);
+            await _captureRemix(tester, capture, 'gif-drag-retried.png');
+            final next = await tester.startGesture(point());
+            await next.moveBy(const Offset(-32, 24));
+            await tester.pump();
+            final moved = point();
+            await drag.moveTo(tester.getCenter(remove));
+            await drag.up();
+            await tester.pump();
+            expect(_captionPainter(tester).captions, hasLength(1));
+            expect(point(), moved);
+            expect(remove, findsOneWidget);
+            await next.up();
+            await tester.pump();
+            expect(remove, findsNothing);
+            expect(add.hitTestable(), findsOneWidget);
+            return;
+          }
+
+          if (scenario == 'focused drag') {
+            await startCaption('Moving');
+            ime(240);
+            final input = tester.widget<EditableText>(field);
+            const selection = TextSelection.collapsed(offset: 3);
+            input.controller.selection = selection;
+            await tester.pumpAndSettle();
+            final initial = geometry();
+            final caption = _captionPainter(tester).captions.single;
+            final center = _captionPoint(tester, caption);
+            const grip = Offset(6, 0);
+            void checkEditing() {
+              expect(input.focusNode.hasFocus, isTrue);
+              expect(input.controller.selection, selection);
+              expect(tester.testTextInput.isVisible, isTrue);
+              expect(_captionPainter(tester).selectedId, caption.id);
+              expect(geometry(), initial);
+            }
+
+            checkEditing();
+            expect(find.semantics.byValue('Moving'), findsOneWidget);
+            await _captureRemix(
+              tester,
+              capture,
+              'drag-before-simulated-ime.png',
+            );
+            final drag = await tester.startGesture(center + grip);
+            await drag.moveBy(const Offset(2, 0));
+            await tester.pump();
+            expect(field.hitTestable(), findsOneWidget);
+            expect(remove, findsNothing);
+            const delta = Offset(36, -32);
+            await drag.moveTo(center + grip + delta);
+            await tester.pump();
+            expect(remove, findsOneWidget);
+            expect(field.hitTestable(), findsNothing);
+            expect(find.byTooltip('Color').hitTestable(), findsNothing);
+            expect(find.semantics.byValue('Moving'), findsNothing);
+            await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+            await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+            await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+            await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+            await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+            await tester.pump();
+            expect(_captionPainter(tester).captions, hasLength(1));
+            checkEditing();
+            expect(
+              _captionPoint(tester, _captionPainter(tester).captions.single),
+              offsetMoreOrLessEquals(center + delta),
+            );
+            await _captureRemix(
+              tester,
+              capture,
+              'drag-during-simulated-ime.png',
+            );
+            await drag.moveTo(tester.getCenter(remove));
+            await tester.pumpAndSettle();
+            expect(find.byIcon(Icons.delete), findsOneWidget);
+            checkEditing();
+            await _captureRemix(
+              tester,
+              capture,
+              'drag-hover-simulated-ime.png',
+            );
+            await drag.moveTo(center + grip - const Offset(36, 24));
+            await tester.pumpAndSettle();
+            expect(find.byIcon(Icons.delete_outline), findsOneWidget);
+            await drag.up();
+            await tester.pumpAndSettle();
+            checkEditing();
+            expect(remove, findsNothing);
+            expect(field.hitTestable(), findsOneWidget);
+            await _captureRemix(
+              tester,
+              capture,
+              'drag-release-simulated-ime.png',
+            );
+            final cancelDrag = await tester.startGesture(
+              _captionPoint(tester, _captionPainter(tester).captions.single),
+            );
+            await cancelDrag.moveBy(delta);
+            await tester.pump();
+            await cancelDrag.moveTo(tester.getCenter(remove));
+            await tester.pump();
+            await cancelDrag.cancel();
+            await tester.pumpAndSettle();
+            checkEditing();
+            expect(remove, findsNothing);
+            expect(field.hitTestable(), findsOneWidget);
+            return;
+          }
+
+          if (scenario == 'placement') {
+            await startCaption('');
+            ime(260);
+            await tester.pumpAndSettle();
+            await tester.enterText(field, 'Anchor');
+            await tester.pumpAndSettle();
+            Offset relativeCenter() {
+              final image = geometry().image;
+              final point = _captionPoint(
+                tester,
+                _captionPainter(tester).captions.single,
+              );
+              return (point - image.topLeft) / image.width;
+            }
+
+            final anchor = relativeCenter();
+            for (final inset in [160.0, 0.0, 300.0, 0.0]) {
+              ime(inset);
+              await tester.pumpAndSettle();
+              expect((relativeCenter() - anchor).distance, lessThan(1e-6));
+            }
+            await backFromPopup();
+            expect((relativeCenter() - anchor).distance, lessThan(1e-6));
+            return;
+          }
+
+          if (scenario.startsWith('deleted ') ||
+              scenario == 'replaced library') {
+            if (scenario == 'replaced library') {
+              await tester.runAsync(() async {
+                library.notifyBackupRestore(replaced: true);
+                await pumpUntil(
+                  tester,
+                  () => add.evaluate().isEmpty,
+                  reason: 'replacement invalidates the destination',
+                );
+              });
+              expect(
+                find.text('This image is no longer available.'),
+                findsOneWidget,
+              );
+              expect(library.list(), hasLength(1));
+              return;
+            }
+            await tester.runAsync(() => library.delete(original.reference));
+            await tester.pump();
+            expect(add, findsOneWidget);
+            await startCaption('Independent');
+            await backFromPopup();
+            await _renderRemixResult(tester);
+            await _saveRemixResult(tester);
+            final saved = library.list().single;
+            expect(saved.sourceMd5, original.md5);
+            expect(saved.tags, original.tags);
+            expect(saved.rating, original.rating);
+            expect(saved.source, original.source);
+            expect(library.originalPost(saved), link);
+            if (linked) {
+              expect(library.find(original.reference), isNull);
+              await _openSavedRemixItem(tester, saved);
+              await tester.pumpAndSettle();
+              await _pageViewController(tester).expandToSnapPoint();
+              await tester.pumpAndSettle();
+              final card = find.text('Original Post');
+              await tester.ensureVisible(card);
+              await tester.pumpAndSettle();
+              repo.offline = true;
+              await tester.tap(card.hitTestable());
+              await tester.pumpAndSettle();
+              expect(repo.requests, 1);
+              expect(
+                find.textContaining('Cannot reach server'),
+                findsOneWidget,
+              );
+              await _captureRemix(tester, capture, 'linked-offline.png');
+              repo.offline = false;
+              await tester.tap(find.text('Retry').hitTestable());
+              await tester.pumpAndSettle();
+              expect(repo.requests, 2);
+              final viewer = tester.widget<MixedPostDetailsPage>(
+                find.byType(MixedPostDetailsPage),
+              );
+              expect(BoorusamaPostLink.fromPost(viewer.posts.single), link);
+              expect(viewer.fallbackConfig?.id, _configs.first.id);
+              await tester.binding.handlePopRoute();
+              await tester.pumpAndSettle();
+              expect(card, findsOneWidget);
+              expect(library.list().single.reference, saved.reference);
+            }
+            return;
+          }
+
+          Future<void> moveCaptionTo(ImageCaption caption, Offset point) async {
+            final start = _captionPoint(tester, caption);
+            final gesture = await tester.startGesture(start);
+            await gesture.moveTo(point);
+            await gesture.up();
+            await tester.pump();
+          }
+
+          expect(field, findsNothing);
+          expect(find.byType(Slider), findsNothing);
+          expect(find.textContaining('Pinch and twist'), findsNothing);
+          Future<void> tapTool(String label) async {
+            if (field.evaluate().isNotEmpty) await backFromPopup();
+            await tester.tap(
+              find.widgetWithText(TextButton, label).hitTestable(),
+            );
+            await tester.pumpAndSettle();
+          }
+
+          Future<void> tapVisible(Finder finder) async {
+            await tester.ensureVisible(finder);
+            await tester.pumpAndSettle();
+            await tester.tap(finder.hitTestable());
+            await tester.pumpAndSettle();
+          }
+
+          Future<Finder> decodedPreview() async {
+            final preview = find.byWidgetPredicate(
+              (w) => w is Image && w.semanticLabel == 'Image Preview',
+            );
+            await tester.runAsync(
+              () => pumpUntil(
+                tester,
+                () => find
+                    .descendant(of: preview, matching: find.byType(RawImage))
+                    .evaluate()
+                    .any((e) => (e.widget as RawImage).image != null),
+                reason: 'actual result decoded',
+              ),
+            );
+            return preview;
+          }
+
+          Future<void> openSaved(LocalMediaItem saved) async {
+            await _openSavedRemixItem(tester, saved);
+          }
+
+          if (scenario.startsWith('hint')) {
+            final hint = find.text(
+              'Drag to move, pinch to resize, twist to rotate. Drag to the trash to remove.',
+            );
+            expect(hint, findsNothing);
+            await startCaption('One');
+            await backFromPopup();
+            expect(hint, findsOneWidget);
+            await _captureRemix(tester, capture, 'gesture-hint.png');
+            if (scenario == 'hint') {
+              await tester.pump(const Duration(seconds: 10));
+              expect(hint, findsNothing);
+            }
+            await startCaption('Two');
+            await backFromPopup();
+            expect(hint, findsNothing);
+            return;
+          }
+
+          if (scenario.startsWith('custom color keyboard')) {
+            final visible = scenario.endsWith('shown');
+            await startCaption('Anchor');
+            const selection = TextSelection.collapsed(offset: 2);
+            final input = tester.widget<EditableText>(field);
+            input.controller.selection = selection;
+            ime(240);
+            await tester.pumpAndSettle();
+            if (!visible) {
+              // Android Back hides the keyboard without blurring the caption.
+              tester.testTextInput.hide();
+              ime(0);
+              await tester.pumpAndSettle();
+            }
+            await tapVisible(find.byTooltip('Color'));
+            await tapVisible(find.byTooltip('Gold'));
+            final caption = _captionPainter(tester).captions.single;
+            expect(input.focusNode.hasFocus, isTrue);
+            expect(tester.testTextInput.isVisible, visible);
+            for (final action in ['Cancel', 'Apply']) {
+              await tapVisible(find.byTooltip('Custom Color'));
+              ime(0);
+              await tester.pumpAndSettle();
+              await tapVisible(find.byKey(const ValueKey('remix-opacity')));
+              expect(
+                _captionPainter(tester).captions.single.color.toARGB32(),
+                0x80ffcc70,
+              );
+              await tapVisible(find.text(action));
+              expect(tester.testTextInput.isVisible, visible);
+              if (visible) {
+                ime(240);
+                await tester.pumpAndSettle();
+              }
+              expect(input.controller.selection, selection);
+              final painter = _captionPainter(tester);
+              expect(painter.selectedId, caption.id);
+              final edited = painter.captions.single;
+              expect(edited.text, 'Anchor');
+              expect(edited.center, caption.center);
+              expect(
+                edited.color.toARGB32(),
+                action == 'Cancel' ? 0xffffcc70 : 0x80ffcc70,
+              );
+            }
+            await tapVisible(field);
+            expect(tester.testTextInput.isVisible, isTrue);
+            return;
+          }
+
+          const presets = ['White', 'Black', 'Pink', 'Gold', 'Mint', 'Blue'];
+          if (scenario ==
+              'alignment ignores stale selection after GIF failure') {
+            await startCaption('First\ncaption');
+            await tapVisible(find.byTooltip('Alignment'));
+            final alignRight = tester
+                .widget<IconButton>(
+                  find.widgetWithIcon(IconButton, Icons.format_align_right),
+                )
+                .onPressed!;
+            await _captureRemix(
+              tester,
+              capture,
+              'alignment-before-failure.png',
+            );
+            playback().reportFailure();
+            // The old popup can still dispatch a selection before unmount.
+            alignRight();
+            await tester.pumpAndSettle();
+            await retryGif();
+            await _captureRemix(tester, capture, 'alignment-after-retry.png');
+            expect(
+              _captionPainter(tester).captions.single.alignment,
+              TextAlign.center,
+            );
+            return;
+          }
+          if (scenario.endsWith('after GIF failure')) {
+            final text = scenario.startsWith('Text');
+            if (text) {
+              await startCaption('Original');
+            } else {
+              await tapTool('Draw');
+            }
+            await tapVisible(find.byTooltip('Color'));
+            await tapVisible(find.byTooltip('Gold'));
+            final animation = playback();
+            await tapVisible(find.byTooltip('Custom Color'));
+            final hex = find.descendant(
+              of: find.byType(KurumiDialog),
+              matching: field,
+            );
+            await tester.enterText(hex, '#123456');
+            await tester.pump();
+            await tapVisible(find.byKey(const ValueKey('remix-opacity')));
+            expect(
+              tester
+                  .widget<RemixColors>(find.byType(RemixColors))
+                  .color
+                  .toARGB32(),
+              0x80123456,
+            );
+            await _captureRemix(tester, capture, '$scenario-preview.png');
+            animation.reportFailure();
+            if (scenario.contains('stale apply')) {
+              // The palette is still mounted until the next frame.
+              tester
+                  .widget<FilledButton>(
+                    find.widgetWithText(FilledButton, 'Apply'),
+                  )
+                  .onPressed!();
+              await tester.pumpAndSettle();
+            } else {
+              await tester.pumpAndSettle();
+              expect(find.byType(RemixColors), findsNothing);
+              await tester.enterText(hex, '654321');
+              await tester.pump();
+              await tapVisible(find.text('Cancel'));
+            }
+            await retryGif();
+            if (!text) {
+              await tapTool('Draw');
+              await tester.tapAt(geometry().image.center);
+              await tester.pump();
+            }
+            final painter = _captionPainter(tester);
+            final restored = text
+                ? painter.captions.single.color
+                : painter.strokes.single.pen.color;
+            await _captureRemix(tester, capture, '$scenario-retry.png');
+            expect(restored.toARGB32(), 0xffffcc70);
+            return;
+          }
+          if (scenario.startsWith('alignment interrupted')) {
+            await startCaption('First');
+            await tapVisible(find.byTooltip('Alignment'));
+            expect(find.byTooltip('Align Right'), findsOneWidget);
+            if (animated) {
+              playback().reportFailure();
+              await tester.pumpAndSettle();
+              await retryGif();
+            } else {
+              await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+              await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+              await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+              await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+              await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+              await tester.pumpAndSettle();
+              expect(_captionPainter(tester).captions, isEmpty);
+            }
+            await startCaption('Next');
+            await tester.pumpAndSettle();
+            expect(find.byTooltip('Align Right'), findsNothing);
+            await backFromPopup();
+            expect(add.hitTestable(), findsOneWidget);
+            return;
+          }
+          if (scenario == 'alignment keyboard') {
+            await startCaption('Keys');
+            final input = tester.widget<EditableText>(field);
+            const selection = TextSelection(baseOffset: 1, extentOffset: 3);
+            input.controller.selection = selection;
+            ime(240);
+            await tester.pumpAndSettle();
+            await tapVisible(find.byTooltip('Alignment'));
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab, character: '\t');
+            await tester.pumpAndSettle();
+            await _captureRemix(tester, capture, 'popup-tab.png');
+            await tester.sendKeyEvent(
+              LogicalKeyboardKey.enter,
+              character: '\n',
+            );
+            await tester.pumpAndSettle();
+            await _captureRemix(tester, capture, 'popup-enter.png');
+            expect(input.controller.text, 'Keys');
+            expect(input.controller.selection, selection);
+            expect(input.focusNode.hasFocus, isTrue);
+            expect(tester.testTextInput.isVisible, isTrue);
+            expect(find.byTooltip('Align Right'), findsNothing);
+            expect(
+              _captionPainter(tester).captions.single.alignment,
+              TextAlign.right,
+            );
+            await tapVisible(find.byTooltip('Alignment'));
+            await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+            await tester.pumpAndSettle();
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+            await tester.pumpAndSettle();
+            expect(find.byTooltip('Align Right'), findsNothing);
+            expect(input.controller.selection, selection);
+            expect(
+              _captionPainter(tester).captions.single.alignment,
+              TextAlign.right,
+            );
+            await tester.enterText(field, 'Edited\ncaption');
+            await tester.pump();
+            expect(
+              _captionPainter(tester).captions.single.text,
+              'Edited\ncaption',
+            );
+            return;
+          }
+          if (scenario == 'alignment popup') {
+            await startCaption('Colorful');
+            ime(240);
+            await tester.pumpAndSettle();
+            await _captureRemix(tester, capture, 'toolbar-ime.png');
+            final trigger = find.byTooltip('Alignment');
+            final input = tester.widget<EditableText>(field);
+            const selection = TextSelection(baseOffset: 1, extentOffset: 4);
+            input.controller.selection = selection;
+            await tester.pumpAndSettle();
+            final canvas = geometry().image;
+            final tools = [
+              'Font',
+              'Background',
+              'Alignment',
+              'Color',
+            ].map(find.byTooltip).toList();
+            final bounds = tools.map(tester.getRect).toList();
+            expect(bounds.map((rect) => rect.width).toSet(), hasLength(1));
+            void stable() {
+              expect(tools.map(tester.getRect), bounds);
+              expect(geometry().image, canvas);
+              expect(input.focusNode.hasFocus, isTrue);
+              expect(input.controller.selection, selection);
+              expect(tester.testTextInput.isVisible, isTrue);
+            }
+
+            final left = find.byTooltip('Align Left');
+            final center = find.byTooltip('Align Center');
+            final right = find.byTooltip('Align Right');
+            for (final action in ['outside', 'back', 'select']) {
+              expect(left, findsNothing);
+              await tapVisible(trigger);
+              stable();
+              expect(tester.getBottomLeft(center).dy, lessThan(bounds[2].top));
+              expect(
+                tester.getCenter(center).dx,
+                closeTo(bounds[2].center.dx, 1),
+              );
+              expect(tester.getCenter(left).dy, tester.getCenter(right).dy);
+              expect(
+                tester
+                    .getSemantics(center)
+                    .getSemanticsData()
+                    .flagsCollection
+                    .isSelected,
+                ui.Tristate.isTrue,
+              );
+              if (action == 'outside') {
+                await _captureRemix(tester, capture, 'popup-ime.png');
+                await tester.tapAt(const Offset(20, 130));
+              } else if (action == 'back') {
+                await tester.binding.handlePopRoute();
+              } else {
+                await tapVisible(right);
+              }
+              await tester.pumpAndSettle();
+              stable();
+              expect(left, findsNothing);
+              expect(
+                _captionPainter(tester).captions.single.alignment,
+                action == 'select' ? TextAlign.right : TextAlign.center,
+              );
+            }
+            expect(find.byIcon(Icons.format_align_right), findsOneWidget);
+            await _captureRemix(tester, capture, 'aligned-ime.png');
+            return;
+          }
+          if (scenario.startsWith('picker ')) {
+            await startCaption('Colorful');
+            await tapVisible(find.byTooltip('Color'));
+            await tapVisible(find.byTooltip('Pink'));
+            await tapVisible(find.byTooltip('Custom Color'));
+            await tapVisible(find.byKey(const ValueKey('remix-opacity')));
+            await _captureRemix(tester, capture, '$scenario.png');
+            final dialog = find.byType(KurumiDialog);
+            final cancelButton = find.widgetWithText(OutlinedButton, 'Cancel');
+            final applyButton = find.widgetWithText(FilledButton, 'Apply');
+            expect(cancelButton, findsOneWidget);
+            final cancelRect = tester.getRect(cancelButton);
+            final applyRect = tester.getRect(applyButton);
+            expect(cancelRect.size, applyRect.size);
+            if (scenario == 'picker layout') {
+              expect(cancelRect.right, lessThan(applyRect.left));
+              expect(cancelRect.top, applyRect.top);
+            } else if (scenario == 'picker fallback') {
+              expect(cancelRect.bottom, lessThan(applyRect.top));
+            }
+            expect(
+              tester.getSize(find.byKey(const ValueKey('remix-sv'))).height,
+              132,
+            );
+            expect(
+              tester.getTopLeft(find.text('Opacity')).dx,
+              lessThan(tester.getTopLeft(find.text('50%')).dx),
+            );
+            final ramp = tester.widget<DecoratedBox>(
+              find.byKey(const ValueKey('remix-alpha-ramp')),
+            );
+            final gradient = (ramp.decoration as BoxDecoration).gradient!;
+            expect(gradient.colors.first.a, 0);
+            expect(gradient.colors.last.toARGB32(), 0xffff809c);
+            final hex = find.descendant(of: dialog, matching: field);
+            await tester.enterText(hex, '12');
+            await tester.pumpAndSettle();
+            final invalid = find.text('Enter six hex digits (0–9, A–F).');
+            expect(invalid, findsNothing);
+            await tapVisible(applyButton);
+            expect(invalid, findsOneWidget);
+            await tester.ensureVisible(invalid);
+            await tester.pumpAndSettle();
+            await _captureRemix(tester, capture, '$scenario-invalid.png');
+            expect(find.text('#'), findsOneWidget);
+            for (final value in ['#ab12cd', 'ab12cd']) {
+              await tester.enterText(hex, value);
+              await tester.pumpAndSettle();
+              expect(
+                tester.widget<EditableText>(hex).controller.text,
+                'AB12CD',
+              );
+              expect(invalid, findsNothing);
+              expect(
+                _captionPainter(tester).captions.single.color.toARGB32(),
+                0x80ab12cd,
+              );
+            }
+            await tapVisible(cancelButton);
+            expect(
+              _captionPainter(tester).captions.single.color.toARGB32(),
+              0xffff809c,
+            );
+            return;
+          }
+          if (scenario.endsWith('choice edges')) {
+            await startCaption('Colorful');
+            for (final (label, first) in [
+              ('Font', find.byType(ChoiceChip).first),
+              ('Background', find.byTooltip('Plain')),
+              ('Color', find.byTooltip('White')),
+              ('Draw', find.byTooltip('White')),
+            ]) {
+              if (label == 'Draw') await tapTool('Draw');
+              await tapVisible(
+                find.byTooltip(label == 'Draw' ? 'Color' : label),
+              );
+              final scroll = find
+                  .ancestor(of: first, matching: find.byType(Scrollable))
+                  .first;
+              final position = tester.state<ScrollableState>(scroll).position;
+              for (final (name, fraction) in [
+                ('start', 0.0),
+                ('middle', .5),
+                ('end', 1.0),
+              ]) {
+                position.jumpTo(position.maxScrollExtent * fraction);
+                await tester.pumpAndSettle();
+                final bounds = tester.getRect(scroll);
+                for (final start in [true, false]) {
+                  final fade = find.byKey(
+                    ValueKey(start ? 'remix-fade-start' : 'remix-fade-end'),
+                  );
+                  final visible = start
+                      ? position.extentBefore > 0
+                      : position.extentAfter > 0;
+                  expect(
+                    fade,
+                    visible ? findsOneWidget : findsNothing,
+                    reason: '$label $name',
+                  );
+                  if (visible) {
+                    final rect = tester.getRect(fade);
+                    expect(
+                      start ? rect.left : rect.right,
+                      start ? bounds.left : bounds.right,
+                    );
+                    expect(rect.width, lessThan(bounds.width / 2));
+                    if (label == 'Color' || label == 'Draw') {
+                      for (final preset in presets) {
+                        final circle = Rect.fromCircle(
+                          center: tester.getCenter(find.byTooltip(preset)),
+                          radius: 14,
+                        );
+                        if (bounds.contains(circle.topLeft) &&
+                            bounds.contains(circle.bottomRight)) {
+                          expect(
+                            rect.overlaps(circle),
+                            isFalse,
+                            reason: '$label $name $preset',
+                          );
+                        }
+                      }
+                    }
+                  }
+                }
+                await _captureRemix(
+                  tester,
+                  capture,
+                  '$scenario-$label-$name.png',
+                );
+                if (position.maxScrollExtent == 0) break;
+              }
+              await tapVisible(find.byTooltip('Back'));
+            }
+            return;
+          }
+          if (scenario.endsWith('palette')) {
+            for (final tool in [RemixTool.text, RemixTool.draw]) {
+              if (tool == RemixTool.text) {
+                await startCaption('Colorful');
+              } else {
+                await tapTool('Draw');
+              }
+              final panel = find.byKey(ValueKey(tool));
+              final toolbar = tester.getRect(panel);
+              await tapVisible(find.byTooltip('Color'));
+              expect(tester.getRect(panel), toolbar);
+              final back = find.byTooltip('Back');
+              final custom = find.byTooltip('Custom Color');
+              expect(find.text('Custom Color'), findsNothing);
+              final left = tester.getRect(back);
+              final right = tester.getRect(custom);
+              expect(left.right, lessThan(right.left));
+              expect(left.center.dy, right.center.dy);
+              final first = find.byTooltip('White');
+              final last = find.byTooltip('Blue');
+              final start = tester.getCenter(first);
+              expect(start.dy, left.center.dy);
+              expect(first.hitTestable(), findsOneWidget);
+              expect(last.hitTestable(), wide ? findsOneWidget : findsNothing);
+              await tester.drag(find.byTooltip('Pink'), const Offset(-140, 0));
+              await tester.pumpAndSettle();
+              expect(
+                tester.getCenter(first),
+                wide ? equals(start) : isNot(start),
+              );
+              expect(last.hitTestable(), findsOneWidget);
+              expect(tester.getRect(back), left);
+              expect(tester.getRect(custom), right);
+              await tapVisible(last);
+              await _captureRemix(
+                tester,
+                capture,
+                '$scenario-${tool.name}-blue.png',
+              );
+              await tapVisible(custom);
+              await tester.enterText(
+                find.descendant(of: find.byType(KurumiDialog), matching: field),
+                '8E30CE',
+              );
+              await tester.pump();
+              await tapVisible(find.text('Apply'));
+              final data = tester.getSemantics(custom).getSemanticsData();
+              expect(data.tooltip, 'Custom Color');
+              expect(data.flagsCollection.isSelected, ui.Tristate.isTrue);
+              expect(data.value, '#8E30CE');
+              await _captureRemix(
+                tester,
+                capture,
+                '$scenario-${tool.name}-custom.png',
+              );
+              await tapVisible(back);
+              expect(tester.getRect(panel), toolbar);
+            }
+            return;
+          }
+          if (scenario == 'colors') {
+            await startCaption('Colorful');
+            await tapVisible(find.byTooltip('Color'));
+            expect(find.byType(KurumiDialog), findsNothing);
+            void checkColors(String selected) {
+              for (final name in presets) {
+                final data = tester
+                    .getSemantics(find.byTooltip(name))
+                    .getSemanticsData();
+                expect(data.tooltip, name);
+                expect(
+                  data.flagsCollection.isSelected,
+                  name == selected ? ui.Tristate.isTrue : ui.Tristate.isFalse,
+                );
+              }
+            }
+
+            checkColors('White');
+            await tapVisible(find.byTooltip('Black'));
+            checkColors('Black');
+            expect(_captionPainter(tester).captions.single.color, Colors.black);
+            expect(
+              find.descendant(
+                of: find.byTooltip('Black'),
+                matching: find.byIcon(Icons.check),
+              ),
+              findsOneWidget,
+            );
+            await _captureRemix(tester, capture, 'quick-colors.png');
+            ime(240);
+            await tester.pumpAndSettle();
+            expect(
+              find.byTooltip('Black').hitTestable(),
+              findsOneWidget,
+            );
+            expect(
+              find.byTooltip('Custom Color').hitTestable(),
+              findsOneWidget,
+            );
+            await _captureRemix(tester, capture, 'quick-colors-ime.png');
+            ime(0);
+            await tester.pumpAndSettle();
+            await tapVisible(find.byTooltip('Custom Color'));
+            final hex = find.descendant(
+              of: find.byType(KurumiDialog),
+              matching: field,
+            );
+            await tester.enterText(hex, '123');
+            await tester.pump();
+            await tester.testTextInput.receiveAction(TextInputAction.done);
+            await tester.pumpAndSettle();
+            expect(
+              find.text('Enter six hex digits (0–9, A–F).'),
+              findsOneWidget,
+            );
+            await tester.enterText(hex, '#ABCDEF');
+            await tester.pump();
+            expect(
+              _captionPainter(tester).captions.single.color.toARGB32(),
+              0xffabcdef,
+            );
+            await tapVisible(find.text('Cancel'));
+            expect(_captionPainter(tester).captions.single.color, Colors.black);
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(field, findsOneWidget);
+            await tapTool('Draw');
+            await tapVisible(find.byTooltip('Color'));
+            await tapVisible(find.byTooltip('Gold'));
+            await tapVisible(find.byTooltip('Custom Color'));
+            await tester.enterText(hex, '#abcdef');
+            await tester.pump();
+            await tapVisible(find.byKey(const ValueKey('remix-opacity')));
+            expect(
+              tester
+                  .widget<RemixColors>(find.byType(RemixColors))
+                  .color
+                  .toARGB32(),
+              0x80abcdef,
+            );
+            await tapVisible(find.text('Cancel'));
+            checkColors('Gold');
+            await tapVisible(find.byTooltip('Custom Color'));
+            expect(
+              tester
+                  .widget<Slider>(find.byKey(const ValueKey('remix-opacity')))
+                  .value,
+              1,
+            );
+            await tapVisible(find.byKey(const ValueKey('remix-opacity')));
+            await tapVisible(find.text('Apply'));
+            await tapVisible(find.byTooltip('Blue'));
+            checkColors('Blue');
+            await _captureRemix(tester, capture, 'quick-ink.png');
+            await tester.tapAt(geometry().image.topLeft + const Offset(50, 50));
+            await tester.pump();
+            expect(
+              _captionPainter(tester).strokes.single.pen.color.toARGB32(),
+              0x8089caff,
+            );
+            return;
+          }
+
+          if (scenario == 'lost result') {
+            await startCaption('Recover');
+            await _renderRemixResult(tester);
+            await _saveRemixResult(tester);
+            final saved = library.list().singleWhere((item) => item.editorMade);
+            await tester.runAsync(() => library.delete(original.reference));
+            library.notifyBackupRestore(replaced: false);
+            await tester.pumpAndSettle();
+            expect(_remixResultOpen, findsOneWidget);
+            await openSaved(saved);
+            await tester.pumpAndSettle();
+            await _pageViewController(tester).expandToSnapPoint();
+            await tester.pumpAndSettle();
+            await tapVisible(find.byIcon(Icons.more_horiz));
+            await tapVisible(find.text('Delete'));
+            await tester.runAsync(() async {
+              await tester.tap(find.text('Delete').hitTestable());
+              await pumpUntil(
+                tester,
+                () => find.byType(RemixResult).evaluate().isNotEmpty,
+                reason: 'return from deleting the saved copy',
+              );
+            });
+            await tester.pumpAndSettle();
+            expect(library.list(), isEmpty);
+            expect(find.text('Save to Local Media'), findsOneWidget);
+            await tapVisible(find.text('Edit'));
+            expect(_captionPainter(tester).captions.single.text, 'Recover');
+            await _renderRemixResult(tester);
+            expect(_remixResultOpen, findsNothing);
+            await decodedPreview();
+            await _captureRemix(tester, capture, 'recover-preview.png');
+            await _shareUnsavedRemix(tester, false);
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(find.text('Discard Changes?'), findsOneWidget);
+            await _captureRemix(tester, capture, 'recover-confirm.png');
+            await tapVisible(find.text('Keep Editing'));
+            await _renderRemixResult(tester);
+            await _saveRemixResult(tester);
+            final restored = library.list().single;
+            expect(restored.id, isNot(saved.id));
+            expect(restored.reference, saved.reference);
+            await openSaved(restored);
+            return;
+          }
+
+          if (scenario == 'preview') {
+            await startCaption('Editable');
+            expect(find.text('Preview'), findsOneWidget);
+            for (final system in [true, false]) {
+              await _renderRemixResult(tester);
+              expect(find.text('Edit'), findsOneWidget);
+              await tapVisible(find.text('Original Image'));
+              expect(find.byType(RemixResult), findsOneWidget);
+              if (system) {
+                await tester.binding.handlePopRoute();
+              } else {
+                await tester.tap(find.byTooltip('Back'));
+              }
+              await tester.pumpAndSettle();
+              expect(_captionPainter(tester).captions.single.text, 'Editable');
+              expect(library.list(), hasLength(1));
+            }
+            await _renderRemixResult(tester);
+            await _saveRemixResult(tester);
+            await tapVisible(find.text('Edit'));
+            await tapTool('Draw');
+            await tester.tapAt(geometry().image.topLeft + const Offset(36, 36));
+            await tester.pump();
+            await tester.tap(cancel);
+            await tester.pumpAndSettle();
+            await tapVisible(find.text('Keep Editing'));
+            await tapVisible(find.byTooltip('Undo'));
+            await tapTool('Draw');
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(find.byType(CaptionEditorPage), findsNothing);
+            expect(library.list(), hasLength(2));
+            return;
+          }
+
+          if (scenario.endsWith('toggle')) {
+            void expectNeutral() {
+              for (final tool in RemixTool.values) {
+                expect(find.byKey(ValueKey(tool)), findsNothing);
+              }
+              expect(field, findsNothing);
+              expect(tester.testTextInput.isVisible, isFalse);
+              expect(_captionPainter(tester).selectedId, isNull);
+              expect(_captionPainter(tester).cropOverlay, isNull);
+              expect(add.hitTestable(), findsOneWidget);
+            }
+
+            await tapTool('Draw');
+            final point = geometry().image.center;
+            await tester.dragFrom(point, const Offset(36, 8));
+            await tester.pumpAndSettle();
+            final stroke = _captionPainter(tester).strokes.single;
+            await tapTool('Draw');
+            expectNeutral();
+            await tester.tapAt(point);
+            await tester.pumpAndSettle();
+            expect(_captionPainter(tester).strokes.single, stroke);
+            await tapTool('Draw');
+            await tapVisible(find.byTooltip('Undo'));
+            expect(_captionPainter(tester).strokes, isEmpty);
+            await tapVisible(find.byTooltip('Redo'));
+            await tapTool('Crop');
+            await tester.dragFrom(
+              geometry().image.centerLeft + const Offset(3, 0),
+              const Offset(60, 0),
+            );
+            await tester.pumpAndSettle();
+            final crop = _captionPainter(tester).cropOverlay!;
+            expect(crop.left, greaterThan(0));
+            await tapVisible(find.byTooltip('Mirror'));
+            await tapTool('Crop');
+            expectNeutral();
+            expect(_captionPainter(tester).frame!.crop, crop);
+            expect(_captionPainter(tester).frame!.mirror, isTrue);
+            await tapTool('Crop');
+            expect(_captionPainter(tester).cropOverlay, crop);
+            await tapTool('Crop');
+            expectNeutral();
+
+            await startCaption('Keep');
+            ime(wide ? 220 : 240);
+            await tester.pumpAndSettle();
+            await tapVisible(find.byTooltip('Alignment'));
+            await tapVisible(find.byTooltip('Align Left'));
+            await tapVisible(find.byTooltip('Background'));
+            await tapVisible(find.byTooltip('Speech'));
+            expect(find.byIcon(Icons.title), findsNothing);
+            expect(add, findsNothing);
+            expect(find.widgetWithText(TextButton, 'Draw'), findsNothing);
+            expect(find.widgetWithText(TextButton, 'Crop'), findsNothing);
+            await _captureRemix(tester, capture, '$scenario-active.png');
+            await tapVisible(find.byTooltip('Back'));
+            expect(
+              tester.widget<EditableText>(field).focusNode.hasFocus,
+              isTrue,
+            );
+            final visible = geometry().image.intersect(geometry().viewport);
+            await tester.tapAt(visible.topLeft + const Offset(12, 8));
+            await tester.pumpAndSettle();
+            expectNeutral();
+            ime(0);
+            await tester.pumpAndSettle();
+            final kept = _captionPainter(tester).captions.single;
+            expect(kept.text, 'Keep');
+            expect(kept.alignment, TextAlign.left);
+            expect(kept.background, CaptionBackground.speech);
+            await tester.tapAt(_captionPoint(tester, kept));
+            await tester.pumpAndSettle();
+            expect(tester.widget<EditableText>(field).controller.text, 'Keep');
+            await backFromPopup();
+            expectNeutral();
+            await startCaption('');
+            await backFromPopup();
+            expectNeutral();
+            expect(_captionPainter(tester).captions.single.text, 'Keep');
+            expect(_captionPainter(tester).strokes.single, stroke);
+            expect(_captionPainter(tester).frame!.crop, crop);
+            return;
+          }
+
+          if (scenario.endsWith('lines')) {
+            await startCaption('A');
+            ime(wide ? 220 : 240);
+            await tester.pumpAndSettle();
+            final prefix = wide ? 'wide' : 'compact';
+            final height = tester.getSize(field).height;
+            final state = tester.state<EditableTextState>(field);
+            final editable = state.renderEditable;
+            Offset caret(int offset) => editable.localToGlobal(
+              editable
+                  .getLocalRectForCaret(TextPosition(offset: offset))
+                  .center,
+            );
+            expect(state.widget.textAlign, TextAlign.left);
+            expect(
+              _captionPainter(tester).captions.single.alignment,
+              TextAlign.center,
+            );
+            expect(find.byIcon(Icons.title), findsNothing);
+            await tapVisible(find.byTooltip('Alignment'));
+            await tapVisible(find.byTooltip('Align Right'));
+            for (final line in ['words with spaces ' * 6, 'W' * 120]) {
+              await tester.enterText(field, line);
+              await tester.pumpAndSettle();
+              expect(state.widget.textAlign, TextAlign.left);
+              expect(
+                _captionPainter(tester).captions.single.alignment,
+                TextAlign.right,
+              );
+              expect(tester.getSize(field).height, height);
+              expect(caret(0).dy, caret(line.length).dy);
+              expect(
+                caret(line.length).dx,
+                inInclusiveRange(12, wide ? 888 : 308),
+              );
+              expect(_captionPainter(tester).captions.single.text, line);
+              if (line.startsWith('words')) {
+                await _captureRemix(tester, capture, '$prefix-long.png');
+              }
+              tester.testTextInput.updateEditingValue(
+                TextEditingValue(
+                  text: line,
+                  selection: const TextSelection.collapsed(offset: 0),
+                ),
+              );
+              await tester.pumpAndSettle();
+              expect(caret(0).dx, inInclusiveRange(12, wide ? 888 : 308));
+            }
+            await tester.enterText(field, 'First');
+            await tester.pumpAndSettle();
+            // The platform inserts the newline before delivering its action.
+            expect(state.widget.keyboardType, TextInputType.multiline);
+            expect(state.widget.textInputAction, TextInputAction.newline);
+            tester.testTextInput.updateEditingValue(
+              const TextEditingValue(
+                text: 'First\n',
+                selection: TextSelection.collapsed(offset: 6),
+              ),
+            );
+            await tester.testTextInput.receiveAction(TextInputAction.newline);
+            expect(state.widget.focusNode.hasFocus, isTrue);
+            await tester.pumpAndSettle();
+            expect(state.widget.controller.text, 'First\n');
+            const pasted = 'A longer line\n\nShort';
+            tester.testTextInput.updateEditingValue(
+              const TextEditingValue(
+                text: pasted,
+                selection: TextSelection.collapsed(offset: pasted.length),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(_captionPainter(tester).captions.single.text, pasted);
+            expect(
+              caret(pasted.length).dy - caret(0).dy,
+              closeTo(editable.preferredLineHeight * 2, 1),
+            );
+            await tester.enterText(field, 'A longer line\nShort');
+            await tester.pumpAndSettle();
+            final current = _captionPainter(tester);
+            final block = current.captions.single;
+            final layout = CaptionLayout(
+              block,
+              captionImageSize(current.image),
+            );
+            final bottom =
+                _captionPoint(tester, block).dy +
+                layout.bounds.bottom *
+                    geometry().image.width /
+                    current.image.width;
+            layout.dispose();
+            expect(
+              bottom,
+              lessThanOrEqualTo(
+                tester
+                        .getTopLeft(find.byKey(const ValueKey(RemixTool.text)))
+                        .dy +
+                    .01,
+              ),
+            );
+            for (final (name, alignment) in [
+              ('left', TextAlign.left),
+              ('center', TextAlign.center),
+              ('right', TextAlign.right),
+            ]) {
+              await tapVisible(find.byTooltip('Alignment'));
+              await tester.tap(
+                find.byTooltip(
+                  'Align ${name[0].toUpperCase()}${name.substring(1)}',
+                ),
+              );
+              await tester.pumpAndSettle();
+              expect(state.widget.focusNode.hasFocus, isTrue);
+              expect(state.widget.textAlign, TextAlign.left);
+              expect(caret(0).dx, closeTo(tester.getTopLeft(field).dx, 2));
+              expect(
+                caret('A longer line\n'.length).dx,
+                closeTo(caret(0).dx, 1),
+              );
+              expect(
+                _captionPainter(tester).captions.single.alignment,
+                alignment,
+              );
+              await _captureRemix(tester, capture, '$prefix-$name.png');
+            }
+            await tapVisible(find.byTooltip('Background'));
+            await tapVisible(find.byTooltip('Speech'));
+            await tapVisible(find.byTooltip('Mirror Horizontally'));
+            await tapVisible(find.byTooltip('Mirror Vertically'));
+            await tapVisible(find.byTooltip('Back'));
+            ime(0);
+            await tester.pumpAndSettle();
+            await backFromPopup();
+            final caption = _captionPainter(tester).captions.single;
+            await tester.tapAt(_captionPoint(tester, caption));
+            await tester.pumpAndSettle();
+            expect(
+              tester.widget<EditableText>(field).textAlign,
+              TextAlign.left,
+            );
+            expect(
+              tester.widget<EditableText>(field).controller.text,
+              'A longer line\nShort',
+            );
+            expect(
+              tester.widget<EditableText>(field).focusNode.hasFocus,
+              isTrue,
+            );
+            expect(
+              _captionPainter(tester).captions.single.alignment,
+              TextAlign.right,
+            );
+            expect(find.byIcon(Icons.title), findsNothing);
+            expect(
+              caption.mirrorBackground && caption.mirrorBackgroundVertical,
+              isTrue,
+            );
+            await _captureRemix(tester, capture, '$prefix-reopened.png');
+            return;
+          }
+
+          if (wide) {
+            // A nearby caption's touch padding must not steal a direct hit.
+            await startCaption('A');
+            ime(220);
+            await tester.pumpAndSettle();
+            await tapVisible(find.byTooltip('Font'));
+            final fonts = [
+              for (final font in ['Sans', 'Serif', 'Mono'])
+                tester.getRect(find.widgetWithText(ChoiceChip, font)),
+            ];
+            for (final font in fonts) {
+              expect(font.shortestSide, greaterThanOrEqualTo(48));
+              expect(fonts.where(font.overlaps), [font]);
+            }
+            await tapVisible(find.byTooltip('Back'));
+            await tapVisible(find.byTooltip('Background'));
+            await tester.tap(find.byTooltip('Speech').hitTestable());
+            await tester.pumpAndSettle();
+            await _captureRemix(tester, capture, 'wide-ime.png');
+            await tapVisible(find.byTooltip('Plain'));
+            await tapVisible(find.byTooltip('Back'));
+            await tester.pumpAndSettle();
+            ime(0);
+            await tester.pumpAndSettle();
+            await backFromPopup();
+            final first = _captionPainter(tester).captions.single;
+            final point = geometry().image.centerLeft + const Offset(120, 0);
+            await moveCaptionTo(first, point);
+            await startCaption('Top');
+            await backFromPopup();
+            final stage = _captionPainter(tester);
+            final top = stage.captions.last;
+            final dimensions = captionImageSize(stage.image);
+            final layout = CaptionLayout(top, dimensions);
+            final half =
+                layout.bounds.right * geometry().image.width / dimensions.width;
+            layout.dispose();
+            await moveCaptionTo(top, point + Offset(half + 4, 0));
+            await tester.tapAt(point);
+            await tester.pumpAndSettle();
+            expect(_captionPainter(tester).selectedId, first.id);
+            expect(tester.widget<EditableText>(field).controller.text, 'A');
+            await tester.enterText(field, 'Top');
+            await backFromPopup();
+            _invokeZoomAction(tester, 'Edit Top (2)');
+            await tester.pumpAndSettle();
+            expect(_captionPainter(tester).selectedId, top.id);
+            await backFromPopup();
+            _invokeZoomAction(tester, 'Edit Top (1)');
+            await tester.pumpAndSettle();
+            expect(_captionPainter(tester).selectedId, first.id);
+            await tester.enterText(field, 'A');
+            await tapVisible(find.byTooltip('Background'));
+            await tapVisible(find.byTooltip('Speech'));
+            await tapVisible(find.byTooltip('Back'));
+            await tester.pumpAndSettle();
+            await backFromPopup();
+            expect(
+              _captionPainter(tester).captions.first.background,
+              CaptionBackground.speech,
+            );
+            await _captureRemix(tester, capture, 'wide-editor.png');
+            await _renderRemixResult(tester);
+            expect(library.list(), hasLength(1));
+            await _saveRemixResult(tester);
+            final saved = library.list().singleWhere(
+              (i) => i.id != original.id,
+            );
+            expect(saved.format, LocalMediaFormat.gif);
+            for (final label in [
+              'Open in Local Media',
+              'Share',
+              'Edit',
+            ]) {
+              expect(find.text(label).hitTestable(), findsOneWidget);
+            }
+            await decodedPreview();
+            await _captureRemix(tester, capture, 'wide-result.png');
+            await openSaved(saved);
+            return;
+          }
+
+          if (scenario == 'backgrounds') {
+            await startCaption('Hey there!');
+            ime(240);
+            await tester.pumpAndSettle();
+            final starting = geometry();
+            final fieldRect = tester.getRect(field);
+            Future<void> switchPicker(String label) async {
+              await tester.tap(find.byTooltip(label).hitTestable());
+              for (final ms in [0, 16, 80, 150]) {
+                await tester.pump(Duration(milliseconds: ms));
+                expect(tester.getRect(field), fieldRect);
+                expect(geometry(), starting);
+                expect(
+                  tester.widget<EditableText>(field).focusNode.hasFocus,
+                  isTrue,
+                );
+              }
+            }
+
+            expect(find.text('Sans'), findsNothing);
+            expect(find.byTooltip('Speech'), findsNothing);
+            await _captureRemix(tester, capture, 'text-actions.png');
+            await switchPicker('Font');
+            expect(find.text('Sans'), findsOneWidget);
+            await _captureRemix(tester, capture, 'font-picker.png');
+            await switchPicker('Back');
+            await switchPicker('Background');
+            expect(find.byTooltip('Color'), findsNothing);
+            expect(find.byTooltip('White'), findsNothing);
+            final mirror = find.byTooltip('Mirror Horizontally');
+            final vertical = find.byTooltip('Mirror Vertically');
+            final horizontalRect = tester.getRect(mirror);
+            final verticalRect = tester.getRect(vertical);
+            expect(horizontalRect.right, lessThanOrEqualTo(verticalRect.left));
+            expect(
+              tester.getCenter(find.byType(VerticalDivider)).dx,
+              lessThan(horizontalRect.left),
+            );
+            await _captureRemix(tester, capture, 'background-picker.png');
+            expect(
+              _captionPainter(tester).captions.single.background,
+              CaptionBackground.plain,
+            );
+            for (final (label, kind) in [
+              ('Speech', CaptionBackground.speech),
+              ('Thought', CaptionBackground.thought),
+              ('Shout', CaptionBackground.shout),
+              ('Caption', CaptionBackground.caption),
+            ]) {
+              final control = find.byTooltip(label);
+              await tester.ensureVisible(control);
+              await tester.pumpAndSettle();
+              expect(tester.getRect(mirror), horizontalRect);
+              expect(tester.getRect(vertical), verticalRect);
+              expect(control.hitTestable(), findsOneWidget);
+              await tester.tap(control);
+              await tester.pumpAndSettle();
+              final caption = _captionPainter(tester).captions.single;
+              expect(caption.background, kind);
+              expect(caption.color, Colors.black);
+              expect(geometry().image.size, starting.image.size);
+              final layout = CaptionLayout(
+                caption,
+                captionImageSize(_captionPainter(tester).image),
+              );
+              final boxBottom =
+                  _captionPoint(tester, caption).dy +
+                  layout.bounds.bottom *
+                      geometry().image.width /
+                      _captionPainter(tester).image.width;
+              layout.dispose();
+              expect(
+                boxBottom,
+                lessThanOrEqualTo(
+                  tester
+                          .getTopLeft(
+                            find.byKey(const ValueKey(RemixTool.text)),
+                          )
+                          .dy +
+                      .01,
+                ),
+              );
+              expect(mirror.hitTestable(), findsOneWidget);
+              await tester.tap(mirror);
+              await tester.pumpAndSettle();
+              expect(
+                _captionPainter(tester).captions.single.mirrorBackground,
+                isTrue,
+              );
+              expect(
+                tester.widget<EditableText>(field).focusNode.hasFocus,
+                isTrue,
+              );
+              await tapVisible(vertical);
+              final both = _captionPainter(tester).captions.single;
+              expect(both.mirrorBackgroundVertical, isTrue);
+              expect(both.mirrorBackground, isTrue);
+              await _captureRemix(tester, capture, 'text-${kind.name}-ime.png');
+              await tapVisible(vertical);
+              await tester.tap(mirror);
+              await tester.pumpAndSettle();
+            }
+            await tapVisible(find.byTooltip('Thought'));
+            await tapVisible(vertical);
+            await _captureRemix(tester, capture, 'vertical.png');
+            await tester.enterText(field, 'What if...\nTomorrow?');
+            await tester.pumpAndSettle();
+            await tester.tap(mirror);
+            await tester.pumpAndSettle();
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(find.byTooltip('Background'), findsOneWidget);
+            await backFromPopup();
+            ime(0);
+            await tester.pumpAndSettle();
+            final thought = _captionPainter(tester).captions.single;
+            expect(thought.text, contains('\n'));
+            await moveCaptionTo(thought, geometry().image.center);
+            final moved = _captionPainter(tester).captions.single;
+            expect(moved.background, CaptionBackground.thought);
+            expect(moved.mirrorBackground, isTrue);
+            expect(moved.mirrorBackgroundVertical, isTrue);
+            await tester.tapAt(_captionPoint(tester, moved));
+            await tester.pumpAndSettle();
+            expect(
+              tester.widget<EditableText>(field).controller.text,
+              thought.text,
+            );
+            await tapVisible(find.byTooltip('Background'));
+            await tester.tap(find.byTooltip('Plain').hitTestable());
+            await tester.pumpAndSettle();
+            expect(_captionPainter(tester).captions.single.color, Colors.white);
+            await tester.tap(find.byTooltip('Speech'));
+            await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+            await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+            await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+            await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+            await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+            await tester.pumpAndSettle();
+            expect(_captionPainter(tester).captions, isEmpty);
+            return;
+          }
+          if (scenario == 'tall') {
+            final initial = geometry();
+            expect(initial.viewport.bottom, 616);
+            expect(initial.image.bottom, initial.viewport.bottom);
+            await _captureRemix(tester, capture, 'floating-tall.png');
+            final boundary =
+                capture.currentContext!.findRenderObject()!
+                    as RenderRepaintBoundary;
+            await tester.runAsync(() async {
+              final image = await boundary.toImage();
+              try {
+                final pixels = (await image.toByteData())!;
+                for (final y in [450, 535, 572, 606]) {
+                  final offset = (y * image.width + 106) * 4;
+                  expect(
+                    pixels.getUint32(offset),
+                    0x1a7f5cff,
+                    reason: 'image at y=$y',
+                  );
+                }
+              } finally {
+                image.dispose();
+              }
+            });
+            await tapTool('Draw');
+            final swatch = find.byKey(const ValueKey('remix-stroke-size'));
+            expect(tester.getSize(swatch), const Size.square(4));
+            final sliderRect = tester.getRect(find.byType(Slider));
+            await tester.tapAt(sliderRect.centerRight - const Offset(26, 0));
+            await tester.pump();
+            expect(tester.getSize(swatch).width, greaterThan(4));
+            expect(geometry(), initial);
+            await _captureRemix(tester, capture, 'floating-draw.png');
+            const gap = Offset(106, 610);
+            await tester.dragFrom(gap, const Offset(12, -96));
+            await tester.pumpAndSettle();
+            expect(
+              _captionPainter(tester).strokes.single.points.first.dy,
+              greaterThan(345),
+            );
+            await tapTool('Crop');
+            expect(geometry().image, initial.image);
+            await tester.dragFrom(gap, const Offset(0, -144));
+            await tester.pumpAndSettle();
+            expect(_captionPainter(tester).cropOverlay!.bottom, 260);
+            expect(geometry().image, initial.image);
+            await _captureRemix(tester, capture, 'floating-crop.png');
+            return;
+          }
+
+          if (scenario != 'captions') {
+            final initial = geometry();
+            final combined = scenario == 'combined' || animated;
+            if (animated) {
+              final first = _captionPainter(tester).image;
+              await tester.runAsync(
+                () => pumpUntil(
+                  tester,
+                  () => !identical(first, _captionPainter(tester).image),
+                  reason: 'GIF advances in editor',
+                ),
+              );
+              expect(_captionPainter(tester).transparent, isTrue);
+            }
+            if (combined) {
+              await startCaption('');
+              ime(240);
+              await tester.pumpAndSettle();
+              await tester.enterText(field, 'Remix');
+              await tester.pumpAndSettle();
+              final panel = find.byKey(const ValueKey(RemixTool.text));
+              final visible = initial.image.intersect(
+                Rect.fromLTRB(0, 0, 320, tester.getTopLeft(panel).dy),
+              );
+              expect(
+                _captionPoint(
+                  tester,
+                  _captionPainter(tester).captions.single,
+                ).dy,
+                closeTo(visible.center.dy, .01),
+              );
+              await tapVisible(find.byTooltip('Font'));
+              await tester.ensureVisible(find.text('Caveat'));
+              await tester.tap(find.text('Caveat').hitTestable());
+              await tapVisible(find.byTooltip('Back'));
+              await tester.pump();
+              ime(0);
+              await tester.pumpAndSettle();
+              await tapVisible(find.byTooltip('Color'));
+              await tapVisible(find.byTooltip('Custom Color'));
+              final hex = find.descendant(
+                of: find.byType(KurumiDialog),
+                matching: find.byType(EditableText),
+              );
+              if (!animated) {
+                final opacity = find.byKey(const ValueKey('remix-opacity'));
+                await tester.ensureVisible(opacity);
+                await tester.pumpAndSettle();
+                await tester.tap(opacity);
+                await tester.pump();
+                expect(tester.widget<Slider>(opacity).value, .5);
+              }
+              await tester.enterText(hex, '2456AB');
+              ime(240);
+              await tester.pumpAndSettle();
+              await tester.ensureVisible(find.text('Apply'));
+              await tester.pumpAndSettle();
+              expect(
+                tester.getBottomLeft(find.text('Apply')).dy,
+                lessThanOrEqualTo(400),
+              );
+              await tester.tap(find.text('Apply').hitTestable());
+              ime(0);
+              await tester.pumpAndSettle();
+              expect(
+                _captionPainter(tester).captions.single.color.toARGB32(),
+                animated ? 0xff2456ab : 0x802456ab,
+              );
+              await tester.ensureVisible(find.byTooltip('Pink'));
+              await tester.tap(find.byTooltip('Pink').hitTestable());
+              await tester.pumpAndSettle();
+              if (!animated) {
+                await _captureRemix(tester, capture, 'text-checker.png');
+              }
+              await tapVisible(find.byTooltip('Back'));
+              await tester.pump();
+              ime(240);
+              await tester.pumpAndSettle();
+              final caption = _captionPainter(tester).captions.single;
+              expect(caption.font, CaptionFont.caveat);
+              expect(
+                caption.color.toARGB32(),
+                animated ? 0xffff809c : 0x80ff809c,
+              );
+              await _captureRemix(tester, capture, 'floating-text.png');
+              await tapTool('Draw');
+              expect(field, findsNothing);
+              ime(0);
+              await tester.pumpAndSettle();
+              await tester.tapAt(_captionPoint(tester, caption));
+              await tester.pumpAndSettle();
+              expect(
+                tester.widget<EditableText>(field).controller.text,
+                'Remix',
+              );
+              expect(geometry(), initial);
+              await backFromPopup();
+              final lowPoint = initial.image.bottomCenter - const Offset(0, 22);
+              await moveCaptionTo(caption, lowPoint);
+              await tapTool('Draw');
+              await tester.tapAt(lowPoint);
+              await tester.pumpAndSettle();
+              expect(_captionPainter(tester).selectedId, caption.id);
+              await tester.enterText(field, 'Lower');
+              await tester.pumpAndSettle();
+              final lower = _captionPainter(tester).captions.single;
+              void expectRevealed() {
+                final current = geometry();
+                final layout = CaptionLayout(
+                  lower,
+                  captionImageSize(_captionPainter(tester).image),
+                );
+                final scale =
+                    current.image.width / _captionPainter(tester).image.width;
+                final bottom =
+                    _captionPoint(tester, lower).dy +
+                    layout.bounds.bottom * scale;
+                layout.dispose();
+                expect(
+                  bottom,
+                  closeTo(tester.getTopLeft(panel).dy, .01),
+                  reason: 'lower-edge selection fits exactly above the editing panel',
+                );
+                expect(current.image.size, initial.image.size);
+                expect(current.camera.zoom, initial.camera.zoom);
+                expect(current.camera.focus, initial.camera.focus);
+                expect(_captionPainter(tester).captions.single, same(lower));
+              }
+
+              expectRevealed();
+              final sheetView = geometry().image;
+              await _captureRemix(tester, capture, 'reveal-sheet.png');
+              ime(240);
+              await tester.pumpAndSettle();
+              expectRevealed();
+              for (final tool in ['Text', 'Draw', 'Crop']) {
+                expect(find.widgetWithText(TextButton, tool), findsNothing);
+              }
+              await _captureRemix(tester, capture, 'reveal-ime.png');
+              await tester.tapAt(_captionPoint(tester, lower));
+              await tester.pumpAndSettle();
+              expect(_captionPainter(tester).selectedId, lower.id);
+              ime(0);
+              await tester.pumpAndSettle();
+              expect(geometry().image, sheetView);
+              await backFromPopup();
+              expect(add.hitTestable(), findsOneWidget);
+              expect(geometry(), initial);
+              await tester.tapAt(lowPoint);
+              await tester.pumpAndSettle();
+              ime(240);
+              await tester.pumpAndSettle();
+              await tester.enterText(field, List.filled(10, 'Line').join('\n'));
+              await tester.pumpAndSettle();
+              final tall = _captionPainter(tester).captions.single;
+              expect(
+                _captionPoint(tester, tall).dy,
+                closeTo(
+                  (initial.viewport.top + tester.getTopLeft(panel).dy) / 2,
+                  .01,
+                ),
+              );
+              await tester.enterText(field, 'Lower');
+              await tester.pumpAndSettle();
+              await tapTool('Draw');
+              expect(geometry(), initial);
+              ime(0);
+              await tester.pumpAndSettle();
+              await tester.tapAt(lowPoint);
+              await tester.pumpAndSettle();
+              ime(240);
+              await tester.pumpAndSettle();
+              final beforePan = _captionPainter(tester).captions.single;
+              final visiblePoint = _captionPoint(tester, beforePan);
+              final autoView = geometry();
+              await tester.dragFrom(
+                visiblePoint - const Offset(95, 0),
+                const Offset(0, 55),
+              );
+              await tester.pumpAndSettle();
+              final manual = geometry();
+              expect(manual.image.top, greaterThan(autoView.image.top));
+              ime(0);
+              await backFromPopup();
+              expect(geometry(), manual);
+              expect(_captionPainter(tester).captions.single, same(beforePan));
+              await tester.dragFrom(
+                manual.image.bottomLeft + const Offset(30, -30),
+                const Offset(0, 320),
+              );
+              await tester.pumpAndSettle();
+              await moveCaptionTo(
+                _captionPainter(tester).captions.single,
+                _captionPoint(tester, caption),
+              );
+              await tapTool('Draw');
+            }
+            if (scenario == 'draw' || combined) {
+              if (!combined) await tapTool('Draw');
+              final start = initial.image.centerLeft + const Offset(60, 0);
+              final low = initial.image.bottomLeft + const Offset(45, -8);
+              final one = await tester.startGesture(low, pointer: 31);
+              await one.moveBy(const Offset(24, 0));
+              final two = await tester.startGesture(
+                low + const Offset(88, 0),
+                pointer: 32,
+              );
+              await two.moveBy(const Offset(24, 0));
+              await tester.pump();
+              expect(geometry().camera.zoom, greaterThan(1));
+              final zoomFocus = geometry().camera.focus;
+              await one.moveBy(const Offset(-15, -25));
+              await two.moveBy(const Offset(-15, -25));
+              await tester.pump();
+              expect(geometry().camera.focus, isNot(zoomFocus));
+              await two.moveBy(const Offset(-24, 0));
+              await two.up();
+              await one.up();
+              await tester.pump();
+              expect(_captionPainter(tester).strokes, isEmpty);
+              await tapVisible(find.byTooltip('Color'));
+              if (combined) {
+                expect(
+                  tester.getCenter(find.byTooltip('White')).dy,
+                  tester.getCenter(find.byTooltip('Blue')).dy,
+                );
+                final swatches = [
+                  for (final color in presets)
+                    tester.getRect(find.byTooltip(color)),
+                ];
+                for (final swatch in swatches) {
+                  expect(swatch.shortestSide, greaterThanOrEqualTo(48));
+                  expect(swatches.where(swatch.overlaps), [swatch]);
+                }
+              }
+              await tapVisible(find.byTooltip('Custom Color'));
+              await tapVisible(find.byKey(const ValueKey('remix-hue')));
+              await tapVisible(find.byKey(const ValueKey('remix-sv')));
+              if (combined) {
+                await tapVisible(find.byKey(const ValueKey('remix-opacity')));
+                await tester.ensureVisible(find.text('Apply'));
+                await tester.pumpAndSettle();
+                await _captureRemix(tester, capture, 'drawing-checker.png');
+                tester
+                    .widget<Slider>(find.byKey(const ValueKey('remix-opacity')))
+                    .onChanged!(1);
+                await tester.pumpAndSettle();
+              }
+              await tapVisible(find.text('Apply'));
+              await tapVisible(find.byTooltip('Back'));
+              await tester.pumpAndSettle();
+              await tester.tapAt(initial.image.center);
+              await tester.pump();
+              expect(
+                _captionPainter(tester).strokes.single.pen.color,
+                isNot(Colors.white),
+              );
+              await tester.tap(find.byTooltip('Undo'));
+              await tester.pump();
+              await tapVisible(find.byTooltip('Color'));
+              await tapVisible(find.byTooltip('Gold'));
+              await tapVisible(find.byTooltip('Back'));
+              await tester.pump();
+              await tester.drag(find.byType(Slider), const Offset(32, 0));
+              await tester.pump();
+              await tester.dragFrom(start, const Offset(135, 45));
+              await tester.pump();
+              final ink = _captionPainter(tester).strokes.single;
+              expect(ink.pen.color, const Color(0xffffcc70));
+              expect(ink.pen.width, greaterThan(2.4));
+              await tester.tap(find.byTooltip('Undo'));
+              await tester.pump();
+              expect(_captionPainter(tester).strokes, isEmpty);
+              await tester.tap(find.byTooltip('Redo'));
+              await tester.pump();
+              expect(_captionPainter(tester).strokes.single, ink);
+              if (combined) {
+                await _captureRemix(tester, capture, 'tools-draw.png');
+              }
+            }
+            if (standard) {
+              await startCaption('Remix');
+            } else if (scenario != 'draw') {
+              await tapTool('Crop');
+              expect(geometry().viewport, initial.viewport);
+              if (scenario != 'mirror') {
+                await tester.dragFrom(
+                  initial.image.topLeft + const Offset(3, -64),
+                  const Offset(80, 0),
+                );
+                await tester.pump();
+                expect(_captionPainter(tester).cropOverlay!.left, 0);
+                await tester.dragFrom(
+                  initial.image.centerLeft + const Offset(3, 0),
+                  const Offset(80, 0),
+                );
+                await tester.pump();
+                expect(_captionPainter(tester).cropOverlay!.left, 48);
+              }
+              if (scenario != 'crop') {
+                for (final value in [true, false, true]) {
+                  await tester.tap(find.byTooltip('Mirror'));
+                  await tester.pump();
+                  expect(_captionPainter(tester).frame!.mirror, value);
+                }
+              }
+              if (combined) {
+                await _captureRemix(tester, capture, 'tools-crop.png');
+                await tapTool('Draw');
+                expect(_captionPainter(tester).frame!.crop.left, 48);
+                expect(_captionPainter(tester).strokes, hasLength(1));
+                await tapTool('Crop');
+                await tester.tap(find.text('Reset'));
+                await tester.pump();
+                expect(_captionPainter(tester).cropOverlay!.left, 0);
+                await tester.binding.handlePopRoute();
+                await tester.pumpAndSettle();
+                expect(_captionPainter(tester).frame!.crop.left, 48);
+                expect(_captionPainter(tester).frame!.mirror, isTrue);
+                await tapTool('Crop');
+                await tester.tap(find.text('Apply'));
+                await tester.pumpAndSettle();
+              }
+            }
+            final composition = _captionPainter(tester);
+            if (animated) {
+              await tester.runAsync(() async {
+                await tester.tap(find.text('Preview').hitTestable());
+                await tester.pump();
+                await tester.tap(cancel.hitTestable());
+                await pumpUntil(
+                  tester,
+                  () =>
+                      tester
+                          .widget<FilledButton>(
+                            find.widgetWithText(FilledButton, 'Preview'),
+                          )
+                          .onPressed !=
+                      null,
+                  reason: 'cancel during animated export',
+                );
+              });
+              expect(library.list(), hasLength(1));
+              expect(_captionPainter(tester).frame, same(composition.frame));
+            }
+            await _renderRemixResult(tester);
+            expect(library.list(), hasLength(1));
+            expect(find.text('Open in Local Media'), findsNothing);
+            await decodedPreview();
+            if (combined) {
+              await _captureRemix(
+                tester,
+                capture,
+                animated ? 'unsaved-gif-320.png' : 'unsaved-jpeg-320.png',
+              );
+              await _shareUnsavedRemix(tester, animated);
+              expect(library.list(), hasLength(1));
+            }
+            await _saveRemixResult(tester);
+            await tester.runAsync(() async {
+              final saved = library.list().singleWhere(
+                (item) => item.id != original.id,
+              );
+              final file = (await library.resolve(saved.reference))!;
+              if (animated) {
+                expect(saved.format, LocalMediaFormat.gif);
+                expect(file.path, endsWith('.gif'));
+                expect(saved.probe, (width: 144, height: 192, durationMs: 590));
+                expect(saved.tags, original.tags);
+                expect(saved.sourceMd5, original.md5);
+                final originalFile = (await library.resolve(
+                  original.reference,
+                ))!;
+                expect(await originalFile.readAsBytes(), captionSource);
+                final bytes = await file.readAsBytes();
+                if (_remixCaptureDirectory.isNotEmpty) {
+                  await File('$_remixCaptureDirectory/animated-saved.gif')
+                      .writeAsBytes(bytes);
+                }
+                expect(saved.md5, crypto.md5.convert(bytes).toString());
+                expect(
+                  saved.reference.sha256,
+                  crypto.sha256.convert(bytes).toString(),
+                );
+                final codec = await ui.instantiateImageCodec(bytes);
+                try {
+                  expect(codec.frameCount, 3);
+                  expect(codec.repetitionCount, 2);
+                  for (final (index, delay) in [130, 270, 190].indexed) {
+                    final next = await codec.getNextFrame();
+                    expect(next.duration.inMilliseconds, delay);
+                    expect((next.image.width, next.image.height), (144, 192));
+                    final pixels = (await next.image.toByteData())!;
+                    next.image.dispose();
+                    // Check the moving marker's mirrored position. Some
+                    // pixels are covered by the caption and its shadow.
+                    final markerX = 124 - index * 32;
+                    var visibleBlue = 0;
+                    for (var y = 24; y < 40; y++) {
+                      for (var x = markerX - 7; x <= markerX + 7; x++) {
+                        final pixel = pixels.getUint32((y * 144 + x) * 4);
+                        if (((pixel >> 8) & 255) > 224 &&
+                            (pixel >> 24) < 120 &&
+                            ((pixel >> 16) & 255) < 120 &&
+                            (pixel & 255) == 255) {
+                          visibleBlue++;
+                        }
+                      }
+                    }
+                    expect(visibleBlue, greaterThan(8));
+                    final colors = <int>{
+                      for (var i = 0; i < pixels.lengthInBytes; i += 4)
+                        pixels.getUint32(i),
+                    };
+                    expect(
+                      colors,
+                      contains(0xffcc70ff),
+                      reason: 'ink on frame $index',
+                    );
+                    expect(
+                      colors.any(
+                        (v) =>
+                            (v >> 24) > 180 &&
+                            ((v >> 16) & 255) < 160 &&
+                            ((v >> 8) & 255) > 110,
+                      ),
+                      isTrue,
+                      reason: 'pink caption on frame $index',
+                    );
+                  }
+                } finally {
+                  codec.dispose();
+                }
+                return;
+              }
+              final jpeg = image_tools.decodeJpg(await file.readAsBytes())!;
+              final width = combined || scenario == 'crop' ? 144 : 192;
+              expect((jpeg.width, jpeg.height), (width, 192));
+              expect(saved.probe, (
+                width: width,
+                height: 192,
+                durationMs: null,
+              ));
+              if (combined || scenario == 'draw') {
+                expect(
+                  jpeg.any((p) => p.r > 210 && p.g > 150 && p.b < 145),
+                  isTrue,
+                );
+              }
+            });
+            expect(find.text('Saved to Local Media'), findsWidgets);
+            if (combined) {
+              final item = library.list().singleWhere(
+                (i) => i.id != original.id,
+              );
+              final file = (await tester.runAsync(
+                () => library.resolve(item.reference),
+              ))!;
+              expect(
+                find.text(animated ? 'GIF · 144 × 192' : 'JPG · 144 × 192'),
+                findsOneWidget,
+              );
+              expect(
+                find.text('Local Media · #${original.id}'),
+                findsOneWidget,
+              );
+              final preview = await decodedPreview();
+              final provider =
+                  tester.widget<Image>(preview).image as ResizeImage;
+              expect(
+                (provider.imageProvider as MemoryImage).bytes,
+                await tester.runAsync(file.readAsBytes),
+              );
+              // The default test font gives every glyph a full em. Verify
+              // scrolling there and the initial fit with the app fonts.
+              if (_remixCaptureDirectory.isEmpty) {
+                await tester.ensureVisible(
+                  find.widgetWithText(OutlinedButton, 'Edit'),
+                );
+                await tester.pumpAndSettle();
+              }
+              expect(
+                tester
+                    .getBottomLeft(
+                      find.widgetWithText(OutlinedButton, 'Edit'),
+                    )
+                    .dy,
+                lessThanOrEqualTo(616),
+              );
+              if (animated) {
+                final raw = find.descendant(
+                  of: preview,
+                  matching: find.byType(RawImage),
+                );
+                final first = tester.widget<RawImage>(raw).image;
+                await tester.runAsync(
+                  () => pumpUntil(
+                    tester,
+                    () => !identical(tester.widget<RawImage>(raw).image, first),
+                    reason: 'saved GIF preview advances',
+                  ),
+                );
+              }
+              await _captureRemix(
+                tester,
+                capture,
+                animated ? 'animated-result.png' : 'floating-result.png',
+              );
+              const channel = MethodChannel('dev.fluttercommunity.plus/share');
+              MethodCall? request;
+              tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+                channel,
+                (call) async {
+                  request = call;
+                  return 'test';
+                },
+              );
+              addTearDown(
+                () => tester.binding.defaultBinaryMessenger
+                    .setMockMethodCallHandler(channel, null),
+              );
+              await tapVisible(find.text('Share'));
+              await tester.runAsync(
+                () => pumpUntil(
+                  tester,
+                  () => request != null,
+                  reason: 'native file share',
+                ),
+              );
+              expect(request!.method, 'share');
+              expect((request!.arguments as Map)['paths'], [file.path]);
+              expect((request!.arguments as Map)['mimeTypes'], [
+                animated ? 'image/gif' : 'image/jpeg',
+              ]);
+              await tapVisible(find.text('Edit'));
+              final restored = _captionPainter(tester);
+              if (!animated) expect(restored.image, same(composition.image));
+              expect(restored.frame, same(composition.frame));
+              expect(restored.captions, orderedEquals(composition.captions));
+              expect(restored.strokes, orderedEquals(composition.strokes));
+              expect(library.list(), hasLength(2));
+            } else {
+              if (standard) {
+                await tester.runAsync(
+                  () => pumpUntil(
+                    tester,
+                    () => find
+                        .byType(RawImage)
+                        .evaluate()
+                        .any((e) => (e.widget as RawImage).image != null),
+                    reason: 'standard result',
+                  ),
+                );
+                await _captureRemix(
+                  tester,
+                  capture,
+                  'floating-result-standard.png',
+                );
+              }
+              if (scenario == 'draw') {
+                await tapVisible(find.text('Original Image'));
+                expect(find.byType(RemixResult), findsOneWidget);
+              }
+              await tester.binding.handlePopRoute();
+              await tester.pumpAndSettle();
+              expect(find.byType(CaptionEditorPage), findsNothing);
+              expect(
+                _detailsController(tester).currentPost.value,
+                original.toPost(),
+              );
+            }
+            return;
+          }
+
+          await startCaption('Discard these edits');
+          expect(
+            _captionPainter(tester).captions.single.text,
+            'Discard these edits',
+          );
+          await tester.tap(cancel.hitTestable());
+          await tester.pumpAndSettle();
+          expect(find.text('Discard Changes?'), findsOneWidget);
+          await _captureRemix(tester, capture, 'discard.png');
+          await tapVisible(find.text('Keep Editing'));
+          expect(
+            _captionPainter(tester).captions.single.text,
+            'Discard these edits',
+          );
+          await backFromPopup();
+          expect(find.text('Discard Changes?'), findsNothing);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          await tapVisible(find.text('Discard'));
+          expect(find.byType(CaptionEditorPage), findsNothing);
+          expect(library.list().single.reference, original.reference);
+          await _openCaptionFromViewer(tester);
+          await _waitForCaption(tester);
+
+          final fitted = geometry();
+          final imageSize = captionImageSize(_captionPainter(tester).image);
+          expect(fitted.camera.zoom, 1);
+          expect(fitted.image.center, fitted.viewport.center);
+          expect(
+            fitted.image.size.aspectRatio,
+            closeTo(imageSize.aspectRatio, 1e-6),
+          );
+          expect(fitted.image.width, lessThanOrEqualTo(fitted.viewport.width));
+          expect(
+            fitted.image.height,
+            lessThanOrEqualTo(fitted.viewport.height),
+          );
+          await startCaption('');
+          expect(geometry(), fitted);
+          await backFromPopup();
+          expect(_captionPainter(tester).captions, isEmpty);
+          expect(geometry(), fitted);
+
+          for (final blank in ['', '   ']) {
+            await startCaption(blank);
+            ime(270);
+            await tester.pumpAndSettle();
+            // Android can dismiss only the IME, without popping the route.
+            tester.testTextInput.hide();
+            ime(0);
+            await tester.pumpAndSettle();
+            expect(field, findsNothing);
+            expect(_captionPainter(tester).captions, isEmpty);
+            expect(_captionPainter(tester).selectedId, isNull);
+            expect(geometry(), fitted);
+            await startCaption(blank);
+            await tester.tapAt(fitted.image.topLeft + const Offset(16, 16));
+            await tester.pumpAndSettle();
+            expect(field, findsNothing);
+            expect(tester.testTextInput.isVisible, isFalse);
+            expect(_captionPainter(tester).captions, isEmpty);
+            expect(geometry(), fitted);
+          }
+          await startCaption('');
+          final firstId = _captionPainter(tester).captions.single.id;
+          expect(geometry(), fitted);
+          expect(find.text('Done'), findsNothing);
+          expect(find.byTooltip('Cancel'), findsOneWidget);
+          expect(remove, findsNothing);
+          expect(add, findsNothing);
+          var previous = tester.getTopLeft(field).dy;
+          for (final inset in [25.0, 60.0, 160.0, 270.0]) {
+            ime(inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(geometry(), fitted);
+            final top = tester.getTopLeft(field).dy;
+            expect(top, lessThanOrEqualTo(previous));
+            previous = top;
+          }
+          await tester.enterText(field, 'A');
+          await tester.pumpAndSettle();
+          expect(_captionPainter(tester).captions.single.text, 'A');
+          expect(tester.widget<EditableText>(field).focusNode.hasFocus, isTrue);
+          await tester.tap(find.byTooltip('Font'));
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(find.text('Serif'));
+          await tester.tap(find.text('Serif').hitTestable());
+          await tester.pump();
+          expect(
+            _captionPainter(tester).captions.single.font,
+            CaptionFont.serif,
+          );
+          expect(remove, findsNothing);
+          expect(add, findsNothing);
+          await tester.enterText(field, 'First');
+          await tester.pump();
+          expect(_captionPainter(tester).captions.single.text, 'First');
+          await _captureRemix(
+            tester,
+            capture,
+            'remix-still-320-200-typing.png',
+          );
+          ime(180);
+          await tester.pump();
+          expect(geometry(), fitted);
+          await tester.tapAt(fitted.image.topLeft + const Offset(12, 8));
+          await tester.pump();
+          expect(field, findsNothing);
+          expect(tester.testTextInput.isVisible, isFalse);
+          expect(_captionPainter(tester).captions.single.text, 'First');
+          expect(geometry(), fitted);
+          final toolbar = tester.getRect(add);
+          for (final inset in [120.0, 32.0, 0.0]) {
+            ime(inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(tester.getRect(add), toolbar);
+            expect(geometry(), fitted);
+          }
+
+          final beforeDrag = _captionPainter(tester).captions.single;
+          await moveCaptionTo(
+            beforeDrag,
+            fitted.image.topLeft + const Offset(98, 76),
+          );
+          final first = _captionPainter(tester).captions.single;
+          expect(
+            _captionPoint(tester, first),
+            fitted.image.topLeft + const Offset(98, 76),
+          );
+          await startCaption('B');
+          await tester.tap(find.byTooltip('Font'));
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(find.text('Mono'));
+          await tester.tap(find.text('Mono').hitTestable());
+          await tester.pump();
+          final second = _captionPainter(tester).captions.last;
+          expect(second.font, CaptionFont.mono);
+          await tester.tapAt(_captionPoint(tester, first));
+          await tester.pump();
+          expect(tester.widget<EditableText>(field).controller.text, 'First');
+          expect(_captionPainter(tester).selectedId, firstId);
+          await backFromPopup();
+          expect(_captionPainter(tester).captions.last, same(second));
+
+          final firstCenter = _captionPoint(tester, first);
+          final firstFinger = await tester.startGesture(
+            firstCenter,
+            pointer: 11,
+          );
+          final secondFinger = await tester.startGesture(
+            firstCenter + const Offset(16, 0),
+            pointer: 12,
+          );
+          await firstFinger.moveTo(firstCenter - const Offset(15, 17));
+          await secondFinger.moveTo(firstCenter + const Offset(26, 24));
+          await firstFinger.up();
+          await secondFinger.up();
+          await tester.pump();
+          final expanded = _captionPainter(tester).captions.first;
+          expect(expanded.size, greaterThan(.14));
+          expect(expanded.angle, greaterThan(.35));
+          await moveCaptionTo(
+            expanded,
+            fitted.image.topLeft + const Offset(104, -5),
+          );
+          final partial = _captionPainter(tester).captions.first;
+          expect(partial.center.dy, lessThan(0));
+          final layout = CaptionLayout(partial, imageSize);
+          try {
+            final bottom = [layout.bounds.bottomLeft, layout.bounds.bottomRight]
+                .map(
+                  (corner) =>
+                      layout.center + captionRotate(corner, layout.angle),
+                );
+            expect(bottom.any((corner) => corner.dy > 0), isTrue);
+          } finally {
+            layout.dispose();
+          }
+
+          final secondCenter = _captionPoint(tester, second);
+          final left = await tester.startGesture(secondCenter, pointer: 13);
+          final right = await tester.startGesture(
+            secondCenter + const Offset(76, 0),
+            pointer: 14,
+          );
+          await right.moveTo(secondCenter + const Offset(18, 0));
+          await left.up();
+          await right.up();
+          await tester.pump();
+          final small = _captionPainter(tester).captions.last;
+          expect(small.size, lessThan(.026));
+          final outsidePoint = fitted.image.topLeft + const Offset(255, -24);
+          await moveCaptionTo(small, outsidePoint);
+          final outside = _captionPainter(tester).captions.last;
+          expect(outside.center.dy, lessThan(-.07));
+          expect(fitted.viewport.contains(outsidePoint), isTrue);
+          expect(fitted.image.contains(outsidePoint), isFalse);
+          await tester.tapAt(outsidePoint);
+          await tester.pump();
+          expect(tester.widget<EditableText>(field).controller.text, 'B');
+          expect(_captionPainter(tester).selectedId, second.id);
+          ime(0);
+          final cancelledDrag = await tester.startGesture(outsidePoint);
+          await cancelledDrag.moveBy(const Offset(-24, 80));
+          await tester.pump();
+          expect(remove, findsOneWidget);
+          await cancelledDrag.cancel();
+          await tester.pump();
+          expect(_captionPainter(tester).captions, hasLength(2));
+          expect(remove, findsNothing);
+          await backFromPopup();
+          final deleting = _captionPainter(tester).captions.last;
+          await moveCaptionTo(deleting, outsidePoint);
+          final drop = await tester.startGesture(outsidePoint);
+          await drop.moveBy(const Offset(-24, 80));
+          await tester.pump();
+          expect(remove, findsOneWidget);
+          expect(add.hitTestable(), findsNothing);
+          expect(find.semantics.byLabel('Draw'), findsNothing);
+          await _captureRemix(tester, capture, 'caption-trash.png');
+          final trashRect = tester.getRect(remove);
+          void checkTrashContrast() {
+            final backing =
+                tester
+                        .widget<DecoratedBox>(
+                          find.descendant(
+                            of: remove,
+                            matching: find.byType(DecoratedBox),
+                          ),
+                        )
+                        .decoration
+                    as BoxDecoration;
+            final icon = tester.widget<Icon>(
+              find.descendant(
+                of: remove,
+                matching: find.byType(Icon),
+              ),
+            );
+            expect(backing.color!.a, 1);
+            final luminances = [
+              backing.color!,
+              icon.color!,
+            ].map((color) => color.computeLuminance() + .05).toList()..sort();
+            expect(luminances.last / luminances.first, greaterThanOrEqualTo(3));
+          }
+
+          checkTrashContrast();
+          expect(trashRect.size, const Size.square(60));
+          expect(
+            find.descendant(of: remove, matching: find.byType(Material)),
+            findsNothing,
+          );
+          await drop.moveTo(tester.getCenter(remove));
+          await tester.pump();
+          final scale = find.descendant(
+            of: remove,
+            matching: find.byType(ScaleTransition),
+          );
+          expect(tester.widget<ScaleTransition>(scale).scale.value, 1);
+          await tester.pump(const Duration(milliseconds: 80));
+          expect(
+            tester.widget<ScaleTransition>(scale).scale.value,
+            inExclusiveRange(1, 1.4),
+          );
+          await tester.pump(Durations.short4);
+          expect(tester.widget<ScaleTransition>(scale).scale.value, 1.4);
+          expect(tester.getRect(remove), trashRect);
+          checkTrashContrast();
+          await _captureRemix(tester, capture, 'caption-trash-ready.png');
+          await drop.up();
+          await tester.pump();
+          expect(field, findsNothing);
+          expect(tester.testTextInput.isVisible, isFalse);
+          expect(_captionPainter(tester).selectedId, isNull);
+          expect(_captionPainter(tester).captions.single, same(partial));
+
+          await startCaption('Discard from keyboard');
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await tester.pump();
+          expect(field, findsNothing);
+          expect(_captionPainter(tester).captions.single, same(partial));
+
+          await startCaption('Outside');
+          await backFromPopup();
+          await moveCaptionTo(
+            _captionPainter(tester).captions.last,
+            outsidePoint,
+          );
+          final captions = _captionPainter(tester).captions;
+          expect(captions.last.center.dy, lessThan(-.07));
+          await _captureRemix(
+            tester,
+            capture,
+            'remix-still-320-200-canvas.png',
+          );
+
+          final background = fitted.image.topLeft + const Offset(12, 100);
+          final near = await tester.startGesture(background, pointer: 15);
+          final far = await tester.startGesture(
+            background + const Offset(34, 0),
+            pointer: 16,
+          );
+          await far.moveTo(background + const Offset(98, 0));
+          await near.up();
+          await far.up();
+          await tester.pump();
+          final zoomed = geometry();
+          expect(zoomed.camera.zoom, greaterThan(2));
+          await tester.dragFrom(background, const Offset(-40, -30));
+          await tester.pump();
+          final panned = geometry();
+          expect(panned.camera.focus, isNot(zoomed.camera.focus));
+          await startCaption('');
+          expect(geometry(), panned);
+          ime(270);
+          await tester.pump();
+          expect(geometry(), panned);
+          await backFromPopup();
+          expect(geometry(), panned);
+          ime(0);
+          await tester.pump();
+          expect(geometry(), panned);
+          final preview = _captionPainter(tester);
+          expect(preview.captions, orderedEquals(captions));
+          final expected = (await tester.runAsync(() async {
+            final recorder = ui.PictureRecorder();
+            CaptionPainter(preview.image, preview.captions).paint(
+              Canvas(recorder),
+              imageSize,
+            );
+            final picture = recorder.endRecording();
+            try {
+              final nativePreview = await picture.toImage(
+                preview.image.width,
+                preview.image.height,
+              );
+              try {
+                return Uint8List.sublistView(
+                  (await nativePreview.toByteData())!,
+                );
+              } finally {
+                nativePreview.dispose();
+              }
+            } finally {
+              picture.dispose();
+            }
+          }))!;
+          await _renderRemixResult(tester);
+          expect(library.list(), hasLength(1));
+          await _saveRemixResult(tester);
+          final saved = library.list().singleWhere(
+            (item) => item.reference != original.reference,
+          );
+          await openSaved(saved);
+          await tester.pumpAndSettle();
+          final (copy, originalBytes, copyPath) = (await tester.runAsync(
+            () async {
+              final file = (await library.resolve(saved.reference))!;
+              return (
+                await file.readAsBytes(),
+                await (await library.resolve(original.reference))!
+                    .readAsBytes(),
+                file.path,
+              );
+            },
+          ))!;
+          final decoded = image_tools.decodeJpg(copy)!;
+          expect((decoded.width, decoded.height), (192, 192));
+          expect(copyPath, endsWith('.jpg'));
+          expect(saved.format, LocalMediaFormat.jpeg);
+          expect(saved.format.mime, 'image/jpeg');
+          expect(saved.byteSize, copy.length);
+          var totalError = 0;
+          for (final pixel in decoded) {
+            final offset = (pixel.y * decoded.width + pixel.x) * 4;
+            totalError += (pixel.r.toInt() - expected[offset]).abs();
+            totalError += (pixel.g.toInt() - expected[offset + 1]).abs();
+            totalError += (pixel.b.toInt() - expected[offset + 2]).abs();
+          }
+          expect(
+            totalError / (decoded.width * decoded.height * 3),
+            lessThan(4),
+          );
+          expect(originalBytes, orderedEquals(captionSource));
+          expect(
+            saved.reference.sha256,
+            crypto.sha256.convert(copy).toString(),
+          );
+          expect(saved.md5, crypto.md5.convert(copy).toString());
+          expect(saved.sourceMd5, original.md5);
+          expect(saved.tags, original.tags);
+          expect(saved.rating, original.rating);
+          expect(saved.source, original.source);
+          expect(saved.editorMade, isTrue);
+          expect(saved.probe, original.probe);
+          expect(_detailsController(tester).currentPost.value, saved.toPost());
+          final repeated = await tester.runAsync(
+            () => saveCaptionCopy(
+              library: library,
+              source: LocalCaptionSource(original),
+              sourceMd5: original.md5,
+              encoded: copy,
+              probe: saved.probe,
+              cancellation: LocalMediaCancellation(),
+            ),
+          );
+          expect(repeated?.reference, saved.reference);
+          expect(library.list(), hasLength(2));
+          expect(
+            directory
+                .listSync(recursive: true)
+                .where((file) => file.path.endsWith('incoming')),
+            isEmpty,
+          );
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          harness.dispose();
+          router.dispose();
+          await tester.runAsync(library.close);
+          directory.deleteSync(recursive: true);
+        }
+      },
+    );
+  }
+  for (final (rendition, animated) in [
+    ('sample', false),
+    ('original', false),
+    ('missing original', false),
+    ('sample', true),
+    ('original', true),
+    ('poster', true),
+    ('over limit', true),
+  ]) {
+    testWidgets(
+      'remote Viewer captions use the exact $rendition and captured profile${animated ? " GIF" : ""}',
+      (tester) async {
+        _mobileViewport(tester, size: const Size(320, 650));
+        final directory = Directory.systemTemp.createTempSync('caption-remote');
+        var failSave = rendition == 'original';
+        final library = (await tester.runAsync(
+          () => LocalMediaLibrary.open(
+            directory,
+            onFault: (point) {
+              if (failSave && point == LocalMediaFaultPoint.importPublished) {
+                failSave = false;
+                throw const FileSystemException('simulated write failure');
+              }
+            },
+          ),
+        ))!;
+        final ext = animated ? 'gif' : 'png';
+        final poster = rendition == 'poster';
+        final oversized = rendition == 'over limit';
+        final sourceBytes = oversized
+            ? _overLimitAnimation()
+            : animated && !poster
+            ? (Uint8List(6 * 1024 * 1024)..setAll(0, _remixAnimation()))
+            : targetPng;
+        final profile = _configs[0];
+        final revoke = StateProvider<bool>((_) => false);
+        final source = _posts[0];
+        final record = source.copyWith(
+          origin: PostOrigin.fromSource(
+            booruType: BooruType.danbooru,
+            booruId: BooruType.danbooru.id,
+            source: profile.url,
+            profileIdHint: profile.id,
+          ),
+          core: PostCoreData(
+            id: source.id,
+            thumbnailImageUrl: '${profile.url}/thumbnail.png',
+            sampleImageUrl: '${profile.url}/sample.$ext',
+            originalImageUrl: rendition == 'missing original'
+                ? ''
+                : '${profile.url}/original.$ext',
+            videoUrl: '',
+            videoThumbnailUrl: '',
+            width: 16,
+            height: 16,
+            format: animated && rendition == 'sample' ? 'png' : ext,
+            md5: 'metadata-md5',
+            fileSize: 1,
+            duration: 0,
+            tags: const {'artist_one'},
+            artistTags: const {'artist_one'},
+            rating: Rating.general,
+            hasComment: false,
+            isTranslated: false,
+            hasParentOrChildren: false,
+            source: PostSource.none(),
+            score: 0,
+          ),
+        );
+        final post = animated
+            ? record.withDetailFacts(
+                const PostDetailFacts(
+                  originalAnimated: true,
+                  originalFormat: 'gif',
+                ),
+              )
+            : record;
+        final requests = <RequestOptions>[];
+        var failLoad = rendition == 'original';
+        final adapter = _TestImageAdapter(
+          false,
+          bytes: sourceBytes,
+          onRequest: requests.add,
+        );
+        final viewerRouter = _captionViewerRouter(post);
+        final originalRepo = _OriginalPostRepo(post);
+        final harness = _Harness(
+          router: viewerRouter,
+          posts: [post],
+          loadMedia: false,
+          postQuality: rendition == 'missing original'
+              ? PostQuality.original
+              : PostQuality.high,
+          mediaResolver: const SampleMediaUrlResolver(),
+          configurations: [profile, _globalConfig],
+          overrides: [
+            originAwarePostRepoProvider.overrideWith((_, config) {
+              expect(config.id, profile.id);
+              return originalRepo;
+            }),
+            blacklistTagsProvider.overrideWith((_, _) => <String>{}),
+            bookmarkProvider.overrideWith(_ViewerBookmarks.new),
+            localMediaAvailableProvider.overrideWithValue(true),
+            localMediaLibraryProvider.overrideWith((_) => library),
+            contentEffectiveBlacklistProvider.overrideWith(
+              (ref, _) => AsyncData(
+                ref.watch(revoke) ? {'artist_one'} : <String>{},
+              ),
+            ),
+            contentMediaDioProvider.overrideWith((ref, key) {
+              expect(key.profileId, profile.id);
+              expect(key.siteNamespace, 'danbooru.example');
+              return Dio()
+                ..httpClientAdapter = _CaptionTransport((options) {
+                  if (failLoad) {
+                    failLoad = false;
+                    requests.add(options);
+                    return Future.value(
+                      ResponseBody.fromString('unavailable', 503),
+                    );
+                  }
+                  return adapter.fetch(options, null, null);
+                });
+            }),
+          ],
+        );
+        try {
+          await tester.pumpWidget(harness.buildRouter(viewerRouter));
+          if (rendition == 'original') {
+            _detailsController(tester).loadOriginalImage(post);
+          }
+          await _openCaptionFromViewer(tester);
+          if (rendition != 'sample') {
+            await tester.runAsync(
+              () => pumpUntil(
+                tester,
+                () => find.text('Retry').hitTestable().evaluate().isNotEmpty,
+                reason: 'load error',
+              ),
+            );
+            if (poster || oversized) {
+              expect(
+                requests.single.uri.toString(),
+                '${profile.url}/sample.gif',
+              );
+              expect(_captionPreview, findsNothing);
+              expect(library.list(), isEmpty);
+              return;
+            }
+            if (rendition == 'missing original') {
+              expect(requests, isEmpty);
+              expect(library.list(), isEmpty);
+              await tester.tap(find.text('Cancel').hitTestable());
+              await tester.pumpAndSettle();
+              expect(find.byType(CaptionEditorPage), findsNothing);
+              return;
+            }
+            await tester.runAsync(() async {
+              await tester.tap(find.text('Retry').hitTestable());
+              await pumpUntil(
+                tester,
+                () => _captionPreview.evaluate().isNotEmpty,
+                reason: 'retried original decode',
+              );
+            });
+          }
+          await _waitForCaption(tester);
+          expect(
+            requests.map((options) => options.uri.toString()),
+            List.filled(
+              rendition == 'original' ? 2 : 1,
+              '${profile.url}/$rendition.$ext',
+            ),
+          );
+          await tester.tap(find.widgetWithText(TextButton, 'Text'));
+          await tester.pump();
+          await tester.enterText(find.byType(EditableText), 'Hello');
+          await tester.pump();
+          if (rendition == 'sample') {
+            harness.container.read(revoke.notifier).state = true;
+            await tester.pump();
+            expect(
+              find.text('This image is no longer available.'),
+              findsOneWidget,
+            );
+            expect(_captionPreview, findsNothing);
+            expect(library.list(), isEmpty);
+            await tester.tap(find.text('Cancel').hitTestable());
+            await tester.pumpAndSettle();
+            expect(find.byType(CaptionEditorPage), findsNothing);
+            return;
+          }
+          await _renderRemixResult(tester);
+          expect(library.list(), isEmpty);
+          expect(find.text('Open in Local Media'), findsNothing);
+          await _shareUnsavedRemix(tester, animated);
+          expect(library.list(), isEmpty);
+          await _saveRemixResult(tester, fail: true);
+          expect(library.list(), isEmpty);
+          expect(
+            find.byKey(const ValueKey('kurumi-success-toast')),
+            findsNothing,
+          );
+          expect(
+            directory
+                .listSync(recursive: true)
+                .whereType<File>()
+                .where(
+                  (entry) =>
+                      entry.path.endsWith(animated ? '.gif' : '.jpg') ||
+                      entry.path.endsWith('incoming'),
+                ),
+            isEmpty,
+          );
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          expect(_captionPainter(tester).captions.single.text, 'Hello');
+          await _renderRemixResult(tester);
+          await _saveRemixResult(tester);
+          expect(find.text('Original Post'), findsOneWidget);
+          expect(find.text('Saved to Local Media'), findsWidgets);
+          expect(
+            library.list().single.format,
+            animated ? LocalMediaFormat.gif : LocalMediaFormat.jpeg,
+          );
+          expect(library.list().single.tags, [
+            (name: 'artist_one', category: 'artist'),
+          ]);
+          expect(
+            library.list().single.sourceMd5,
+            crypto.md5.convert(sourceBytes).toString(),
+          );
+          final originalResult = library.list().single;
+          expect(
+            library.originalPost(originalResult),
+            BoorusamaPostLink.fromPost(post),
+          );
+          expect(library.exactMatches(originalResult.id), isEmpty);
+          await _openSavedRemixItem(tester, originalResult);
+          await tester.pumpAndSettle();
+          await _pageViewController(tester).expandToSnapPoint();
+          await tester.pumpAndSettle();
+          final card = find.text('Original Post');
+          expect(card, findsOneWidget);
+          expect(
+            tester.getTopLeft(card).dy,
+            greaterThan(
+              tester.getBottomLeft(find.byType(FileDetailsSection)).dy,
+            ),
+          );
+          await tester.ensureVisible(card);
+          await tester.pumpAndSettle();
+          await tester.tap(card.hitTestable());
+          await tester.pumpAndSettle();
+          final reopened = tester.widget<MixedPostDetailsPage>(
+            find.byType(MixedPostDetailsPage),
+          );
+          expect(reopened.posts.single.origin, post.origin);
+          expect(reopened.posts.single.sitePostId, post.sitePostId);
+          expect(reopened.fallbackConfig?.id, profile.id);
+          expect(reopened.entries!.single.source!.config.id, profile.id);
+          expect(find.byType(BoorusamaPostLinkPage), findsOneWidget);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          expect(card, findsOneWidget);
+          if (animated) {
+            final lookup = Completer<void>();
+            originalRepo.hold = lookup.future;
+            await tester.tap(card.hitTestable());
+            await tester.pump();
+            expect(originalRepo.requests, 2);
+            harness.container.read(revoke.notifier).state = true;
+            await tester.pump();
+            lookup.complete();
+            await tester.pumpAndSettle();
+            expect(
+              find.textContaining('This post is unavailable.'),
+              findsOneWidget,
+            );
+            expect(find.byType(MixedPostDetailsPage), findsNothing);
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(card, findsOneWidget);
+            expect(
+              tester
+                  .widget<MixedPostDetailsPage>(
+                    find.byType(MixedPostDetailsPage),
+                  )
+                  .posts
+                  .single
+                  .booruData,
+              isA<LocalMediaPostData>(),
+            );
+          }
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          if (!animated) {
+            expect(find.text('Open in Local Media'), findsOneWidget);
+            if (rendition == 'original') {
+              library.notifyBackupRestore(replaced: true);
+              await tester.pumpAndSettle();
+              expect(_remixResultOpen, findsNothing);
+              expect(find.text('Save to Local Media'), findsOneWidget);
+              await _saveRemixResult(tester);
+            }
+            harness.container.read(revoke.notifier).state = true;
+          }
+          await tester.pumpAndSettle();
+          expect(find.byType(RemixResult), findsNothing);
+          expect(
+            find.text('This image is no longer available.'),
+            findsOneWidget,
+          );
+          expect(library.list(), hasLength(1));
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          harness.dispose();
+          viewerRouter.dispose();
+          await tester.runAsync(library.close);
+          directory.deleteSync(recursive: true);
+        }
+      },
+    );
+  }
+
+  for (final wide in [false, true]) {
+    testWidgets(
+      'Remix result delays feedback and keeps actions fixed wide=$wide',
+      (tester) async {
+        _mobileViewport(
+          tester,
+          size: wide ? const Size(960, 620) : const Size(320, 640),
+        );
+        final original = LocalMediaItem(
+          id: 1,
+          reference: LocalMediaReference.parse('a' * 64),
+          md5: 'b' * 32,
+          format: LocalMediaFormat.png,
+          byteSize: 100,
+          importedAt: DateTime.utc(2026),
+          probe: (width: 16, height: 16, durationMs: null),
+          tags: const [],
+          rating: Rating.general,
+        );
+        var busy = false;
+        var cancelled = false;
+        double? progress;
+        late StateSetter update;
+        final data = image_tools.encodePng(
+          image_tools.Image(width: 16, height: 16),
+        );
+        await tester.pumpWidget(
+          BooruLocalization(
+            child: MaterialApp(
+              builder: (context, child) => KurumiTheme(
+                data: KurumiThemeData.fromMaterial(Theme.of(context)),
+                child: MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(textScaler: TextScaler.linear(wide ? 1 : 2)),
+                  child: child!,
+                ),
+              ),
+              home: StatefulBuilder(
+                builder: (context, set) {
+                  update = set;
+                  return RemixResult(
+                    source: LocalCaptionSource(original),
+                    format: LocalMediaFormat.jpeg,
+                    probe: original.probe,
+                    saved: false,
+                    busy: busy,
+                    progress: progress,
+                    onSave: () => set(() => busy = true),
+                    onOpen: () {},
+                    onCancel: () => cancelled = true,
+                    encoded: data,
+                    onShare: (_) {},
+                    onEdit: () {},
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        final save = find.widgetWithText(FilledButton, 'Save to Local Media');
+        final bar = find.byType(LinearProgressIndicator);
+        final cancel = find.widgetWithText(OutlinedButton, 'Cancel');
+        await tester.ensureVisible(save);
+        await tester.pumpAndSettle();
+        final rect = tester.getRect(save);
+        final share = find.widgetWithText(OutlinedButton, 'Share');
+        final shareRect = tester.getRect(share);
+        await tester.tap(save);
+        await tester.pump();
+        expect(tester.widget<FilledButton>(save).onPressed, isNull);
+        expect(tester.widget<OutlinedButton>(share).onPressed, isNull);
+        await tester.pump(const Duration(milliseconds: 499));
+        expect(bar, findsNothing);
+        expect(cancel, findsNothing);
+        expect(tester.getRect(save), rect);
+        update(() => busy = false);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(bar, findsNothing);
+        await tester.tap(save);
+        await tester.pump();
+        update(() => progress = .36);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(tester.widget<LinearProgressIndicator>(bar).value, .36);
+        expect(tester.getRect(cancel), rect);
+        expect(tester.getRect(share), shareRect);
+        update(() => progress = null);
+        await tester.pump();
+        expect(tester.widget<LinearProgressIndicator>(bar).value, isNull);
+        await tester.tap(cancel);
+        expect(cancelled, isTrue);
+        update(() => busy = false);
+        await tester.pump();
+        expect(tester.getRect(save), rect);
+        expect(bar, findsNothing);
+      },
+    );
+  }
+
+  testWidgets(
+    'Viewer video Remix paused local lookup can retry and rejects replaced bytes',
+    (tester) async {
+      final directory = Directory.systemTemp.createTempSync('remix-pause');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final input = File('test/fixtures/post_quality/remix.mp4')
+          .readAsBytesSync();
+      final library = (await tester.runAsync(() async {
+        final library = await LocalMediaLibrary.open(directory);
+        await library.import(
+          Stream.value(input),
+          inspect: (_, _) async => (width: 32, height: 24, durationMs: 2000),
+          cancellation: LocalMediaCancellation(),
+          budget: LocalMediaImportBudget(),
+        );
+        return library;
+      }))!;
+      addTearDown(library.close);
+      final item = library.list().single;
+      final file = (await tester.runAsync(
+        () => library.resolve(item.reference),
+      ))!;
+      final gate = Completer<LocalMediaPresentation?>();
+      final encoder = _RemixGifEncoder(input);
+      final fs = _RemixFileSystem(directory.path);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localMediaPresentationProvider(item.reference)
+                .overrideWith((_) => Stream.fromFuture(gate.future)),
+            localMediaLibraryProvider.overrideWith((_) => library),
+            appFileSystemProvider.overrideWithValue(fs),
+            gifEncoderBackendProvider.overrideWithValue(encoder),
+          ],
+          child: BooruLocalization(
+            child: MaterialApp(
+              builder: (context, child) => KurumiTheme(
+                data: KurumiThemeData.fromMaterial(Theme.of(context)),
+                child: child!,
+              ),
+              home: GifRemixPage.local(item),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      gate.complete((item: item, file: file));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final retry = find.text('Retry').hitTestable();
+      expect(retry, findsOneWidget);
+      expect(fs.temporaryReads, 0);
+      file.writeAsBytesSync(Uint8List.fromList(input)..last = input.last ^ 1);
+      await tester.runAsync(() async {
+        await tester.tap(retry);
+        await tester.pump();
+        await pumpUntil(
+          tester,
+          () => fs.temporaryReads > 0 && retry.evaluate().isNotEmpty,
+          reason: 'same-size replacement rejected',
+        );
+      });
+      expect(encoder.inspections, 0);
+      expect(
+        Directory('${directory.path}/boorusama-share').listSync(),
+        isEmpty,
+      );
+      expect(library.list(), hasLength(1));
+    },
+  );
+
+  for (final scenario in [
+    'local',
+    'local deleted after conversion',
+    'local deleted before conversion',
+    'remote',
+    'revoked',
+    'filtered download',
+    'revoked inspection',
+    'revoked preview',
+    'revoked trim',
+    'revoked conversion',
+    'revoked result',
+    'revoked editor',
+    'cancel import',
+    'saved row replaced',
+    'saved generation replaced',
+    'disposed under saved viewer',
+    'long export',
+    'cancelled',
+    'gif input',
+    'preview only',
+  ]) {
+    testWidgets('Viewer video Remix $scenario uses the existing GIF workflow', (
+      tester,
+    ) async {
+      _mobileViewport(tester, size: const Size(320, 680));
+      final directory = Directory.systemTemp.createTempSync('viewer-remix');
+      var failImport = false;
+      var cancelImport = false;
+      final library = (await tester.runAsync(
+        () => LocalMediaLibrary.open(
+          directory,
+          onFault: (point) {
+            if (cancelImport && point == LocalMediaFaultPoint.importPublished) {
+              cancelImport = false;
+              throw const LocalMediaCancelled();
+            }
+            if (failImport && point == LocalMediaFaultPoint.importPublished) {
+              failImport = false;
+              throw const FileSystemException('simulated GIF import failure');
+            }
+          },
+        ),
+      ))!;
+      final input = File('test/fixtures/post_quality/remix.mp4')
+          .readAsBytesSync();
+      final local = scenario.startsWith('local') || scenario == 'gif input';
+      final unavailable = scenario == 'preview only';
+      final pending =
+          scenario == 'revoked' ||
+          scenario == 'cancelled' ||
+          scenario == 'filtered download';
+      final profile = scenario == 'remote'
+          ? _configs[0].copyWith(url: 'http://danbooru.example')
+          : _configs[0];
+      final post = local
+          ? (await tester.runAsync(() async {
+              final bytes = scenario == 'gif input'
+                  ? image_tools.encodeGif(
+                      image_tools.Image(width: 32, height: 24),
+                    )
+                  : input;
+              await library.import(
+                Stream.value(bytes),
+                inspect: (_, _) async =>
+                    (width: 32, height: 24, durationMs: 2000),
+                cancellation: LocalMediaCancellation(),
+                budget: LocalMediaImportBudget(),
+              );
+              return library.list().single.toPost();
+            }))!
+          : _post(
+              id: 183,
+              booruType: BooruType.danbooru,
+              host: profile.url,
+              data: _posts[0].booruData,
+              tags: const {'artist_one'},
+              width: 32,
+              height: 24,
+              format: 'mp4',
+              duration: 2,
+              videoUrl:
+                  '${profile.url}/media/${unavailable ? 'preview.jpg' : 'remix.mp4'}',
+            );
+      final gate = Completer<void>();
+      final requests = <Uri>[];
+      CancelToken? downloadToken;
+      final authLost = StateProvider<bool>((_) => false);
+      final filtered = StateProvider<bool>((_) => false);
+      final opening = Completer<LocalMediaLibrary>();
+      final fs = _RemixFileSystem(directory.path);
+      final encoder = _RemixGifEncoder(
+        input,
+        long: scenario == 'long export',
+        inspectionGate: scenario == 'revoked inspection' ? gate.future : null,
+        conversionGate: scenario == 'revoked conversion' ? gate.future : null,
+      );
+      final exported = <(String, List<int>)>[];
+      final harness = _Harness(
+        posts: [post],
+        entries: [
+          PostViewerEntry(
+            post: post,
+            occurrenceId: 'remix',
+            source: local ? null : ViewerSourceBinding(profile),
+          ),
+        ],
+        configurations: [profile, _globalConfig],
+        loadMedia: false,
+        videoEngine: VideoPlayerEngine.mpv,
+        imageAdapter: _CaptionTransport((options) async {
+          requests.add(options.uri);
+          downloadToken = options.cancelToken;
+          if (pending) await gate.future;
+          return ResponseBody.fromBytes(
+            input,
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['video/mp4'],
+            },
+          );
+        }),
+        overrides: [
+          bookmarkProvider.overrideWith(_ViewerBookmarks.new),
+          appFileSystemProvider.overrideWithValue(fs),
+          localMediaAvailableProvider.overrideWithValue(true),
+          localMediaLibraryProvider.overrideWith(
+            (_) => scenario == 'cancel import' ? opening.future : library,
+          ),
+          gifEncoderBackendProvider.overrideWithValue(encoder),
+          gifLoopRefinerProvider.overrideWithValue(null),
+          gifSaveServiceProvider.overrideWithValue(
+            GifSaveService(resolveDirectory: () async => directory.path),
+          ),
+          contentEffectiveBlacklistProvider.overrideWith(
+            (ref, _) => AsyncData(
+              ref.watch(filtered) ? {'artist_one'} : <String>{},
+            ),
+          ),
+          bypassDdosHeadersProvider.overrideWith((ref, _) => const {}),
+          contentAccessScopesProvider.overrideWith(
+            () => _RemixScopes(authLost, profile.id),
+          ),
+        ],
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const save = MethodChannel('boorusama/gif_save');
+      const share = MethodChannel('boorusama/image_clipboard');
+      const background = MethodChannel('boorusama/gif_background');
+      const videoOutput = MethodChannel('com.alexmercerind/media_kit_video');
+      final outputs = <String>{};
+      messenger.setMockMethodCallHandler(videoOutput, (call) async {
+        final args = call.arguments as Map;
+        final handle = args['handle']! as String;
+        if (call.method == 'VideoOutputManager.Create') {
+          outputs.add(handle);
+          await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+            videoOutput.name,
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall('VideoOutput.Resize', {
+                'handle': int.parse(handle),
+                'id': 42,
+                'rect': const {'left': 0, 'top': 0, 'width': 32, 'height': 24},
+              }),
+            ),
+            (_) {},
+          );
+        } else if (call.method == 'VideoOutputManager.Dispose') {
+          outputs.remove(handle);
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(background, (_) async => null);
+      messenger.setMockMethodCallHandler(save, (call) async {
+        expect(call.method, 'saveToDirectory');
+        expect(call.arguments['name'], 'boorusama_${post.id}.gif');
+        expect(call.arguments['directory'], directory.path);
+        exported.add((
+          'save',
+          await File(call.arguments['source'] as String).readAsBytes(),
+        ));
+        return true;
+      });
+      messenger.setMockMethodCallHandler(share, (call) async {
+        expect(call.method, 'shareImageFile');
+        expect(call.arguments['mimeType'], 'image/gif');
+        exported.add((
+          'share',
+          await File(call.arguments['path'] as String).readAsBytes(),
+        ));
+        return null;
+      });
+      final capture = GlobalKey();
+      final captureTheme = await _remixCaptureTheme(tester);
+      // Use Android text metrics for the narrow double-size playback controls.
+      if (scenario == 'local' && captureTheme == null) {
+        await _loadViewerCaptureFonts(tester);
+      }
+      Future<void> settle() async {
+        if (local || encoder.expectedOutput != null) {
+          // Playback can continue scheduling frames while transitions settle.
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pump();
+        } else {
+          await tester.pumpAndSettle();
+        }
+      }
+
+      try {
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: capture,
+            child: OKToast(
+              child: harness.build(
+                theme:
+                    captureTheme ??
+                    (scenario == 'local'
+                        ? ThemeData(fontFamily: 'Roboto')
+                        : null),
+                textScale: scenario == 'local' ? 2 : 1,
+              ),
+            ),
+          ),
+        );
+        if (local) {
+          final ref = (post.booruData as LocalMediaPostData).reference;
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () =>
+                  harness.container
+                      .read(localMediaPresentationProvider(ref))
+                      .valueOrNull
+                      ?.file !=
+                  null,
+              reason: 'local Remix file resolves',
+            ),
+          );
+        }
+        if (scenario == 'local') {
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () => outputs.isNotEmpty,
+              reason: 'host video texture prepared',
+            ),
+          );
+        }
+        await settle();
+        await _pageViewController(tester).expandToSnapPoint();
+        await settle();
+        final toolbar = local
+            ? find.byType(LocalMediaActions)
+            : find.byType(CustomizablePostToolbar);
+        final buttons = local
+            ? tester
+                  .widget<BooruMenuButtonRow>(
+                    find
+                        .descendant(
+                          of: toolbar,
+                          matching: find.byType(BooruMenuButtonRow),
+                        )
+                        .first,
+                  )
+                  .buttons
+            : tester.widget<CustomizablePostToolbar>(toolbar.first).buttons;
+        expect(
+          buttons.where((button) => button.title == 'Remix'),
+          hasLength(unavailable ? 0 : 1),
+        );
+        final more = find
+            .descendant(of: toolbar, matching: find.byIcon(Icons.more_horiz))
+            .hitTestable()
+            .first;
+        await tester.tap(more);
+        await settle();
+        final remix = find.text('Remix');
+        expect(requests, isEmpty);
+        expect(fs.temporaryReads, 0);
+        expect(encoder.inspections, 0);
+        if (unavailable) {
+          expect(remix, findsNothing);
+          return;
+        }
+        expect(remix, findsOneWidget);
+        await tester.ensureVisible(remix);
+        await tester.pump();
+        if (scenario == 'gif input') {
+          await tester.runAsync(() async {
+            await tester.tap(remix.hitTestable());
+            await pumpUntil(
+              tester,
+              () => _captionPreview.evaluate().isNotEmpty,
+              reason: 'single-frame GIF opens canvas',
+            );
+          });
+          expect(find.byType(CaptionEditorPage), findsOneWidget);
+          expect(find.byType(GifEditorPage), findsNothing);
+          expect(encoder.inspections, 0);
+          expect(requests, isEmpty);
+          expect(fs.temporaryReads, 0);
+          expect(library.list(), hasLength(1));
+          return;
+        }
+        await tester.runAsync(() async {
+          await tester.tap(remix.hitTestable());
+          if (scenario == 'revoked inspection') {
+            await pumpUntil(
+              tester,
+              () => encoder.inspections == 1,
+              reason: 'inspecting the complete private MP4',
+            );
+            harness.container.read(authLost.notifier).state = true;
+            await tester.pump();
+            expect(downloadToken!.isCancelled, isFalse);
+            expect(find.byType(GifEditorPage), findsNothing);
+            gate.complete();
+          }
+          await pumpUntil(
+            tester,
+            () => pending
+                ? requests.isNotEmpty
+                : find.byType(GifEditorPage).evaluate().isNotEmpty,
+            reason: 'deliberate Remix launches existing GIF preparation',
+          );
+        });
+        expect(find.byType(UnifiedPostShareSheet), findsNothing);
+        expect(find.byType(CaptionEditorPage), findsNothing);
+        expect(
+          requests.map((uri) => uri.toString()),
+          local ? isEmpty : ['${profile.url}/media/remix.mp4'],
+        );
+        if (scenario == 'filtered download') {
+          harness.container.read(filtered.notifier).state = true;
+          await tester.pump();
+          expect(downloadToken!.isCancelled, isFalse);
+          gate.complete();
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () => find.byType(GifEditorPage).evaluate().isNotEmpty,
+              reason: 'display filters cannot cancel deliberate acquisition',
+            ),
+          );
+        } else if (pending) {
+          if (scenario == 'revoked') {
+            harness.container.read(authLost.notifier).state = true;
+            await tester.pump();
+            expect(downloadToken!.isCancelled, isTrue);
+            expect(find.byType(GifEditorPage), findsNothing);
+          }
+          await tester.pageBack();
+          gate.complete();
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () =>
+                  find.byType(GifRemixPage).evaluate().isEmpty &&
+                  Directory('${directory.path}/boorusama-share')
+                      .listSync()
+                      .isEmpty,
+              reason: 'cancelled or revoked route released its download',
+            ),
+          );
+          expect(encoder.inspections, 0);
+          expect(exported, isEmpty);
+          return;
+        }
+        final editor = tester.widget<GifEditorPage>(find.byType(GifEditorPage));
+        expect(editor.source.lease.mimeType, 'video/mp4');
+        expect(encoder.inspections, 1);
+        Future<void> loseAccess() async {
+          harness.container.read(authLost.notifier).state = true;
+          await tester.pump();
+          await tester.pump();
+          expect(
+            find.byType(GifEditorPage, skipOffstage: false),
+            findsOneWidget,
+          );
+          expect(File(editor.source.lease.path).existsSync(), isTrue);
+        }
+
+        if (scenario == 'revoked preview') await loseAccess();
+        if (scenario == 'local deleted before conversion') {
+          await tester.runAsync(() async {
+            await library.delete(library.list().single.reference);
+            await pumpUntil(
+              tester,
+              () => find.byType(GifEditorPage).evaluate().isEmpty,
+              reason: 'video still needed for conversion',
+            );
+          });
+          expect(encoder.conversions, 0);
+          return;
+        }
+        if (scenario == 'remote' || scenario == 'revoked trim') {
+          final trim = find.byKey(const ValueKey('gif-open-trim'));
+          await tester.ensureVisible(trim);
+          await tester.pump();
+          await tester.tap(trim.hitTestable());
+          await settle();
+          expect(find.byType(GifTrimEditor), findsOneWidget);
+          expect(find.byKey(const ValueKey('gif-trim-loop')), findsOneWidget);
+          if (scenario == 'revoked trim') {
+            await loseAccess();
+            await _captureRemix(tester, capture, 'offline-trim.png');
+            await tester.tap(find.byKey(const ValueKey('gif-trim-apply')));
+          } else {
+            await tester.binding.handlePopRoute();
+          }
+          await settle();
+          expect(find.byType(GifEditorPage), findsOneWidget);
+        }
+        final convert = find.byKey(const ValueKey('gif-convert'));
+        if (scenario == 'remote') {
+          await _captureRemix(tester, capture, 'video-unavailable.png');
+          expect(
+            find.textContaining('You can still create a GIF.'),
+            findsOneWidget,
+          );
+          expect(
+            tester.getSize(find.byKey(const ValueKey('gif-preview'))).height,
+            lessThan(120),
+          );
+        }
+        await tester.ensureVisible(convert);
+        final previewFrame = find.descendant(
+          of: find.byKey(const ValueKey('gif-preview')),
+          matching: find.byType(flutter.RawImage),
+        );
+        await tester.runAsync(() async {
+          await tester.tap(convert.hitTestable());
+          if (scenario == 'revoked conversion') {
+            await pumpUntil(
+              tester,
+              () => encoder.conversions == 1,
+              reason: 'conversion is reading the acquired copy',
+            );
+            await loseAccess();
+            gate.complete();
+          }
+          await pumpUntil(
+            tester,
+            () => tester
+                .widgetList<flutter.RawImage>(previewFrame)
+                .any((image) => image.image?.width == 32),
+            reason: 'GIF preview decoded at the selected output dimensions',
+          );
+        });
+        if (scenario == 'local') {
+          await _captureRemix(
+            tester,
+            capture,
+            'remix-video-gif-preview-320.png',
+          );
+        }
+        final result = encoder.expectedOutput!;
+        if (scenario == 'revoked result') await loseAccess();
+        if (scenario == 'revoked inspection') {
+          await _captureRemix(tester, capture, 'offline-inspection-result.png');
+        }
+        if (scenario == 'revoked trim') {
+          await _captureRemix(tester, capture, 'offline-result.png');
+        }
+        if (scenario == 'local deleted after conversion') {
+          final ref = library.list().single.reference;
+          await tester.runAsync(() async {
+            await library.delete(ref);
+            await pumpUntil(
+              tester,
+              () =>
+                  harness.container
+                      .read(localMediaPresentationProvider(ref))
+                      .asData
+                      ?.value ==
+                  null,
+              reason: 'video removed',
+            );
+          });
+          await settle();
+          expect(find.byType(GifEditorPage), findsOneWidget);
+          expect(
+            tester
+                .widget<OutlinedButton>(
+                  find.byKey(const ValueKey('gif-adjust')),
+                )
+                .onPressed,
+            isNull,
+          );
+        }
+        final baseline = library.list().length;
+        final localSave = find.byKey(const ValueKey('gif-save-local'));
+        final localOpen = find.ancestor(
+          of: find.text('Open in Local Media'),
+          matching: find.bySubtype<OutlinedButton>(),
+        );
+        final device = find.byKey(const ValueKey('gif-save'));
+        bool enabled(Finder button) =>
+            button.evaluate().isNotEmpty &&
+            tester.widget<OutlinedButton>(button).onPressed != null;
+        void expectUnsaved() {
+          expect(find.text('Open in Local Media'), findsNothing);
+          expect(find.text('Save to Local Media'), findsOneWidget);
+          expect(enabled(localSave), isTrue);
+          expect(enabled(device), isTrue);
+        }
+
+        final editGif = find.byKey(const ValueKey('gif-remix'));
+        Future<void> verifyExportsAndClose() async {
+          expect(encoder.conversions, 1);
+          expect(encoder.inspections, 1);
+          expect(requests, hasLength(local ? 0 : 1));
+          for (final action in ['save', 'share']) {
+            final button = find.byKey(ValueKey('gif-$action'));
+            await tester.ensureVisible(button);
+            await tester.runAsync(() async {
+              await pumpUntil(
+                tester,
+                () =>
+                    button.hitTestable().evaluate().isNotEmpty &&
+                    tester.widget<ButtonStyleButton>(button).onPressed != null,
+                reason: 'GIF $action becomes available again',
+              );
+              await tester.tap(button.hitTestable());
+              await pumpUntil(
+                tester,
+                () => exported.any((entry) => entry.$1 == action),
+                reason: 'GIF $action handoff',
+              );
+            });
+            await settle();
+          }
+          expect(exported.map((entry) => entry.$1), ['save', 'share']);
+          for (final item in exported) {
+            expect(item.$2, orderedEquals(result));
+          }
+          if (scenario == 'remote') {
+            expect(enabled(localOpen), isTrue);
+            final adjust = find.byKey(const ValueKey('gif-adjust'));
+            await tester.ensureVisible(adjust);
+            await tester.runAsync(() async {
+              await tester.tap(adjust.hitTestable());
+              await pumpUntil(
+                tester,
+                () => convert.evaluate().isNotEmpty,
+                reason: 'adjust returns to conversion',
+              );
+              await tester.ensureVisible(convert);
+              await tester.pump();
+              await tester.tap(convert.hitTestable());
+              await pumpUntil(
+                tester,
+                () => enabled(localSave),
+                reason: 'new conversion offers a new save',
+              );
+            });
+            expect(encoder.conversions, 2);
+            await _captureRemix(tester, capture, 'gif-reset.png');
+            expectUnsaved();
+          }
+          await tester.pageBack();
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () =>
+                  find.byType(GifRemixPage).evaluate().isEmpty &&
+                  Directory('${directory.path}/boorusama-share')
+                      .listSync()
+                      .isEmpty,
+              reason: 'back returns to the same Viewer and releases the temporary input and output',
+            ),
+          );
+          expect(find.byType(MixedPostDetailsPage), findsOneWidget);
+          final returned = _detailsController(tester).currentPost.value;
+          if (scenario == 'local deleted after conversion') {
+            expect(returned.booruData, post.booruData);
+            expect(returned.id, 0);
+          } else {
+            expect(returned.id, post.id);
+          }
+        }
+
+        if (scenario == 'long export') {
+          expect(inspectGifOutput(result).frameCount, 624);
+          expect(editGif, findsNothing);
+          expect(
+            find.textContaining('too many frames for Remix'),
+            findsOneWidget,
+          );
+          await _captureRemix(tester, capture, 'converted-long.png');
+          await tester.ensureVisible(localSave);
+          await tester.runAsync(() async {
+            await tester.tap(localSave.hitTestable());
+            await pumpUntil(
+              tester,
+              () => find.text('Saved to Local Media').evaluate().isNotEmpty,
+              reason: 'validated GIF saved without decoding in Remix',
+            );
+            final item = library.list().single;
+            expect(item.probe, (width: 32, height: 24, durationMs: 26000));
+            final file = await library.resolve(item.reference);
+            expect(await file!.readAsBytes(), orderedEquals(result));
+          });
+          dismissAllToast();
+          await settle();
+          expect(editGif, findsNothing);
+          await verifyExportsAndClose();
+          expect(tester.takeException(), isNull);
+          return;
+        }
+
+        Future<void> startRemix() async {
+          await tester.ensureVisible(editGif);
+          await tester.pump();
+          await tester.runAsync(() async {
+            await pumpUntil(
+              tester,
+              () =>
+                  editGif.hitTestable().evaluate().isNotEmpty &&
+                  tester.widget<FilledButton>(editGif).onPressed != null,
+              reason: 'converted GIF is ready to open',
+            );
+            await tester.tap(editGif.hitTestable());
+            await pumpUntil(
+              tester,
+              () => _captionPreview.evaluate().isNotEmpty,
+              reason: 'converted GIF opens directly',
+            );
+          });
+          await settle();
+          expect(_captionPainter(tester).transparent, isTrue);
+          expect(
+            captionImageSize(_captionPainter(tester).image),
+            const Size(32, 24),
+          );
+        }
+
+        if (scenario == 'local') {
+          expect(editGif.hitTestable(), findsOneWidget);
+          expect(tester.getBottomLeft(editGif).dy, lessThanOrEqualTo(680));
+          expect(
+            tester.getBottomLeft(editGif).dy,
+            lessThan(
+              tester.getTopLeft(find.byKey(const ValueKey('gif-share'))).dy,
+            ),
+          );
+          expect(find.text('Save to Device'), findsOneWidget);
+          expect(find.text('Save to Local Media'), findsOneWidget);
+          expect(
+            find.text('${(result.length / 1000).ceil()} KB'),
+            findsOneWidget,
+          );
+          expect(find.text('0.0 MB'), findsNothing);
+        }
+        await tester.ensureVisible(editGif);
+        await settle();
+        if (local) {
+          await _captureRemix(tester, capture, 'converted-ready.png');
+        }
+        if (scenario == 'cancel import') {
+          await tester.ensureVisible(localSave);
+          await tester.pump();
+          await tester.runAsync(() => tester.tap(localSave.hitTestable()));
+          await tester.pump();
+          expect(tester.widget<OutlinedButton>(localSave).onPressed, isNull);
+          await tester.binding.handlePopRoute();
+          await tester.pump();
+          opening.complete(library);
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () =>
+                  find.byType(GifRemixPage).evaluate().isEmpty &&
+                  Directory('${directory.path}/boorusama-share')
+                      .listSync()
+                      .isEmpty,
+              reason: 'cancel during library open discards leased GIF',
+            ),
+          );
+          expect(library.list(), isEmpty);
+          expect(encoder.conversions, 1);
+          return;
+        }
+
+        Future<void> saveEdited() async {
+          await tester.tap(find.widgetWithText(TextButton, 'Draw'));
+          await tester.pump();
+          await tester.dragFrom(
+            _captionPoint(tester, const ImageCaption(center: Offset(.25, .5))),
+            const Offset(100, 0),
+          );
+          await tester.pump();
+          expect(_captionPainter(tester).strokes, hasLength(1));
+          final count = library.list().length;
+          if (scenario == 'revoked editor') {
+            await _captureRemix(tester, capture, 'offline-edited.png');
+          }
+          await _renderRemixResult(tester);
+          expect(library.list(), hasLength(count));
+          await _saveRemixResult(tester);
+          final edited = library.list().singleWhere(
+            (item) =>
+                item.format == LocalMediaFormat.gif &&
+                item.md5 != crypto.md5.convert(result).toString(),
+          );
+          await _openSavedRemixItem(tester, edited);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          expect(find.byType(CaptionEditorPage), findsOneWidget);
+          expect(_remixResultOpen, findsOneWidget);
+        }
+
+        await startRemix();
+        expect(library.list(), hasLength(baseline));
+        if (scenario == 'revoked editor') {
+          await loseAccess();
+          expect(_captionPreview, findsOneWidget);
+        }
+        if (!local) {
+          await saveEdited();
+          expect(library.list(), hasLength(1));
+          expect(
+            library.list().single.md5,
+            isNot(crypto.md5.convert(result).toString()),
+          );
+        }
+        await tester.binding.handlePopRoute();
+        await settle();
+        await tester.runAsync(
+          () => pumpUntil(
+            tester,
+            () =>
+                localSave.evaluate().isNotEmpty &&
+                tester.widget<OutlinedButton>(localSave).onPressed != null,
+            reason: 'completed GIF reusable',
+          ),
+        );
+        Future<void> saveLocal({bool fail = false}) async {
+          failImport = fail;
+          await tester.ensureVisible(localSave);
+          await tester.pump();
+          await tester.runAsync(() async {
+            final press = tester.widget<OutlinedButton>(localSave).onPressed!;
+            await tester.tap(localSave.hitTestable());
+            press();
+            await pumpUntil(
+              tester,
+              () =>
+                  !failImport &&
+                  enabled(fail ? localSave : localOpen) &&
+                  find
+                      .text(
+                        fail
+                            ? 'Could not update Local Media'
+                            : 'Saved to Local Media',
+                      )
+                      .evaluate()
+                      .isNotEmpty,
+              reason: 'save GIF locally',
+            );
+          });
+          await settle();
+          expect(
+            find.text(
+              fail ? 'Could not update Local Media' : 'Saved to Local Media',
+            ),
+            findsOneWidget,
+          );
+          dismissAllToast();
+          await settle();
+        }
+
+        if (local) {
+          final generated = File(encoder.outputPath!);
+          generated.writeAsBytesSync(
+            image_tools.encodeGif(image_tools.Image(width: 32, height: 24)),
+          );
+          await tester.ensureVisible(localSave);
+          await tester.runAsync(() async {
+            await tester.tap(localSave.hitTestable());
+            await pumpUntil(
+              tester,
+              () => find
+                  .text('Could not update Local Media')
+                  .evaluate()
+                  .isNotEmpty,
+              reason: 'reject replaced generated GIF',
+            );
+          });
+          expect(library.list(), hasLength(baseline));
+          dismissAllToast();
+          await settle();
+          generated.writeAsBytesSync(result);
+          await saveLocal(fail: true);
+          expect(library.list(), hasLength(baseline));
+          expectUnsaved();
+          await _captureRemix(tester, capture, 'gif-retry-$scenario.png');
+          cancelImport = true;
+          await tester.runAsync(() async {
+            await tester.tap(localSave.hitTestable());
+            await pumpUntil(
+              tester,
+              () => !cancelImport && enabled(localSave),
+              reason: 'cancelled save releases the result',
+            );
+          });
+          expect(library.list(), hasLength(baseline));
+          expectUnsaved();
+          await _captureRemix(tester, capture, 'gif-cancel-$scenario.png');
+        }
+        await tester.ensureVisible(localSave);
+        await tester.pump();
+        expectUnsaved();
+        final slot = tester.getRect(localSave);
+        await _captureRemix(tester, capture, 'gif-unsaved-$scenario.png');
+        await saveLocal();
+        await _captureRemix(tester, capture, 'gif-saved-$scenario.png');
+        expect(localSave, findsNothing);
+        expect(find.text('Save to Local Media'), findsNothing);
+        expect(tester.getRect(localOpen), slot);
+        expect(slot.top - tester.getBottomLeft(device).dy, 8);
+        expect(
+          find.descendant(
+            of: localOpen,
+            matching: find.byIcon(Icons.photo_library_outlined),
+          ),
+          findsOneWidget,
+        );
+        expect(library.list(), hasLength(local ? baseline + 1 : baseline + 2));
+        final copy = library.list().singleWhere(
+          (item) => item.md5 == crypto.md5.convert(result).toString(),
+        );
+        final copyBytes = await tester.runAsync(
+          () async => (await library.resolve(copy.reference))!.readAsBytes(),
+        );
+        expect(copyBytes, orderedEquals(result));
+        expect(
+          copy.sourceMd5,
+          local ? crypto.md5.convert(input).toString() : null,
+        );
+        expect(copy.format.mime, 'image/gif');
+        expect(copy.byteSize, result.length);
+        expect(copy.md5, crypto.md5.convert(result).toString());
+        expect(copy.probe, (width: 32, height: 24, durationMs: 2000));
+        if (scenario == 'saved row replaced') {
+          await tester.runAsync(() async {
+            await library.delete(copy.reference);
+            await library.import(
+              Stream.value(result),
+              inspect: (_, _) async => copy.probe,
+              cancellation: LocalMediaCancellation(),
+              budget: LocalMediaImportBudget(),
+            );
+          });
+          final replacement = library.find(copy.reference)!;
+          expect(replacement.id, isNot(copy.id));
+          expect(replacement.libraryGeneration, copy.libraryGeneration);
+          await tester.ensureVisible(localOpen);
+          await tester.pump();
+          await tester.tap(localOpen.hitTestable());
+          await tester.pump();
+          expectUnsaved();
+          expect(library.find(copy.reference)!.id, replacement.id);
+          await verifyExportsAndClose();
+          return;
+        }
+        await _openSavedRemixItem(tester, copy);
+        if (scenario == 'disposed under saved viewer') {
+          final editor = tester.element(
+            find.byType(GifEditorPage, skipOffstage: false),
+          );
+          Navigator.of(editor).removeRoute(ModalRoute.of(editor)!);
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () => !editor.mounted,
+              reason: 'dispose the editor while the saved viewer is still open',
+            ),
+          );
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () => !File(encoder.outputPath!).existsSync(),
+              reason: 'disposed editor releases its conversion',
+            ),
+          );
+          expect(tester.takeException(), isNull);
+          return;
+        }
+        if (scenario == 'saved generation replaced') {
+          library.notifyBackupRestore(replaced: true);
+          final replacement = library.find(copy.reference)!;
+          expect(replacement.id, copy.id);
+          expect(replacement.libraryGeneration, isNot(copy.libraryGeneration));
+        }
+        await tester.binding.handlePopRoute();
+        await settle();
+        expect(find.byType(GifEditorPage), findsOneWidget);
+        Future<void> waitForAction() => tester.runAsync(
+          () => pumpUntil(
+            tester,
+            () => enabled(localOpen) || enabled(localSave),
+            reason: 'GIF action available after viewer return',
+          ),
+        );
+        await waitForAction();
+        if (scenario == 'saved generation replaced') {
+          expectUnsaved();
+          await verifyExportsAndClose();
+          return;
+        }
+        expect(enabled(localOpen), isTrue);
+        if (local) {
+          await startRemix();
+          await saveEdited();
+          await tester.binding.handlePopRoute();
+          await settle();
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () => enabled(localOpen),
+              reason: 'back from saved GIF',
+            ),
+          );
+        }
+        expect(library.list(), hasLength(baseline + 2));
+        final edited = library.list().singleWhere(
+          (item) =>
+              item.format == LocalMediaFormat.gif &&
+              item.reference != copy.reference,
+        );
+        expect(edited.sourceMd5, copy.md5);
+        expect(library.originalPost(copy), library.originalPost(edited));
+        if (!local) {
+          expect(library.originalPost(edited)?.site, Uri.parse(profile.url));
+          expect(
+            library.originalPost(edited),
+            BoorusamaPostLink.fromPost(post, auth: profile.auth),
+          );
+        }
+        expect(edited.probe, copy.probe);
+        await tester.runAsync(() async {
+          final bytes = await (await library.resolve(edited.reference))!
+              .readAsBytes();
+          final codec = await ui.instantiateImageCodec(bytes);
+          try {
+            expect(codec.frameCount, inspectGifOutput(result).frameCount);
+            final frame = await codec.getNextFrame();
+            final pixels = (await frame.image.toByteData())!;
+            frame.image.dispose();
+            expect(pixels.getUint8((12 * 32 + 12) * 4), greaterThan(30));
+          } finally {
+            codec.dispose();
+          }
+        });
+        if (scenario == 'remote') {
+          final oldOpen = tester.widget<OutlinedButton>(localOpen).onPressed!;
+          // A transient file lookup failure is not a deleted library row.
+          await tester.ensureVisible(localOpen);
+          await tester.pump();
+          await tester.runAsync(() async {
+            final file = (await library.resolve(copy.reference))!;
+            final unavailable = await file.rename('${file.path}.offline');
+            try {
+              await tester.tap(localOpen.hitTestable());
+              await pumpUntil(
+                tester,
+                () => find
+                    .text('Could not update Local Media')
+                    .evaluate()
+                    .isNotEmpty,
+                reason: 'file temporarily unavailable',
+              );
+            } finally {
+              await unavailable.rename(file.path);
+            }
+          });
+          dismissAllToast();
+          await waitForAction();
+          expect(enabled(localOpen), isTrue);
+          await _openSavedRemixItem(tester, copy);
+          await tester.pumpAndSettle();
+          await _pageViewController(tester).expandToSnapPoint();
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(Icons.more_horiz).hitTestable());
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Delete').hitTestable());
+          await tester.pumpAndSettle();
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () => find.text('Delete').hitTestable().evaluate().isNotEmpty,
+              reason: 'confirmation after the action menu closes',
+            ),
+          );
+          await tester.pumpAndSettle();
+          await _captureRemix(tester, capture, 'gif-delete-confirm.png');
+          await tester.runAsync(() async {
+            await tester.tap(find.text('Delete').hitTestable());
+            await pumpUntil(
+              tester,
+              () => find.byType(GifEditorPage).evaluate().isNotEmpty,
+              reason: 'deleting the saved GIF pops the viewer',
+            );
+          });
+          await settle();
+          expect(library.find(copy.reference), isNull);
+          await waitForAction();
+          await _captureRemix(tester, capture, 'gif-delete-return.png');
+          expectUnsaved();
+          await saveLocal();
+          final resaved = library.find(copy.reference)!;
+          expect(resaved.id, isNot(copy.id));
+          expect(encoder.conversions, 1);
+          oldOpen();
+          await tester.pump();
+          expect(enabled(localOpen), isTrue);
+          await _captureRemix(tester, capture, 'gif-resaved.png');
+          await _openSavedRemixItem(tester, resaved);
+          await tester.binding.handlePopRoute();
+          await settle();
+          await waitForAction();
+          expect(enabled(localOpen), isTrue);
+        }
+        await verifyExportsAndClose();
+        if (scenario == 'local') {
+          final ref = (post.booruData as LocalMediaPostData).reference;
+          final original = (await tester.runAsync(
+            () async => (await library.resolve(ref))!.readAsBytes(),
+          ))!;
+          expect(original, orderedEquals(input));
+        }
+        expect(tester.takeException(), isNull);
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        await tester.pumpWidget(const SizedBox.shrink());
+        harness.dispose();
+        await tester.runAsync(
+          () => pumpUntil(
+            tester,
+            () => outputs.isEmpty,
+            reason: 'host video texture disposed',
+          ),
+        );
+        if (scenario == 'local') {
+          // MediaKit defers disposal of its native handle by five fake seconds.
+          await tester.pump(const Duration(seconds: 5));
+        }
+        for (final channel in [save, share, background, videoOutput]) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+        await tester.runAsync(library.close);
+        directory.deleteSync(recursive: true);
+      }
+    });
+  }
+
   testWidgets(
     'Local Media keeps management actions in expanded details at narrow width',
     (tester) async {
@@ -441,6 +4843,28 @@ void main() {
       router.dispose();
       harness.dispose();
     }
+  });
+
+  test('Remix excludes Pixiv and Gelbooru V2 animation posters', () {
+    final access = ContentAccessContext.profile(
+      config: _configs[2],
+      authEpoch: 1,
+      policyEpoch: 1,
+    );
+    final still = pixivWorkPagePosts(works.work(pageCount: 1), access).single;
+    final ugoira = pixivWorkPagePosts(
+      works.work(id: 121, pageCount: 1, type: 'ugoira'),
+      access,
+    ).single;
+    expect(isRemixImageSource(still), isTrue);
+    expect(isRemixImageSource(ugoira), isFalse);
+    final videoPoster = _post(
+      id: 183,
+      booruType: BooruType.gelbooruV2,
+      host: 'https://fixture.example',
+      data: const GelbooruV2PostData(hasNotes: false, isVideoPreview: true),
+    );
+    expect(isRemixImageSource(videoPoster), isFalse);
   });
 
   for (final preparedBeforeSwipe in [true, false]) {
@@ -720,7 +5144,7 @@ void main() {
         await _pageViewController(tester).expandToSnapPoint();
         await tester.pumpAndSettle();
 
-        final pinned = find.byTooltip('Edit').hitTestable();
+        final pinned = find.byTooltip('Edit Metadata').hitTestable();
         if (scenario.pinned) {
           expect(pinned, findsOneWidget);
           await tester.tap(pinned);
@@ -734,7 +5158,7 @@ void main() {
               .hitTestable();
           await tester.tap(more);
           await tester.pumpAndSettle();
-          final edit = find.text('Edit');
+          final edit = find.text('Edit Metadata');
           if (!scenario.signedIn || scenario.index != 0) {
             expect(edit, findsNothing);
             return;
@@ -750,7 +5174,7 @@ void main() {
         expect(opened?.config, profile);
         router.pop();
         await tester.pumpAndSettle();
-        expect(find.text('Edit'), findsNothing);
+        expect(find.text('Edit Metadata'), findsNothing);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         router.dispose();
@@ -9147,6 +13571,8 @@ class _Harness {
     List<BooruConfig>? configurations,
     PostQuality postQuality = PostQuality.high,
     HttpClientAdapter? imageAdapter,
+    MediaUrlResolver? mediaResolver,
+    VideoPlayerEngine? videoEngine,
     ImageCacheManager? imageCache,
     this.initialThumbnailUrl,
     ImageQuality thumbnailQuality = ImageQuality.automatic,
@@ -9176,6 +13602,7 @@ class _Harness {
                  ...Settings.defaultSettings.viewer
                      .copyWith(
                        loadOriginalOnZoom: loadOriginalOnZoom,
+                       videoPlayerEngine: videoEngine,
                        postQuality: postQuality,
                        postDetailsOverlayInitialState: hideOverlay
                            ? PostDetailsOverlayInitialState.hide
@@ -9231,11 +13658,13 @@ class _Harness {
                  };
            }),
            mediaUrlResolverProvider.overrideWith(
-             (ref, config) => _MediaResolver(
-               Uri.tryParse(config.url)?.host ?? '',
-               emptyFirstImage: emptyFirstImage,
-               postQuality: postQuality,
-             ),
+             (ref, config) =>
+                 mediaResolver ??
+                 _MediaResolver(
+                   Uri.tryParse(config.url)?.host ?? '',
+                   emptyFirstImage: emptyFirstImage,
+                   postQuality: postQuality,
+                 ),
            ),
            booruRepoProvider.overrideWith((ref, config) => repository),
            booruBuilderProvider.overrideWith((ref, config) => null),
@@ -9343,21 +13772,31 @@ class _Harness {
     ),
   );
 
-  Widget buildRouter(GoRouter router, {ThemeData? theme}) =>
+  Widget buildRouter(GoRouter router, {ThemeData? theme, double? textScale}) =>
       UncontrolledProviderScope(
         container: container,
         child: BooruLocalization(
-          child: MaterialApp.router(
-            routerConfig: router,
-            theme: theme,
-            builder: (context, child) =>
-                // ignore: deprecated_member_use
-                MaterialUiCompatibilityBridge(
-                  child: KurumiTheme(
-                    data: KurumiThemeData.fromMaterial(Theme.of(context)),
-                    child: child!,
+          child: OKToast(
+            child: MaterialApp.router(
+              debugShowCheckedModeBanner: false,
+              routerConfig: router,
+              theme: theme,
+              builder: (context, child) =>
+                  // ignore: deprecated_member_use
+                  MaterialUiCompatibilityBridge(
+                    child: KurumiTheme(
+                      data: KurumiThemeData.fromMaterial(Theme.of(context)),
+                      child: textScale == null
+                          ? child!
+                          : MediaQuery(
+                              data: MediaQuery.of(context).copyWith(
+                                textScaler: TextScaler.linear(textScale),
+                              ),
+                              child: child!,
+                            ),
+                    ),
                   ),
-                ),
+            ),
           ),
         ),
       );
@@ -9372,6 +13811,9 @@ class _Harness {
 
 class _DeletingLocalLibrary implements LocalMediaLibrary {
   final deleted = <LocalMediaReference>[];
+
+  @override
+  BoorusamaPostLink? originalPost(LocalMediaItem item) => null;
 
   @override
   Future<void> delete(LocalMediaReference reference) {
@@ -10660,4 +15102,397 @@ class _ReadingGroupSource extends ContentGroupSource {
       (error, _) => UnknownError(error: error, message: 'Fixture order failed'),
     );
   }
+}
+
+final _captionPreview = find.byWidgetPredicate(
+  (widget) => widget is CustomPaint && widget.painter is CaptionPainter,
+);
+
+CaptionPainter _captionPainter(WidgetTester tester) =>
+    tester.widget<CustomPaint>(_captionPreview).painter! as CaptionPainter;
+
+Future<void> _waitForCaption(WidgetTester tester) async {
+  await tester.runAsync(
+    () => pumpUntil(
+      tester,
+      () => _captionPreview.evaluate().isNotEmpty,
+      reason: 'caption preview decoded',
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openCaptionFromViewer(WidgetTester tester) async {
+  await tester.pumpAndSettle();
+  await _pageViewController(tester).expandToSnapPoint();
+  await tester.pumpAndSettle();
+  await tester.tap(find.byIcon(Icons.more_horiz).hitTestable().first);
+  await tester.pumpAndSettle();
+  final action = find.text('Remix').hitTestable();
+  expect(action, findsOneWidget);
+  await tester.runAsync(() async {
+    await tester.tap(action);
+    await pumpUntil(
+      tester,
+      () => find.byType(CaptionEditorPage).evaluate().isNotEmpty,
+      reason: 'editor opened from the Viewer menu',
+    );
+  });
+}
+
+GoRouter _captionViewerRouter(Post initial) {
+  Widget viewer(List<Post> posts) => MixedPostDetailsPage(
+    posts: posts,
+    initialIndex: 0,
+    initialThumbnailUrl: null,
+    scrollController: null,
+    disclaimer: null,
+  );
+  return GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (_, _) => viewer([initial]),
+        routes: [boorusamaPostLinkRoute()],
+      ),
+      GoRoute(
+        path: '/details',
+        builder: (_, state) =>
+            viewer((state.extra! as DetailsRouteContext<Post>).posts),
+      ),
+    ],
+  );
+}
+
+class _CaptionTransport implements HttpClientAdapter {
+  _CaptionTransport(this.load);
+
+  final Future<ResponseBody> Function(RequestOptions) load;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) => load(options);
+
+  @override
+  void close({bool force = false}) {}
+}
+
+Offset _captionPoint(WidgetTester tester, ImageCaption caption) {
+  final painter = _captionPainter(tester);
+  final stage = tester.getRect(_captionPreview);
+  final image = captionImageSize(painter.image);
+  final fitted = painter.camera.imageRect(stage.size, image);
+  final layout = CaptionLayout(caption, image);
+  try {
+    return stage.topLeft +
+        fitted.topLeft +
+        layout.center * (fitted.width / image.width);
+  } finally {
+    layout.dispose();
+  }
+}
+
+class _RemixFileSystem implements AppFileSystem {
+  _RemixFileSystem(this.root);
+
+  final String root;
+  var temporaryReads = 0;
+
+  @override
+  Future<String?> getTemporaryPath() async {
+    temporaryReads++;
+    return root;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _RemixScopes extends ContentAccessScopes {
+  _RemixScopes(this.revoked, this.id);
+  final StateProvider<bool> revoked;
+  final String id;
+
+  @override
+  Map<String, ContentProfileScope> build() {
+    final scopes = super.build();
+    return ref.watch(revoked) ? ({...scopes}..remove(id)) : scopes;
+  }
+}
+
+class _RemixGifEncoder implements GifEncoderBackend {
+  _RemixGifEncoder(
+    this.input, {
+    this.long = false,
+    this.conversionGate,
+    this.inspectionGate,
+  });
+
+  final Future<void>? inspectionGate;
+  final Future<void>? conversionGate;
+
+  final bool long;
+
+  final Uint8List input;
+  var inspections = 0;
+  var conversions = 0;
+  Uint8List? expectedOutput;
+  String? outputPath;
+
+  @override
+  Future<GifSourceMetadata> inspect(
+    String path, {
+    required CancelToken cancelToken,
+  }) async {
+    expect(await File(path).readAsBytes(), orderedEquals(input));
+    inspections++;
+    if (inspectionGate != null) await inspectionGate;
+    return GifSourceMetadata(
+      duration: Duration(seconds: long ? 26 : 2),
+      complete: true,
+      width: 32,
+      height: 24,
+      rotationDegrees: 0,
+      sampleAspectRatio: 1,
+      frameRate: long ? 24 : 12,
+    );
+  }
+
+  @override
+  Future<void> encode(
+    GifEncodeRequest request, {
+    required CancelToken cancelToken,
+    void Function(double?)? onProgress,
+  }) async {
+    expect(await File(request.sourcePath).readAsBytes(), orderedEquals(input));
+    conversions++;
+    await conversionGate;
+    expect(cancelToken.isCancelled, isFalse);
+    final plan = request.plan;
+    final encoder = image_tools.GifEncoder();
+    final frames =
+        (plan.duration.inMicroseconds / 1000000 * plan.encodedSourceFrameRate)
+            .ceil();
+    final delay = 100 / plan.encodedPlaybackFrameRate;
+    for (var index = 0; index < frames; index++) {
+      final frame = image_tools.Image(width: plan.width, height: plan.height);
+      image_tools.fill(
+        frame,
+        color: image_tools.ColorRgb8(20 + index % 220, 100, 150),
+      );
+      encoder.addFrame(
+        frame,
+        duration: ((index + 1) * delay).round() - (index * delay).round(),
+      );
+    }
+    final bytes = encoder.finish();
+    if (bytes == null) throw StateError('The test GIF has no frames.');
+    expectedOutput = bytes;
+    outputPath = request.outputPath;
+    await File(request.outputPath).writeAsBytes(bytes);
+  }
+
+  @override
+  Future<GifOutputValidation> validateOutput(
+    GifEncodeRequest request, {
+    required CancelToken cancelToken,
+  }) async => inspectGifOutput(await File(request.outputPath).readAsBytes());
+}
+
+const _remixCaptureDirectory = String.fromEnvironment('REMIX_CAPTURE_DIR');
+
+Future<void> _renderRemixResult(WidgetTester tester) async {
+  await tester.runAsync(() async {
+    await tester.tap(find.text('Preview').hitTestable());
+    await pumpUntil(
+      tester,
+      () => find.text('Remix Ready').evaluate().isNotEmpty,
+      reason: 'encoded preview before import',
+    );
+  });
+}
+
+Future<void> _saveRemixResult(WidgetTester tester, {bool fail = false}) async {
+  final save = find.widgetWithText(FilledButton, 'Save to Local Media');
+  final toast = find.byKey(const ValueKey('kurumi-success-toast'));
+  await tester.ensureVisible(save);
+  await tester.pump();
+  await tester.runAsync(() async {
+    await tester.tap(save.hitTestable());
+    await pumpUntil(
+      tester,
+      () => fail
+          ? find.text('Could not update Local Media').evaluate().isNotEmpty
+          : _remixResultOpen.evaluate().isNotEmpty &&
+                toast.evaluate().isNotEmpty,
+      reason: 'explicit import outcome',
+    );
+  });
+  expect(find.byType(SnackBar), findsNothing);
+  if (!fail) {
+    expect(toast, findsOneWidget);
+    dismissAllToast();
+    await tester.pump();
+  }
+}
+
+Finder get _remixResultOpen => find.descendant(
+  of: find.byType(RemixResult),
+  matching: find.text('Open in Local Media'),
+);
+
+Future<void> _openSavedRemixItem(
+  WidgetTester tester,
+  LocalMediaItem item,
+) async {
+  final open = find.byType(RemixResult).evaluate().isNotEmpty
+      ? _remixResultOpen
+      : find.descendant(
+          of: find.byType(GifEditorPage),
+          matching: find.text('Open in Local Media'),
+        );
+  await tester.ensureVisible(open);
+  await tester.pumpAndSettle();
+  await tester.runAsync(() async {
+    await tester.tap(open.hitTestable());
+    await pumpUntil(
+      tester,
+      () {
+        final viewer = find.byType(MixedPostDetailsPage);
+        return viewer.evaluate().length == 1 &&
+            tester.widget<MixedPostDetailsPage>(viewer).posts.single.id ==
+                item.id &&
+            tester
+                .widgetList<ExtendedRawImage>(find.byType(ExtendedRawImage))
+                .any((image) => image.image?.width == item.probe.width);
+      },
+      reason: 'exact saved Local Media item is decoded',
+    );
+  });
+}
+
+Future<void> _shareUnsavedRemix(WidgetTester tester, bool animated) async {
+  final temporary = Directory.systemTemp.createTempSync('remix-share-test');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  const share = MethodChannel('dev.fluttercommunity.plus/share');
+  const path = MethodChannel('plugins.flutter.io/path_provider');
+  Uint8List? bytes;
+  String? mime;
+  messenger.setMockMethodCallHandler(path, (_) async => temporary.path);
+  messenger.setMockMethodCallHandler(share, (call) async {
+    final arguments = call.arguments as Map;
+    mime = (arguments['mimeTypes'] as List).single as String;
+    bytes = await File((arguments['paths'] as List).single as String)
+        .readAsBytes();
+    return 'test';
+  });
+  try {
+    final preview = find.byWidgetPredicate(
+      (w) => w is Image && w.semanticLabel == 'Image Preview',
+    );
+    final provider = tester.widget<Image>(preview).image as ResizeImage;
+    final button = find.widgetWithText(OutlinedButton, 'Share');
+    await tester.ensureVisible(button);
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(button.hitTestable());
+      await pumpUntil(
+        tester,
+        () => bytes != null,
+        reason: 'share encoded result bytes',
+      );
+    });
+    expect(mime, animated ? 'image/gif' : 'image/jpeg');
+    expect(bytes, (provider.imageProvider as MemoryImage).bytes);
+  } finally {
+    messenger.setMockMethodCallHandler(share, null);
+    messenger.setMockMethodCallHandler(path, null);
+    temporary.deleteSync(recursive: true);
+  }
+}
+
+Future<void> _captureRemix(
+  WidgetTester tester,
+  GlobalKey key,
+  String name,
+) async {
+  if (_remixCaptureDirectory.isEmpty) return;
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pump();
+  final boundary =
+      key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+  final semantics = boundary.owner?.semanticsOwner?.rootSemanticsNode;
+  await tester.runAsync(() async {
+    if (semantics != null) {
+      await File('$_remixCaptureDirectory/$name.txt')
+          .writeAsString(semantics.toStringDeep());
+    }
+    final capture = await boundary.toImage();
+    try {
+      final png = (await capture.toByteData(format: ui.ImageByteFormat.png))!;
+      await File('$_remixCaptureDirectory/$name').writeAsBytes(
+        png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+      );
+    } finally {
+      capture.dispose();
+    }
+  });
+}
+
+Future<ThemeData?> _remixCaptureTheme(WidgetTester tester) async {
+  if (_remixCaptureDirectory.isEmpty) return null;
+  await _loadViewerCaptureFonts(tester);
+  await tester.runAsync(() async {
+    for (final font in CaptionFont.values.skip(3)) {
+      await (FontLoader(
+        font.family,
+      )..addFont(rootBundle.load('assets/remix/${font.family}.ttf'))).load();
+    }
+    for (final (family, name) in [
+      ('sans-serif', 'DejaVuSans-Bold.ttf'),
+      ('serif', 'DejaVuSerif-Bold.ttf'),
+      ('monospace', 'DejaVuSansMono-Bold.ttf'),
+    ]) {
+      final font = File('/usr/share/fonts/truetype/dejavu/$name');
+      if (font.existsSync()) {
+        await (FontLoader(
+          family,
+        )..addFont(font.readAsBytes().then(ByteData.sublistView))).load();
+      }
+    }
+  });
+  return ThemeData(
+    fontFamily: 'Roboto',
+    fontFamilyFallback: const ['sans-serif'],
+  );
+}
+
+class _OriginalPostRepo implements PostRepository<Post> {
+  _OriginalPostRepo(this.post);
+  final Post post;
+  var offline = false;
+  Future<void>? hold;
+  var requests = 0;
+
+  @override
+  PostOrError<Post> getPost(PostId id, {PostFetchOptions? options}) {
+    expect(id, PostId.from(post.sitePostId!));
+    requests++;
+    return TaskEither(() async {
+      await hold;
+      if (offline) {
+        return Either.left(
+          AppError(type: AppErrorType.cannotReachServer, message: 'offline'),
+        );
+      }
+      return Either.of(post);
+    });
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

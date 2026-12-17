@@ -177,13 +177,19 @@ LocalMediaTag normalizeLocalMediaTag(LocalMediaTag tag) {
 }
 
 final class LocalMediaCancellation {
+  LocalMediaCancellation({bool Function()? canContinue})
+    : _canContinue = canContinue;
+
+  final bool Function()? _canContinue;
   var _cancelled = false;
   bool get isCancelled => _cancelled;
 
   void cancel() => _cancelled = true;
 
   void check() {
-    if (_cancelled) throw const LocalMediaCancelled();
+    if (_cancelled || _canContinue?.call() == false) {
+      throw const LocalMediaCancelled();
+    }
   }
 }
 

@@ -54,7 +54,7 @@ int? estimateMediaOnlyExportBytes({
 ExportSourceManifest _mediaManifest(int size, String digest) =>
     ExportSourceManifest(
       id: localMediaBackupSourceId,
-      schemaVersion: 1,
+      schemaVersion: localMediaBackupSourceVersion,
       selection: const ExportNodeSelection.all(localMediaBackupSourceId),
       recommendedAction: ImportAction.merge,
       parts: [
@@ -345,7 +345,8 @@ Future<StagedMediaPackage?> stageLocalMediaExport(
   final source = manifest.sources.singleWhere(
     (value) => value.id == localMediaBackupSourceId,
   );
-  if (source.schemaVersion != 1 ||
+  if ((source.schemaVersion != 1 &&
+          source.schemaVersion != localMediaBackupSourceVersion) ||
       source.selection?.kind != ExportNodeSelectionKind.all ||
       source.parts.length != 1 ||
       source.parts.single.path != localMediaBackupDatabasePath ||
@@ -410,7 +411,10 @@ Future<StagedMediaPackage?> stageLocalMediaExport(
   }
 
   final database = await copyPart(source.parts.single);
-  final inventory = LocalMediaBackupInventory.read(database);
+  final inventory = LocalMediaBackupInventory.read(
+    database,
+    sourceVersion: source.schemaVersion,
+  );
   final entries = <String, PackageZipEntry>{};
   for (final item in inventory.entries) {
     final entry = headers[item.archivePath];

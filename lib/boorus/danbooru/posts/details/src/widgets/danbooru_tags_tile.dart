@@ -103,7 +103,7 @@ class DanbooruTagsTileTitle extends ConsumerWidget {
       menuItems: loginDetails.hasLogin()
           ? [
               KurumiPopupMenuItem(
-                title: Text(context.t.generic.action.edit),
+                title: Text(context.t.post.action.edit_metadata),
                 onTap: () => ref.danbooruEdit(post),
               ),
             ]

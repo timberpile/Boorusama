@@ -27,6 +27,7 @@ class GifLoopVideoPreview extends StatefulWidget {
     this.prepareLoop = true,
     this.autoplay = true,
     this.onPlaybackIntent,
+    this.onUnavailable,
     this.previewSpeed,
     this.seekRequests,
     super.key,
@@ -39,6 +40,7 @@ class GifLoopVideoPreview extends StatefulWidget {
   final bool prepareLoop;
   final bool autoplay;
   final ValueChanged<bool>? onPlaybackIntent;
+  final VoidCallback? onUnavailable;
   final double? previewSpeed;
   final ValueListenable<(int, Duration)>? seekRequests;
 
@@ -60,6 +62,7 @@ class _GifLoopVideoPreviewState extends State<GifLoopVideoPreview>
   GifNativePlayhead? _nativePlayhead;
   StreamSubscription<PlayerLog>? _renderErrors;
   late var _creationFailed = false;
+  var _reportedUnavailable = false;
   var _foreground = true;
 
   @override
@@ -265,6 +268,15 @@ class _GifLoopVideoPreviewState extends State<GifLoopVideoPreview>
     final preview = _preview;
     final t = context.t.post.gif_editor;
     if (_creationFailed || preview == null || preview.unavailable) {
+      if (widget.onUnavailable != null) {
+        if (!_reportedUnavailable) {
+          _reportedUnavailable = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) widget.onUnavailable?.call();
+          });
+        }
+        return const SizedBox.shrink();
+      }
       return Center(child: Text(t.preview_unavailable));
     }
     return GifPreviewControls(

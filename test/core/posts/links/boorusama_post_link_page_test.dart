@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
+import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:boorusama/core/developer_options/providers.dart';
 import 'package:boorusama/core/errors/types.dart';
 import 'package:boorusama/core/images/providers.dart';
@@ -89,6 +90,9 @@ Future<GoRouter> pumpLink(
           () => SettingsNotifier(Settings.defaultSettings),
         ),
         booruConfigProvider.overrideWith(() => profiles),
+        contentEffectiveBlacklistProvider.overrideWith(
+          (_, _) => const AsyncData(<String>{}),
+        ),
         defaultImageCacheManagerProvider.overrideWithValue(_Cache()),
         automaticMediaLoadingEnabledProvider.overrideWithValue(false),
         linkedPostProvider.overrideWith((ref, request) => fetch(request)),
@@ -143,6 +147,29 @@ void main() {
     );
     expect(find.text('Opened 42 with First'), findsOneWidget);
     expect(calls, [(address(42), first)]);
+  });
+
+  testWidgets('a pending lookup cannot switch accounts on profile removal', (
+    tester,
+  ) async {
+    final profiles = Profiles([first]);
+    final calls = <Request>[];
+    final pending = Completer<Post?>();
+    await pumpLink(
+      tester,
+      profiles: profiles,
+      fetch: (request) {
+        calls.add(request);
+        return pending.future;
+      },
+    );
+    profiles.replace([second]);
+    await tester.pump();
+    pending.complete(dummyPost(id: 42));
+    await tester.pumpAndSettle();
+    expect(calls, [(address(42), first)]);
+    expect(find.textContaining('Opened'), findsNothing);
+    expect(find.text('Second'), findsOneWidget);
   });
 
   testWidgets('multiple profiles require a choice and exclude other sites', (

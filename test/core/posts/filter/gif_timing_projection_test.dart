@@ -92,6 +92,58 @@ void main() {
     },
   );
 
+  for (final (frames, width, height) in [(501, 16, 16), (150, 1920, 1080)]) {
+    test(
+      'filters a cached $frames-frame ${width}x$height GIF by duration',
+      () async {
+        final root = await Directory.systemTemp.createTemp('gif-duration');
+        addTearDown(() => root.delete(recursive: true));
+        final cache = DefaultImageCacheManager(
+          cacheRootPathProvider: () => root.path,
+        );
+        addTearDown(cache.dispose);
+        final container = ProviderContainer(
+          overrides: [
+            defaultImageCacheManagerProvider.overrideWithValue(cache),
+            orderedProfileConfigsProvider.overrideWithValue(const []),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        // Small frame updates on a potentially much larger logical screen.
+        final encoder = image.GifEncoder();
+        final frame = image.Image(width: 16, height: 16);
+        for (var i = 0; i < frames; i++) {
+          frame.setPixelRgb(0, 0, i % 256, 0, 0);
+          encoder.addFrame(frame, duration: 10);
+        }
+        final bytes = encoder.finish()!;
+        ByteData.sublistView(bytes)
+          ..setUint16(6, width, Endian.little)
+          ..setUint16(8, height, Endian.little);
+        const original = 'https://test.invalid/original.gif';
+        await cache.saveFile(cache.generateCacheKey(original), bytes);
+        final post = TestPost(id: 1, originalImageUrl: original)
+            .withDetailFacts(
+              PostDetailFacts(
+                originalFormat: 'gif',
+                originalByteSize: bytes.length,
+              ),
+            );
+        final seconds = await readOriginalGifTiming(container.read, post);
+        final expected = frames / 10;
+        final matching = PostMediaFilter(
+          minimumSeconds: expected,
+          maximumSeconds: expected,
+        );
+        final shorter = PostMediaFilter(maximumSeconds: expected - .1);
+        expect(matching.needsGifTiming(post), isTrue);
+        expect(matching.matches(post, gifSeconds: seconds), isTrue);
+        expect(shorter.matches(post, gifSeconds: seconds), isFalse);
+      },
+    );
+  }
+
   test('a cleared projection ignores an in-flight lookup', () async {
     final post = TestPost(id: 1).withDetailFacts(
       const PostDetailFacts(originalFormat: 'gif'),

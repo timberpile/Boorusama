@@ -1,5 +1,3 @@
-import '../../../boorus/booru/types.dart';
-
 // ignore_for_file: avoid_catching_errors
 import 'dart:typed_data';
 import 'dart:async';
@@ -19,16 +17,12 @@ import '../../../../foundation/loggers.dart';
 import '../../../config_widgets/website_logo.dart';
 import '../../../../foundation/platform.dart';
 import '../../../configs/config/types.dart';
-import '../../../configs/network/providers.dart';
 import '../../../content/content_access.dart';
 import '../../../content/content_access_provider.dart';
 import '../../../content/content_media_access.dart';
 import '../../../content/content_media_dio.dart';
 import '../../../settings/types.dart';
-import '../../../ddos/handler/providers.dart';
-import '../../../http/client/providers.dart';
 import '../../../downloads/urls/providers.dart';
-import '../../../http/client/types.dart';
 import '../../details/providers.dart';
 import '../../links/boorusama_post_link.dart';
 import '../../links/boorusama_link_file.dart';
@@ -41,8 +35,10 @@ import '../../sources/types.dart';
 import 'gif_conversion_service.dart';
 import 'gif_export_contract.dart';
 import 'gif_editor_page.dart';
+import 'gif_editor_launch.dart';
 import 'gif_error_message.dart';
 import 'gif_ffmpeg_runner.dart';
+import 'gif_video_access.dart';
 import 'share_cached_image_description.dart';
 import 'share_action_adapter.dart';
 import 'share_media_description.dart';
@@ -108,6 +104,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
   String? _error;
   (SharePayload, bool, bool)? _retry;
   var _creatingGif = false;
+  var _inspectingGif = false;
   var _nativeMediaShareUnsupported = false;
   String? _imageMetadataUrl;
   ImageCacheManager? _imageMetadataCacheManager;
@@ -151,7 +148,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
     }
   }
 
-  bool _accessCurrent([SharePayload? payload]) {
+  bool _accessCurrent([SharePayload? payload, bool asGif = false]) {
     if (!mounted) return false;
     final group = widget.group;
     final isGroupAction = switch (payload?.id) {
@@ -177,6 +174,13 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
     final key =
         _boundKey ?? widget.accessKey ?? widget.auth.anonymousReadScope?.key;
     if (key == null) return !_accessRequired;
+    if (asGif) {
+      final post = widget.post;
+      return post != null &&
+          matchesGifVideoSource(post, key) &&
+          ref.read(gifVideoAuthProvider(key)) == widget.auth &&
+          (widget.auth.anonymousReadScope?.isCurrent ?? true);
+    }
     final context = ref.read(contentAccessContextProvider(key));
     final post = widget.post;
     return context != null &&
@@ -193,17 +197,12 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
   }
 
   void _checkAccess(SharePayload payload) {
-    if (!_accessCurrent(payload)) {
+    if (!_accessCurrent(payload, _creatingGif)) {
       throw const ShareMediaException(ShareMediaFailure.cancelled);
     }
   }
 
-  bool _permittedMedia(String url) {
-    final source = widget.auth.anonymousReadScope?.source;
-    if (source == null) return true;
-    final uri = Uri.tryParse(url);
-    return uri != null && source.allowsMedia(uri);
-  }
+  bool _permittedMedia(String url) => permittedShareMedia(widget.auth, url);
 
   void _beginImageMetadataLookup(
     Post post,
@@ -271,19 +270,33 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
         _boundKey != null;
     final allowed = access.allowed && (!_accessRequired || access.key != null);
     final key = access.key;
+    final post = widget.post;
+    final gifAllowed = key == null
+        ? allowed
+        : post != null &&
+              matchesGifVideoSource(post, key) &&
+              ref.watch(gifEncoderBackendProvider) != null &&
+              ref.watch(gifVideoAuthProvider(key)) == widget.auth;
     if (key != null) {
+      if (!_creatingGif && (_active?.isMedia ?? false)) {
+        ref.listen(contentMediaDioProvider(key), (_, _) {});
+      }
       ref.listen(contentAccessContextProvider(key), (_, next) {
         if (next == null ||
             next.config?.auth != widget.auth ||
             !(widget.auth.anonymousReadScope?.isCurrent ?? true)) {
-          _cancelToken?.cancel();
+          if (!_creatingGif) _cancelToken?.cancel();
           _imageMetadataRevision++;
         }
       });
     }
     if (!allowed) {
-      _cancelToken?.cancel();
+      if (!_inspectingGif && (!_creatingGif || !gifAllowed)) {
+        _cancelToken?.cancel();
+      }
       _imageMetadataRevision++;
+    }
+    if (!allowed && !gifAllowed && !_inspectingGif) {
       return Material(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -299,7 +312,6 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
               access: key,
             )),
           );
-    final post = widget.post;
     final capturedGroup = widget.group;
     final group =
         capturedGroup != null &&
@@ -307,7 +319,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
                 false)
         ? capturedGroup
         : null;
-    final imageUrl = post == null
+    final imageUrl = !allowed || post == null
         ? ''
         : resolveShareImageUrl(
             post: post,
@@ -315,7 +327,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
                 .watch(mediaUrlResolverProvider(widget.auth))
                 .resolveMediaUrl(post, widget.viewer),
           );
-    if (post != null && !post.requiresDetailLookup) {
+    if (allowed && post != null && !post.requiresDetailLookup) {
       _beginImageMetadataLookup(post, imageUrl, manager);
     }
     final sourceLink = switch (post?.source) {
@@ -324,7 +336,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
     };
     final groupFile = group?.link.uri.toString();
     final poolLink = group?.poolUrl?.toString();
-    final payloads = post == null
+    final payloads = post == null || (!allowed && !gifAllowed)
         ? PostSharePayloads(
             media: const [],
             links: groupShareLinks(
@@ -370,7 +382,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
                           context.t.post.action.share,
                           style: theme.textTheme.titleLarge,
                         ),
-                        if (post != null)
+                        if (allowed && post != null)
                           Wrap(
                             spacing: 8,
                             children: [
@@ -404,14 +416,14 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
                       Text(
                         context.t.post.action.image_copy_platform_unavailable,
                       ),
-                    if (_segment == _ShareSegment.links)
+                    if (allowed && _segment == _ShareSegment.links)
                       ..._buildLinks(
                         context,
                         payloads.links,
                         sourceLink,
                         canShareMedia,
                       )
-                    else if (post != null)
+                    else if (allowed && post != null)
                       for (final payload in payloads.media) ...[
                         SharePayloadTile(
                           key: ValueKey(payload.id),
@@ -447,7 +459,8 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
                         ),
                         const SizedBox(height: 8),
                       ],
-                    if (_segment == _ShareSegment.media &&
+                    if (gifAllowed &&
+                        (!allowed || _segment == _ShareSegment.media) &&
                         gifBackend != null &&
                         videoPayload != null) ...[
                       SharePayloadTile(
@@ -692,7 +705,9 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
     required bool share,
     bool asGif = false,
   }) async {
-    if (_active != null || !payload.available || !_accessCurrent(payload)) {
+    if (_active != null ||
+        !payload.available ||
+        !_accessCurrent(payload, asGif)) {
       return;
     }
     final isLinkFile = payload.isLinkFile;
@@ -730,7 +745,17 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
     }
 
     ShareMediaLease? lease;
+    ProviderSubscription<Dio?>? videoTransport;
     try {
+      if (asGif && accessKey != null) {
+        // Pin the scoped transport before the first await, not on the next build.
+        videoTransport = ref.listenManual(gifVideoDioProvider(accessKey), (
+          _,
+          next,
+        ) {
+          if (next == null) token?.cancel();
+        });
+      }
       final value = payload.value;
       if (payload.id == SharePayloadId.boorusamaLink &&
           (post == null ||
@@ -761,111 +786,43 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
         await AppClipboard.copy(request.url);
       } else if (post != null && payload.isMedia) {
         final fs = ref.read(appFileSystemProvider);
-        String? rootPath;
-        try {
-          rootPath = await awaitShareOrCancellation(
-            fs.getTemporaryPath(),
-            token,
-          );
-        } on ShareMediaException {
-          rethrow;
-        } on Exception {
-          throw const ShareMediaException(ShareMediaFailure.storage);
-        }
-        checkShareCancellation(token);
-        _checkAccess(payload);
-        if (!mounted) return;
-        if (rootPath == null) {
-          throw const ShareMediaException(ShareMediaFailure.storage);
-        }
-        final request = await resolveShareMediaUrl(
-          payload: payload,
+        final request = await prepareRemoteShareRequest(
+          ref: ref,
           post: post,
-          extractor: ref.read(downloadFileUrlExtractorProvider(auth)),
-          cancelToken: token,
-        );
-        checkShareCancellation(token);
-        _checkAccess(payload);
-        if (!mounted) return;
-        if (!_permittedMedia(request.url)) {
-          throw const ShareMediaException(ShareMediaFailure.unavailable);
-        }
-        final public =
-            auth.anonymousReadScope != null ||
-            auth.booruType == BooruType.nhentai;
-        final baseHeaders = ref.read(httpHeadersProvider(auth));
-        final media = ref
-            .read(networkSettingsProvider(auth))
-            .resolveMedia(
-              request.url,
-              headers: baseHeaders,
-              sourceUrl: accessKey == null ? null : auth.url,
-            );
-        if (!_permittedMedia(media.url)) {
-          throw const ShareMediaException(ShareMediaFailure.unavailable);
-        }
-        var bypassHeaders = const <String, String>{};
-        if (!public) {
-          try {
-            bypassHeaders = await awaitShareOrCancellation(
-              ref.read(bypassDdosHeadersProvider(media.url).future),
-              token,
-            );
-          } on ShareMediaException {
-            rethrow;
-          } on DioException catch (error) {
-            if (CancelToken.isCancel(error)) {
-              throw const ShareMediaException(ShareMediaFailure.cancelled);
-            }
-            if (error.response?.statusCode == 401 ||
-                error.response?.statusCode == 403) {
-              throw const ShareMediaException(ShareMediaFailure.authentication);
-            }
-            throw const ShareMediaException(ShareMediaFailure.network);
-          } on Exception {
-            throw const ShareMediaException(ShareMediaFailure.network);
-          }
-        }
-        checkShareCancellation(token);
-        _checkAccess(payload);
-        if (!mounted) return;
-        final requestHeaders = {
-          ...media.headers,
-          ...bypassHeaders,
-          if (!public && !media.overridden && request.cookie != null)
-            AppHttpHeaders.cookieHeader: request.cookie!,
-        };
-        final service = ShareMediaPreparation(
-          rootPath: rootPath,
-          dio: accessKey != null
-              ? ref.read(contentMediaDioProvider(accessKey))
-              : public
-              ? ref.read(dioForWidgetProvider(auth))
-              : media.overridden
-              ? ref.read(mediaOverrideDioProvider(auth))
-              : ref.read(dioForWidgetProvider(auth)),
-          cachedBytes: (url) async => imageCacheManager.getCachedFileBytes(
-            imageCacheManager.generateCacheKey(url),
-          ),
+          auth: auth,
+          accessKey: accessKey,
+          asGif: asGif,
+          payload: payload,
           imageCacheManager: imageCacheManager,
+          token: token,
+          checkAccess: () => _checkAccess(payload),
         );
+        final service = request.service;
         if (asGif) {
+          final link = BoorusamaPostLink.fromPost(post, auth: auth);
+          final adapter = widget.shareAdapter;
           final converter = GifConversionService(
             preparation: service,
             backend: ref.read(gifEncoderBackendProvider),
           );
           final prepared = await converter.prepareSource(
-            sourceUrl: media.url,
-            headers: requestHeaders,
+            sourceUrl: request.url,
+            headers: request.headers,
             cancelToken: token!,
+            onAcquired: () {
+              _checkAccess(payload);
+              _inspectingGif = true;
+              videoTransport?.close();
+              videoTransport = null;
+            },
             onProgress: (value) {
               if (mounted) setState(() => _progress = value.fraction);
             },
           );
           try {
             checkShareCancellation(token);
-            _checkAccess(payload);
             if (!mounted) return;
+            _inspectingGif = false;
             _cancelToken = null;
             _progressVisibilityTimer?.cancel();
             setState(() => _showProgress = false);
@@ -873,21 +830,10 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
               MaterialPageRoute(
                 builder: (_) => GifEditorPage(
                   source: prepared,
+                  origin: (post: post, local: null, originalPost: link),
                   service: converter,
                   fileName: 'boorusama_${post.id}.gif',
-                  share: (output) async {
-                    _checkAccess(payload);
-                    if (isAndroid() && widget.shareAdapter == null) {
-                      await AppClipboard.shareImageFile(
-                        output.path,
-                        output.mimeType,
-                      );
-                      return ShareActionOutcome.success;
-                    }
-                    return (widget.shareAdapter ??
-                            ShareActionAdapter(SharePlus.instance.share))
-                        .shareMedia(output.path, output.mimeType);
-                  },
+                  share: (output) => shareGifOutput(output, adapter: adapter),
                 ),
               ),
             );
@@ -897,14 +843,14 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
           return;
         }
         lease = await service.prepare(
-          url: media.url,
+          url: request.url,
           kind: switch (payload.id) {
             SharePayloadId.video => ShareMediaKind.video,
             SharePayloadId.original => ShareMediaKind.original,
             _ => ShareMediaKind.image,
           },
           fallbackExtension: post.format,
-          headers: requestHeaders,
+          headers: request.headers,
           cancelToken: token,
           onProgress: (progress) {
             if (mounted) setState(() => _progress = progress);
@@ -916,10 +862,10 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
         // Preparation commits cache bytes before returning. Reuse them without
         // delaying the native handoff or fetching media just for the subtitle.
         if (payload.id == SharePayloadId.image &&
-            request.url == _imageMetadataUrl) {
+            request.originalUrl == _imageMetadataUrl) {
           unawaited(
             _loadCachedImageDescription(
-              request.url,
+              request.originalUrl,
               imageCacheManager,
               _imageMetadataRevision,
             ),
@@ -1033,7 +979,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
         _showFailure(
           payload,
           share,
-          _mediaError(context, error.failure),
+          shareMediaError(context, error.failure),
         );
       }
     } on UnimplementedError {
@@ -1066,6 +1012,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
         );
       }
     } finally {
+      videoTransport?.close();
       _progressVisibilityTimer?.cancel();
       _progressVisibilityTimer = null;
       _cancelToken = null;
@@ -1075,6 +1022,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
         setState(() {
           _active = null;
           _creatingGif = false;
+          _inspectingGif = false;
           _progress = null;
           _showProgress = false;
         });
@@ -1263,17 +1211,3 @@ String _shareTooltip(BuildContext context, SharePayloadId id) => switch (id) {
     context.t.post.action.share_collection_link_file,
   SharePayloadId.poolLink => context.t.post.action.share_pool_link,
 };
-
-String _mediaError(BuildContext context, ShareMediaFailure failure) =>
-    switch (failure) {
-      ShareMediaFailure.network => context.t.post.action.share_network_error,
-      ShareMediaFailure.unavailable =>
-        context.t.post.action.share_media_unavailable,
-      ShareMediaFailure.authentication =>
-        context.t.post.action.share_authentication_error,
-      ShareMediaFailure.storage => context.t.post.action.share_storage_error,
-      ShareMediaFailure.unsupported =>
-        context.t.post.action.share_unsupported_format,
-      ShareMediaFailure.empty => context.t.post.action.share_empty_file,
-      ShareMediaFailure.cancelled => context.t.post.action.share_cancelled,
-    };

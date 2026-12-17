@@ -15,6 +15,7 @@ import '../../../settings/src/providers/viewer_providers.dart';
 import '../../../tags/show/routes.dart';
 import '../../../widgets/adaptive_button_row.dart';
 import '../../details_manager/routes.dart';
+import '../../image_text_editor/caption_editor_actions.dart';
 import '../../post/providers.dart';
 import '../../post/types.dart';
 import '../../cross_profile_lookup/page.dart';
@@ -60,6 +61,7 @@ class CommonPostButtonsBuilder extends ConsumerWidget {
     );
 
     final commonButtons = [
+      ?remoteRemixAction(context, ref, post, config, configViewer),
       if (post.origin.booruType != BooruType.pixiv ||
           canFindOnOtherProfiles(ref, post))
         SimpleButtonData(

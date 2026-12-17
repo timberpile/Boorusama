@@ -23,9 +23,14 @@ class ShareMediaException implements Exception {
 }
 
 class ShareMediaLease {
-  ShareMediaLease({required this.path, required this.mimeType});
+  ShareMediaLease({
+    required this.path,
+    required this.mimeType,
+    this.validatedSha256,
+  });
   final String path;
   final String mimeType;
+  final String? validatedSha256;
   void retain() {}
   Future<void> release() async {}
 }
@@ -46,12 +51,19 @@ class ShareMediaPreparation {
 
   Future<ShareMediaLease> prepare({
     required String url,
+    bool requireFullResponse = false,
     required ShareMediaKind kind,
     required String? fallbackExtension,
     required Map<String, String> headers,
     CancelToken? cancelToken,
     void Function(double fraction)? onProgress,
   }) async => throw const ShareMediaException(ShareMediaFailure.unsupported);
+
+  Future<ShareMediaLease> prepareLocalVideo(
+    String path,
+    String extension,
+    CancelToken cancelToken,
+  ) => Future.error(const ShareMediaException(ShareMediaFailure.unsupported));
 
   Future<void> cleanupExpired() async {}
 }

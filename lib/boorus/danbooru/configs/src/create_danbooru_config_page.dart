@@ -73,7 +73,7 @@ class CreateDanbooruConfigPage extends ConsumerWidget {
           kToggleFavoriteAction => context.t.post.action.toggle_favorite,
           kUpvoteAction => context.t.post.action.upvote,
           kDownvoteAction => context.t.post.action.downvote,
-          kEditAction => context.t.post.action.edit,
+          kEditAction => context.t.post.action.edit_metadata,
           _ => describeDefaultGestureAction(action, context),
         },
       ),

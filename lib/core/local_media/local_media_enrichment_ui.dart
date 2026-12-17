@@ -15,6 +15,7 @@ import '../posts/cross_profile_lookup/selected_lookup_page.dart';
 import '../posts/cross_profile_lookup/types.dart';
 import '../posts/details/routes.dart';
 import '../posts/post/providers.dart';
+import '../router.dart';
 import 'local_media_enrichment.dart';
 import 'local_media_enrichment_review.dart';
 import 'local_media_models.dart';
@@ -287,5 +288,27 @@ class LocalMediaMatchLinks extends ConsumerWidget {
     if (context.mounted) {
       Kurumi.showErrorToast(context, context.t.local_media.match_unavailable);
     }
+  }
+}
+
+class LocalMediaOriginalPost extends ConsumerWidget {
+  const LocalMediaOriginalPost(this.item, {super.key});
+
+  final LocalMediaItem item;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final library = ref.watch(localMediaLibraryProvider).valueOrNull;
+    final link = library?.originalPost(item);
+    if (link == null) return const SizedBox.shrink();
+    final id = link.key.startsWith('id:') ? link.key.substring(3) : link.key;
+    return Card(
+      child: ListTile(
+        title: Text(context.t.image_text_editor.original_post),
+        subtitle: Text('${link.site.authority}${link.site.path} · #$id'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => ref.read(routerProvider).push<void>(link.uri.toString()),
+      ),
+    );
   }
 }

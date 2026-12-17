@@ -35,12 +35,14 @@ class ShareMediaLease {
   ShareMediaLease({
     required this.path,
     required this.mimeType,
+    this.validatedSha256,
     this.deleteOnRelease = true,
     this.onReleased,
   });
 
   final String path;
   final String mimeType;
+  final String? validatedSha256;
   final bool deleteOnRelease;
   final Future<void> Function()? onReleased;
   var _owners = 1;
@@ -83,6 +85,7 @@ class ShareMediaPreparation {
 
   Future<ShareMediaLease> prepare({
     required String url,
+    bool requireFullResponse = false,
     required ShareMediaKind kind,
     required String? fallbackExtension,
     required Map<String, String> headers,
@@ -127,6 +130,7 @@ class ShareMediaPreparation {
         'boorusama_share_${DateTime.now().microsecondsSinceEpoch}_${random.nextInt(1 << 32)}.${extension ?? 'tmp'}';
     var file = File(p.join(directory.path, name));
     var effectiveExtension = extension;
+    int? expectedLength;
 
     try {
       Uint8List? bytes;
@@ -160,6 +164,18 @@ class ShareMediaPreparation {
               onProgress?.call(total > 0 ? received / total : -1),
         );
         checkShareCancellation(cancelToken);
+        if (requireFullResponse) {
+          if (response.statusCode != 200 ||
+              response.headers['content-range'] != null) {
+            throw const ShareMediaException(ShareMediaFailure.network);
+          }
+          // A compressed Content-Length describes the wire bytes, not the file.
+          final encoding = response.headers.value('content-encoding');
+          final size = response.headers.value(Headers.contentLengthHeader);
+          if ((encoding == null || encoding == 'identity') && size != null) {
+            expectedLength = int.tryParse(size) ?? -1;
+          }
+        }
         final contentType = response.headers
             .value(Headers.contentTypeHeader)
             ?.split(';')
@@ -177,6 +193,9 @@ class ShareMediaPreparation {
       }
       final length = await file.length();
       checkShareCancellation(cancelToken);
+      if (expectedLength != null && length != expectedLength) {
+        throw const ShareMediaException(ShareMediaFailure.network);
+      }
       if (length == 0) {
         throw const ShareMediaException(ShareMediaFailure.empty);
       }
@@ -253,7 +272,7 @@ class ShareMediaPreparation {
         final actual = await validateShareImageFile(File(owned.path));
         checkShareCancellation(cancelToken);
         if (actual != null) {
-          return await _copyImageForSharing(owned.path, actual, cancelToken);
+          return await _copyForSharing(owned.path, actual, cancelToken);
         }
         await owned.release();
         owned = null;
@@ -311,7 +330,7 @@ class ShareMediaPreparation {
       write = null;
       checkShareCancellation(cancelToken);
       onProgress?.call(1);
-      return await _copyImageForSharing(
+      return await _copyForSharing(
         owned.path,
         actualExtension,
         cancelToken,
@@ -351,7 +370,7 @@ class ShareMediaPreparation {
     }
   }
 
-  Future<ShareMediaLease> _copyImageForSharing(
+  Future<ShareMediaLease> _copyForSharing(
     String path,
     String extension,
     CancelToken? cancelToken,
@@ -371,6 +390,25 @@ class ShareMediaPreparation {
     } catch (_) {
       if (await file.exists()) await file.delete();
       rethrow;
+    }
+  }
+
+  Future<ShareMediaLease> prepareLocalVideo(
+    String path,
+    String extension,
+    CancelToken cancelToken,
+  ) async {
+    if (extension != 'mp4' && extension != 'webm') {
+      throw const ShareMediaException(ShareMediaFailure.unsupported);
+    }
+    try {
+      return await _copyForSharing(path, extension, cancelToken);
+    } on FileSystemException catch (error, stack) {
+      throw ShareMediaException(
+        ShareMediaFailure.storage,
+        cause: error,
+        stackTrace: stack,
+      );
     }
   }
 

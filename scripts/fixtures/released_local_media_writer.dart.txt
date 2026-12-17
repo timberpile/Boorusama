@@ -1,0 +1,48 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:boorusama/core/local_media/local_media_library.dart';
+import 'package:boorusama/core/local_media/local_media_models.dart';
+import 'package:boorusama/core/posts/rating/types.dart';
+import 'package:boorusama/core/backups/export_import/package/local_media_export_package.dart';
+import 'package:boorusama/core/backups/export_import/package/export_package_writer.dart';
+import 'package:boorusama/foundation/filesystem/io_file_system.dart';
+
+void main() {
+  test('write synthetic released local media', () async {
+    final root = Directory('raw');
+    final library = await LocalMediaLibrary.open(root);
+    try {
+      await library.import(
+        Stream.value(Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10, 1])),
+        inspect: (_, _) async => (width: 1, height: 2, durationMs: null),
+        cancellation: LocalMediaCancellation(),
+        budget: LocalMediaImportBudget(),
+        tags: [(name: 'released', category: 'general')],
+        rating: Rating.general,
+        clock: () => DateTime.utc(2026, 12, 2),
+      );
+      final output = await File('local.bsexport')
+          .open(mode: FileMode.writeOnly);
+      try {
+        await writeLocalMediaExportPackage(
+          fs: const IoFileSystem(),
+          build: ExportPackageBuild(
+            exportId: '00000000-0000-4000-8000-000000000001',
+            appVersion: '4.6.3',
+            createdAt: DateTime.utc(2026, 12, 2),
+            sources: const [],
+          ),
+          library: library,
+          write: output.writeFrom,
+          checkCancelled: () {},
+        );
+      } finally {
+        await output.close();
+      }
+    } finally {
+      await library.close();
+    }
+  });
+}

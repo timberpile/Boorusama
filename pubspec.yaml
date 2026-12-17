@@ -189,7 +189,29 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: Fredoka
+      fonts:
+        - asset: assets/remix/Fredoka.ttf
+    - family: Caveat
+      fonts:
+        - asset: assets/remix/Caveat.ttf
+    - family: LilitaOne
+      fonts:
+        - asset: assets/remix/LilitaOne.ttf
+    - family: Parisienne
+      fonts:
+        - asset: assets/remix/Parisienne.ttf
+    - family: CormorantGaramond
+      fonts:
+        - asset: assets/remix/CormorantGaramond.ttf
+          style: italic
   assets:
+    - assets/remix/Fredoka-OFL.txt
+    - assets/remix/Caveat-OFL.txt
+    - assets/remix/LilitaOne-OFL.txt
+    - assets/remix/Parisienne-OFL.txt
+    - assets/remix/CormorantGaramond-OFL.txt
     - assets/animations/
     - assets/icon/
     - assets/images/

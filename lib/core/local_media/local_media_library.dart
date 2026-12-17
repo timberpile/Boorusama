@@ -16,6 +16,7 @@ import '../../foundation/filesystem/io_file_system.dart';
 import '../../foundation/utils/file_utils.dart';
 import '../bookmarks/src/types/bookmark_search_token.dart';
 import '../posts/filter/src/types/post_media_filter.dart';
+import '../posts/links/boorusama_post_link.dart';
 import '../posts/post/types.dart';
 import '../posts/rating/types.dart';
 import '../search/options/catalog/local_media.dart';
@@ -51,6 +52,7 @@ class LocalMediaLibrary {
   Future<void> _mutationTail = Future.value();
 
   Stream<LocalMediaReference?> get changes => _changes.stream;
+  int get generation => _generation;
   String get _stagePath => p.join(_root.path, 'staging');
   File get _incoming => File(p.join(_stagePath, 'incoming'));
   File get _trash => File(p.join(_stagePath, 'trash'));
@@ -158,6 +160,10 @@ class LocalMediaLibrary {
   ''';
 
   static const _matchSchema = '''
+    CREATE TABLE IF NOT EXISTS media_original_link (
+      media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+      uri TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS media_exact_match (
       media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
       type_id INTEGER NOT NULL,
@@ -461,14 +467,18 @@ class LocalMediaLibrary {
   Future<File?> _completeFile(LocalMediaReference reference, Row row) async {
     final format = LocalMediaFormat.values.byName(row['format'] as String);
     final file = _file(reference, format);
+    return await _isCompleteFile(file, row['byte_size'] as int) ? file : null;
+  }
+
+  Future<bool> _isCompleteFile(File file, int byteSize) async {
     if (await FileSystemEntity.type(file.path, followLinks: false) !=
         FileSystemEntityType.file) {
-      return null;
+      return false;
     }
     try {
-      return await file.length() == row['byte_size'] ? file : null;
+      return await file.length() == byteSize;
     } on PathNotFoundException {
-      return null;
+      return false;
     }
   }
 
@@ -504,6 +514,22 @@ class LocalMediaLibrary {
     });
     _changes.add(reference);
   });
+
+  // Byte matches, source URLs and MD5 chains are not proof of provenance.
+  BoorusamaPostLink? originalPost(LocalMediaItem item) {
+    if (!item.editorMade || item.libraryGeneration != _generation) return null;
+    final row = _db.select(
+      'SELECT uri FROM media_original_link WHERE media_id = ?',
+      [item.id],
+    ).firstOrNull;
+    return _canonicalLink(row?['uri']);
+  }
+
+  static BoorusamaPostLink? _canonicalLink(Object? value) {
+    if (value is! String) return null;
+    final link = BoorusamaPostLink.tryParse(value);
+    return link?.uri.toString() == value ? link : null;
+  }
 
   List<LocalMediaExactMatch> exactMatches(int itemId) => [
     for (final row in _db.select(
@@ -640,17 +666,27 @@ class LocalMediaLibrary {
     String? source,
     String? sourceMd5,
     bool editorMade = false,
+    BoorusamaPostLink? originalPost,
     DateTime Function()? clock,
     void Function(LocalMediaItem)? onImported,
   }) => _mutate(() async {
+    final uri = originalPost?.uri.toString();
+    if (uri != null && (!editorMade || _canonicalLink(uri) == null)) {
+      throw const FormatException('Invalid Remix provenance');
+    }
     await _recover();
+    File? uncommittedFile;
     try {
       final staged = await _copy(bytes, cancellation, budget);
       _onFault?.call(LocalMediaFaultPoint.staged);
       final reference = staged.reference;
       final row = _row(reference);
-      final existingFile = row == null ? null : await resolve(reference);
-      if (existingFile != null && await _matchesHash(existingFile, reference)) {
+      final destination = _file(reference, staged.format);
+      final hasMatchingFile =
+          await _isCompleteFile(destination, staged.byteSize) &&
+          await _matchesHash(destination, reference);
+      if (hasMatchingFile && row != null && row['damaged'] == 0) {
+        cancellation.check();
         return LocalMediaImportResult.duplicate;
       }
       final normalized = {
@@ -659,18 +695,20 @@ class LocalMediaLibrary {
       };
       final probe = await inspect(_incoming, staged.format);
       cancellation.check();
-      final destination = _file(reference, staged.format);
       await destination.parent.create(recursive: true);
       await _fs.syncDirectory(p.dirname(destination.parent.path));
       await _fs.syncDirectory(_root.path);
       await _fs.syncDirectory(_stagePath);
       cancellation.check();
-      _setPending(reference, staged.format, 'import');
-      // Stage and destination are on the same private volume. The proven hash
-      // makes it safe to replace a known damaged copy at the destination.
-      await _incoming.rename(destination.path);
-      await _syncParents(destination);
-      _onFault?.call(LocalMediaFaultPoint.importPublished);
+      if (!hasMatchingFile) {
+        _setPending(reference, staged.format, 'import');
+        // Stage and destination are on the same private volume. The proven hash
+        // makes it safe to replace a known damaged copy at the destination.
+        uncommittedFile = await _incoming.rename(destination.path);
+        await _syncParents(destination);
+        _onFault?.call(LocalMediaFaultPoint.importPublished);
+      }
+      cancellation.check();
       _transaction(() {
         if (row == null) {
           _db.execute(
@@ -699,7 +737,14 @@ class LocalMediaLibrary {
               editorMade ? 1 : 0,
             ],
           );
-          _replaceTags(_db.lastInsertRowId, normalized);
+          final id = _db.lastInsertRowId;
+          _replaceTags(id, normalized);
+          if (uri != null) {
+            _db.execute(
+              'INSERT INTO media_original_link (media_id, uri) VALUES (?, ?)',
+              [id, uri],
+            );
+          }
         } else {
           _db.execute('UPDATE media SET damaged = 0 WHERE sha256 = ?', [
             reference.sha256,
@@ -707,6 +752,7 @@ class LocalMediaLibrary {
         }
         _clearPending();
       });
+      uncommittedFile = null;
       _changes.add(reference);
       _onFault?.call(LocalMediaFaultPoint.committed);
       if (row != null) return LocalMediaImportResult.repaired;
@@ -714,6 +760,21 @@ class LocalMediaLibrary {
         onImported(_item(_row(reference)!));
       }
       return LocalMediaImportResult.imported;
+    } on LocalMediaCancelled {
+      // The writer knows which bytes it installed and whether it committed
+      // them. Recovery may retain a file when the existing row was committed
+      // by an earlier import.
+      if (uncommittedFile != null) {
+        await _deleteIfPresent(uncommittedFile);
+        await _fs.syncDirectory(uncommittedFile.parent.path);
+        _clearPending();
+      }
+      rethrow;
+    } on Exception {
+      // Roll back an unpublished file immediately on an in-process failure.
+      // The pending row still covers a crash or a failed cleanup.
+      await _recover();
+      rethrow;
     } finally {
       await _deleteIfPresent(_incoming);
     }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/posts/shares/src/gif_save_service.dart';
@@ -16,6 +18,30 @@ void main() {
   const channel = MethodChannel('boorusama/gif_save');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  test(
+    'revocation while resolving the GIF destination skips the native save',
+    () async {
+      final directory = Completer<String>();
+      final service = GifSaveService(resolveDirectory: () => directory.future);
+      var current = true;
+      var writes = 0;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        writes++;
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final saving = service.save(
+        '/cache/result.gif',
+        'result.gif',
+        canSave: () => current,
+      );
+      current = false;
+      directory.complete('/Downloads');
+      expect(await saving, isFalse);
+      expect(writes, 0);
+    },
+  );
+
   for (final (profile, global, expected) in [
     (
       '/storage/emulated/0/Pictures/profile',

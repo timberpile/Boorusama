@@ -7,9 +7,12 @@ import 'package:kurumi/material.dart';
 import '../../config_widgets/website_logo.dart';
 import '../../configs/config/types.dart';
 import '../../configs/create/src/types/edit_booru_config_id.dart';
+import '../../content/content_access_provider.dart';
 import '../../errors/types.dart';
 import '../../router.dart';
 import '../details/routes.dart';
+import '../details/src/providers/viewer_source_access_provider.dart';
+import '../details/src/types/viewer_entry.dart';
 import '../details/widgets.dart';
 import '../post/types.dart';
 import 'boorusama_post_link.dart';
@@ -48,6 +51,13 @@ class BoorusamaPostLinkPage extends ConsumerStatefulWidget {
     context: DetailsRouteContext<Post>(
       initialIndex: 0,
       posts: [post],
+      entries: [
+        PostViewerEntry(
+          post: post,
+          occurrenceId: 0,
+          source: ViewerSourceBinding(profile),
+        ),
+      ],
       scrollController: null,
       isDesktop: false,
       hero: false,
@@ -60,14 +70,14 @@ class BoorusamaPostLinkPage extends ConsumerStatefulWidget {
 }
 
 class _BoorusamaPostLinkPageState extends ConsumerState<BoorusamaPostLinkPage> {
-  String? _selectedId;
+  ViewerSourceBinding? _binding;
   var _addingProfile = false;
 
   @override
   void didUpdateWidget(BoorusamaPostLinkPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.uri != widget.uri) {
-      _selectedId = null;
+      _binding = null;
       _addingProfile = false;
     }
   }
@@ -93,9 +103,10 @@ class _BoorusamaPostLinkPageState extends ConsumerState<BoorusamaPostLinkPage> {
         ],
       );
     }
-    final selected =
-        matches.where((profile) => profile.id == _selectedId).firstOrNull ??
-        (matches.length == 1 ? matches.single : null);
+    // Pin even the automatic choice. A disappearing profile must not lend a
+    // pending request a different account without explicit selection.
+    if (matches.length == 1) _binding ??= ViewerSourceBinding(matches.single);
+    final selected = _binding?.resolve(matches);
     if (selected == null) {
       return _frame(
         ListView(
@@ -129,13 +140,20 @@ class _BoorusamaPostLinkPageState extends ConsumerState<BoorusamaPostLinkPage> {
                     ? Text(profile.login!)
                     : null,
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() => _selectedId = profile.id),
+                onTap: () =>
+                    setState(() => _binding = ViewerSourceBinding(profile)),
               ),
           ],
         ),
       );
     }
     final request = (link, selected);
+    final access = ref.watch(viewerSourceAccessProvider(_binding!));
+    Widget unavailable() => _message(
+      context.t.post.app_link.not_found,
+      actions: _retryActions(request, matches.length),
+    );
+    if (access == null) return unavailable();
     final result = ref.watch(linkedPostProvider(request));
     return result.when(
       skipLoadingOnRefresh: false,
@@ -144,12 +162,15 @@ class _BoorusamaPostLinkPageState extends ConsumerState<BoorusamaPostLinkPage> {
         _errorMessage(error),
         actions: _retryActions(request, matches.length),
       ),
-      data: (post) => post == null
-          ? _message(
-              context.t.post.app_link.not_found,
-              actions: _retryActions(request, matches.length),
-            )
-          : widget.postBuilder(context, post, selected),
+      data: (post) {
+        if (post == null) return unavailable();
+        final visible = ref.watch(
+          contentPostVisibilityProvider((access: access.key, post: post)),
+        );
+        if (visible.isLoading) return _loading();
+        if (visible.asData?.value != true) return unavailable();
+        return widget.postBuilder(context, post, selected);
+      },
     );
   }
 
@@ -163,7 +184,7 @@ class _BoorusamaPostLinkPageState extends ConsumerState<BoorusamaPostLinkPage> {
     ),
     if (count > 1)
       TextButton(
-        onPressed: () => setState(() => _selectedId = null),
+        onPressed: () => setState(() => _binding = null),
         child: Text(context.t.post.app_link.change_profile),
       ),
   ];

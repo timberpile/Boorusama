@@ -3,8 +3,18 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
+import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../../foundation/platform.dart';
+import '../../../local_media/local_media_library.dart';
+import '../../../local_media/local_media_models.dart';
+import '../../../local_media/local_media_providers.dart';
+import '../../../local_media/open_local_media_item.dart';
+import '../../image_text_editor/caption_editor_page.dart';
+import '../../image_text_editor/caption_source.dart';
+import '../../image_text_editor/remix_feedback.dart';
+import '../../image_text_editor/remix_gif.dart';
 import 'gif_conversion_service.dart';
 import 'gif_background_execution.dart';
 import 'gif_editor_controller.dart';
@@ -32,11 +42,23 @@ class GifEditorPage extends ConsumerStatefulWidget {
     required this.service,
     required this.fileName,
     required this.share,
+    this.canExport,
+    this.origin,
+    this.preferRemix = false,
+    this.onResultChanged,
+    this.canAdjust = true,
+    this.backLabel,
     super.key,
   });
   final GifPreparedSource source;
   final GifConversionService service;
   final String fileName;
+  final GifVideoOrigin? origin;
+  final bool preferRemix;
+  final ValueChanged<bool>? onResultChanged;
+  final bool canAdjust;
+  final bool Function()? canExport;
+  final String? backLabel;
   final Future<ShareActionOutcome> Function(ShareMediaLease) share;
 
   @override
@@ -48,6 +70,7 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
   late final _controller = GifEditorController(
     source: widget.source,
     service: widget.service,
+    onResultChanged: widget.onResultChanged,
     loopRefiner: ref.read(gifLoopRefinerProvider),
     background: GifBackgroundExecution(
       title: context.t.post.gif_editor.encoding,
@@ -55,8 +78,13 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
     ),
   );
   var _handoff = false;
+  var _showHandoff = false;
+  double? _handoffProgress;
+  ({ShareMediaLease output, LocalMediaItem item})? _savedLocal;
   var _trimming = false;
+  MaterialPageRoute<(Duration, Duration)>? _trimRoute;
   var _previewPlaying = true;
+  var _previewUnavailable = false;
   late final _trimNavigation = GifTrimNavigation(
     _controller.selection.sourceDuration,
   );
@@ -80,19 +108,33 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (_trimRoute case final route?) {
+      final navigation = _trimNavigation;
+      unawaited(route.completed.then((_) => navigation.dispose()));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final navigator = route.navigator;
+        if (route.isActive && (navigator?.mounted ?? false)) {
+          navigator!.removeRoute(route);
+        }
+      });
+    } else {
+      _trimNavigation.dispose();
+    }
     if (_controller.result case final output?) {
       unawaited(FileImage(File(output.path)).evict());
     }
     _controller.dispose();
     _position.dispose();
-    _trimNavigation.dispose();
     super.dispose();
   }
 
   Future<void> _adjust() async {
+    if (!widget.canAdjust) return;
+    _savedLocal = null;
     if (_controller.result case final output?) {
       await FileImage(File(output.path)).evict();
     }
+    if (!mounted || !widget.canAdjust) return;
     await _controller.adjust();
     if (mounted) {
       _trimNavigation.focus(
@@ -105,41 +147,207 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
   Future<void> _trim() async {
     if (_trimming || _controller.phase != GifEditorPhase.editing) return;
     setState(() => _trimming = true);
+    final source = widget.source;
+    source.lease.retain();
+    final route = _trimRoute = MaterialPageRoute<(Duration, Duration)>(
+      fullscreenDialog: true,
+      builder: (_) => GifTrimEditor(
+        source: source,
+        service: widget.service,
+        selection: _controller.selection,
+        navigation: _trimNavigation,
+        refiner: _controller.loopRefiner,
+      ),
+    );
     try {
-      final result = await Navigator.of(context).push<(Duration, Duration)>(
-        MaterialPageRoute(
-          fullscreenDialog: true,
-          builder: (_) => GifTrimEditor(
-            source: widget.source,
-            service: widget.service,
-            selection: _controller.selection,
-            navigation: _trimNavigation,
-            refiner: _controller.loopRefiner,
-          ),
-        ),
-      );
+      final result = await Navigator.of(context).push(route);
       if (mounted && result != null) {
         _controller.update(
           _controller.selection.copyWith(start: result.$1, end: result.$2),
         );
       }
     } finally {
-      if (mounted) setState(() => _trimming = false);
+      await route.completed;
+      _trimRoute = null;
+      await source.lease.release();
+      if (mounted) {
+        setState(() {
+          _trimming = false;
+          _previewUnavailable = false;
+        });
+      }
     }
+  }
+
+  GifHandoffLimit? _limit(GifOutputLease output) => GifHandoffLimit.check(
+    byteSize: _controller.resultBytes!,
+    width: output.width,
+    height: output.height,
+    frameCount: output.frames,
+  );
+
+  Future<void> _useGif({required bool remix}) async {
+    final output = _controller.result;
+    final origin = widget.origin;
+    if (output == null || origin == null || _handoff) return;
+    final limit = _limit(output);
+    if (limit != null && (remix || !limit.allowsImport)) return;
+    final route = ModalRoute.of(context);
+    bool current() =>
+        mounted &&
+        (route?.isActive ?? false) &&
+        identical(output, _controller.result) &&
+        (widget.canExport?.call() ?? true);
+    if (!current()) return;
+    output.retain();
+    setState(() {
+      _showHandoff = !remix;
+      _handoffProgress = null;
+      _handoff = true;
+    });
+    try {
+      final digest = output.validatedSha256;
+      if (digest == null) throw const LocalMediaUnsupported();
+      final source = ConvertedGifSource(
+        origin,
+        output.path,
+        current,
+        digest,
+      );
+      if (remix) {
+        await openCaptionEditor(ref, source);
+        return;
+      }
+      final cancellation = LocalMediaCancellation(canContinue: current);
+      final library = await ref.read(localMediaLibraryProvider.future);
+      cancellation.check();
+      if (library == null) throw const LocalMediaUnsupported();
+      final bytes = await readCaptionBytes(
+        File(output.path).openRead(),
+        cancellation,
+      );
+      final verifiedReference = await source.verify(bytes);
+      cancellation.check();
+      // SHA binds this copy to the fully decoded converter output. Import
+      // needs the verified probe, not the editor's frame working budget.
+      final item = await saveCaptionCopy(
+        library: library,
+        source: source,
+        sourceMd5: origin.local?.item.md5,
+        encoded: bytes,
+        outputFormat: LocalMediaFormat.gif,
+        probe: (
+          width: output.width,
+          height: output.height,
+          durationMs: output.durationMs,
+        ),
+        cancellation: cancellation,
+        verifiedReference: verifiedReference,
+        onProgress: (fraction) {
+          if (current()) setState(() => _handoffProgress = fraction);
+        },
+      );
+      if (mounted && current()) {
+        setState(() => _savedLocal = (output: output, item: item));
+        if (!cancellation.isCancelled) {
+          Kurumi.showSuccessToast(context, context.t.image_text_editor.saved);
+        }
+      }
+    } on LocalMediaCancelled {
+      // The owner went away or lost permission during import.
+    } catch (_) {
+      if (mounted && current()) {
+        Kurumi.showErrorToast(context, context.t.local_media.operation_failed);
+      }
+    } finally {
+      await output.release();
+      if (mounted) setState(() => _handoff = false);
+    }
+  }
+
+  LocalMediaItem? get _savedItem {
+    final saved = _savedLocal;
+    return identical(saved?.output, _controller.result) ? saved?.item : null;
+  }
+
+  Future<void> _openLocal(LocalMediaItem item) async {
+    if (!mounted || _handoff || widget.canExport?.call() == false) return;
+    final route = ModalRoute.of(context);
+    final library = _revalidateSavedItem(item);
+    if (library == null) return;
+    setState(() {
+      _showHandoff = false;
+      _handoff = true;
+    });
+    try {
+      await openLocalMediaItem(
+        context,
+        library,
+        item,
+        isCurrent: () =>
+            mounted &&
+            (route?.isCurrent ?? false) &&
+            identical(_savedItem, item) &&
+            (widget.canExport?.call() ?? true),
+      );
+      // The viewer may have deleted the saved copy before popping.
+      if (mounted) _revalidateSavedItem(item);
+    } finally {
+      if (mounted) setState(() => _handoff = false);
+    }
+  }
+
+  LocalMediaLibrary? _revalidateSavedItem(LocalMediaItem item) {
+    if (!identical(_savedItem, item)) return null;
+    final library = ref.read(localMediaLibraryProvider).asData?.value;
+    if (library == null) return null;
+    try {
+      final current = library.find(item.reference);
+      if (current != null &&
+          current.reference == item.reference &&
+          current.id == item.id &&
+          current.libraryGeneration == item.libraryGeneration) {
+        return library;
+      }
+    } on Exception {
+      // An unavailable library is not evidence that the copy was removed.
+      return null;
+    }
+    setState(() => _savedLocal = null);
+    return null;
   }
 
   Future<void> _export({required bool save}) async {
     final output = _controller.result;
-    if (output == null || _handoff) return;
+    if (output == null || _handoff || widget.canExport?.call() == false) return;
+    final route = ModalRoute.of(context);
+    bool current() =>
+        mounted &&
+        (route?.isActive ?? false) &&
+        identical(output, _controller.result) &&
+        (widget.canExport?.call() ?? true);
     output.retain();
-    setState(() => _handoff = true);
+    setState(() {
+      _showHandoff = true;
+      _handoffProgress = null;
+      _handoff = true;
+    });
     try {
       String? message;
       if (save) {
         final saved = await ref
             .read(gifSaveServiceProvider)
-            .save(output.path, widget.fileName);
-        if (mounted && saved) message = context.t.post.gif_editor.saved;
+            .save(
+              output.path,
+              widget.fileName,
+              canSave: current,
+              onProgress: (value) {
+                if (current()) setState(() => _handoffProgress = value);
+              },
+            );
+        if (mounted && current() && saved) {
+          message = context.t.post.gif_editor.saved;
+        }
       } else {
         final outcome = await widget.share(output);
         if (mounted && outcome == ShareActionOutcome.unavailable) {
@@ -149,13 +357,13 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
           message = context.t.post.action.share_storage_error;
         }
       }
-      if (mounted && message != null) {
+      if (mounted && current() && message != null) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(message)));
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && current()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -175,8 +383,56 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _controller,
-    builder: (context, _) {
+    builder: (context, _) => _feedback(),
+  );
+
+  Widget _feedback() => RemixFeedback(
+    busy:
+        _controller.phase == GifEditorPhase.converting ||
+        (_handoff && _showHandoff),
+    builder: (context, showProgress) {
+      final converting = _controller.phase == GifEditorPhase.converting;
+      final phase = converting && !showProgress
+          ? GifEditorPhase.editing
+          : _controller.phase;
       final t = context.t.post.gif_editor;
+      final output = _controller.result;
+      final compactFallback = _previewUnavailable && output == null;
+      final offerLocal =
+          isAndroid() &&
+          output?.validatedSha256 != null &&
+          widget.origin != null &&
+          (widget.origin!.local != null ||
+              ref.watch(localMediaAvailableProvider));
+      final limit = offerLocal ? _limit(output!) : null;
+      final localSave = offerLocal && (limit?.allowsImport ?? true);
+      final savedItem = _savedItem;
+      final remix = offerLocal && limit == null
+          ? FilledButton.icon(
+              key: const ValueKey('gif-remix'),
+              icon: const Icon(Icons.auto_fix_high, size: 18),
+              onPressed: _handoff ? null : () => _useGif(remix: true),
+              label: Text(
+                context.t.post.action.remix,
+                textAlign: TextAlign.center,
+              ),
+              style: widget.preferRemix
+                  ? null
+                  : FilledButton.styleFrom(
+                      backgroundColor: Theme.of(context)
+                          .colorScheme
+                          .secondaryContainer,
+                      foregroundColor: Theme.of(context)
+                          .colorScheme
+                          .onSecondaryContainer,
+                    ),
+            )
+          : null;
+      final compactResult =
+          offerLocal &&
+          _controller.phase == GifEditorPhase.preview &&
+          MediaQuery.sizeOf(context).width <
+              MediaQuery.textScalerOf(context).scale(240);
       final selected = _controller.selection;
       final (width, height) = selected.dimensions;
       final editing = _controller.phase == GifEditorPhase.editing;
@@ -185,17 +441,28 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
       return Scaffold(
         appBar: KurumiAppBar(
           title: Text(context.t.post.action.create_gif),
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(4),
+            child: SizedBox(
+              height: 4,
+              child: showProgress && _handoff
+                  ? LinearProgressIndicator(value: _handoffProgress)
+                  : null,
+            ),
+          ),
           actions: [
-            if (editing)
+            if (phase == GifEditorPhase.editing)
               IconButton(
                 tooltip: t.reset,
                 icon: const Icon(Icons.restart_alt),
-                onPressed: () => _controller.update(
-                  GifEditorSelection.initial(
-                    widget.source.metadata,
-                    widget.source.lease.mimeType,
-                  ),
-                ),
+                onPressed: !editing
+                    ? null
+                    : () => _controller.update(
+                        GifEditorSelection.initial(
+                          widget.source.metadata,
+                          widget.source.lease.mimeType,
+                        ),
+                      ),
               ),
           ],
         ),
@@ -216,55 +483,89 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                 children: [
                   Padding(
                     key: const ValueKey('gif-preview'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    child: GifPreviewFrame(
-                      aspectRatio: selected.displayAspectRatio,
-                      maxHeight: (constraints.maxHeight * .35).clamp(80, 220),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          if (!_trimming)
-                            Offstage(
-                              offstage:
-                                  _controller.phase == GifEditorPhase.preview,
-                              child: GifLoopVideoPreview(
-                                key: ObjectKey(widget.source),
-                                source: widget.source,
-                                position: _position,
-                                selection: selected,
-                                enabled: editing,
-                                autoplay: _previewPlaying,
-                                onPlaybackIntent: (value) =>
-                                    _previewPlaying = value,
+                    padding: compactFallback
+                        ? EdgeInsets.zero
+                        : const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
+                    // Keep the player mounted across result/adjust transitions.
+                    child: Align(
+                      heightFactor: compactFallback ? 0 : 1,
+                      child: GifPreviewFrame(
+                        aspectRatio: selected.displayAspectRatio,
+                        maxHeight:
+                            (constraints.maxHeight *
+                                    (compactResult ? .21 : .35))
+                                .clamp(80, 220),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (!_trimming)
+                              Offstage(
+                                offstage:
+                                    _controller.phase == GifEditorPhase.preview,
+                                child: GifLoopVideoPreview(
+                                  key: ObjectKey(widget.source),
+                                  source: widget.source,
+                                  position: _position,
+                                  selection: selected,
+                                  enabled: editing,
+                                  autoplay: _previewPlaying,
+                                  onUnavailable: () => setState(
+                                    () => _previewUnavailable = true,
+                                  ),
+                                  onPlaybackIntent: (value) =>
+                                      _previewPlaying = value,
+                                ),
                               ),
-                            ),
-                          if (_controller.phase == GifEditorPhase.preview)
-                            _GifOutputPreview(
-                              key: ValueKey(_controller.result!.path),
-                              output: _controller.result!,
-                            ),
-                        ],
+                            if (_controller.phase == GifEditorPhase.preview)
+                              _GifOutputPreview(
+                                key: ValueKey(_controller.result!.path),
+                                output: _controller.result!,
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                   const Divider(height: 1),
                   Expanded(
                     child: ListView(
-                      key: ValueKey(_controller.phase),
+                      key: ValueKey(phase),
                       padding: const EdgeInsets.all(16),
                       children: [
-                        if (_controller.phase == GifEditorPhase.preview) ...[
+                        if (compactFallback &&
+                            phase == GifEditorPhase.editing) ...[
                           Text(
-                            t.ready,
-                            style: Theme.of(context).textTheme.titleLarge,
+                            t.conversion_available,
+                            textAlign: TextAlign.center,
                           ),
                           const SizedBox(height: 12),
-                          Text(
-                            '${((_controller.resultBytes ?? 0) / 1000000).toStringAsFixed(1)} MB',
+                        ],
+                        if (_controller.phase == GifEditorPhase.preview) ...[
+                          Wrap(
+                            spacing: 12,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                t.ready,
+                                style: Theme.of(context).textTheme.titleLarge,
+                              ),
+                              if (_controller.resultBytes case final bytes?)
+                                Text(
+                                  bytes < 1000000
+                                      ? t.kilobytes(
+                                          value: (bytes / 1000).ceil(),
+                                        )
+                                      : t.megabytes(
+                                          value: (bytes / 1000000)
+                                              .toStringAsFixed(1),
+                                        ),
+                                ),
+                            ],
                           ),
+                          const SizedBox(height: 4),
                           Text(
                             t.summary(
                               duration: _seconds(selected.outputDuration),
@@ -275,7 +576,19 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                               percent: (selected.speed * 100).round(),
                             ),
                           ),
-                          const SizedBox(height: 16),
+                          if (limit != null) ...[
+                            const SizedBox(height: 8),
+                            Text(switch (limit) {
+                              GifHandoffLimit.frames => t.frame_limit,
+                              GifHandoffLimit.pixels => t.pixel_limit,
+                              _ => t.local_limit,
+                            }),
+                          ],
+                          SizedBox(height: compactResult ? 8 : 16),
+                          if (widget.preferRemix && remix != null) ...[
+                            remix,
+                            const SizedBox(height: 8),
+                          ],
                           IntrinsicHeight(
                             child: Row(
                               key: const ValueKey('gif-result-actions'),
@@ -290,42 +603,46 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                                         vertical: 12,
                                       ),
                                     ),
-                                    onPressed: _handoff ? null : _adjust,
+                                    onPressed: _handoff || !widget.canAdjust
+                                        ? null
+                                        : _adjust,
                                     child: Text(
                                       t.adjust,
                                       textAlign: TextAlign.center,
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: FilledButton(
-                                    key: const ValueKey('gif-save'),
-                                    onPressed: _handoff
-                                        ? null
-                                        : () => _export(save: true),
-                                    style: FilledButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
-                                        vertical: 12,
+                                if (!offerLocal) ...[
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: FilledButton(
+                                      key: const ValueKey('gif-save'),
+                                      onPressed: _handoff
+                                          ? null
+                                          : () => _export(save: true),
+                                      style: FilledButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 12,
+                                        ),
+                                      ),
+                                      child: Wrap(
+                                        alignment: WrapAlignment.center,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        children: [
+                                          const Icon(Icons.save_alt, size: 18),
+                                          Text(
+                                            t.save,
+                                            textAlign: TextAlign.center,
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                    child: Wrap(
-                                      alignment: WrapAlignment.center,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      spacing: 6,
-                                      runSpacing: 4,
-                                      children: [
-                                        const Icon(Icons.save_alt, size: 18),
-                                        Text(
-                                          t.save,
-                                          textAlign: TextAlign.center,
-                                        ),
-                                      ],
-                                    ),
                                   ),
-                                ),
+                                ],
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: FilledButton(
@@ -358,13 +675,47 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                               ],
                             ),
                           ),
-                          if (_handoff)
-                            const Padding(
-                              padding: EdgeInsets.all(16),
-                              child: LinearProgressIndicator(),
+                          if (offerLocal) ...[
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              key: const ValueKey('gif-save'),
+                              icon: const Icon(Icons.save_alt, size: 18),
+                              onPressed: _handoff
+                                  ? null
+                                  : () => _export(save: true),
+                              label: Text(t.save, textAlign: TextAlign.center),
                             ),
-                        ] else if (_controller.phase ==
-                            GifEditorPhase.converting) ...[
+                          ],
+                          if (localSave) ...[
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              key: ValueKey(
+                                savedItem == null
+                                    ? 'gif-save-local'
+                                    : 'gif-open-local',
+                              ),
+                              icon: const Icon(
+                                Icons.photo_library_outlined,
+                                size: 18,
+                              ),
+                              onPressed: _handoff
+                                  ? null
+                                  : savedItem == null
+                                  ? () => _useGif(remix: false)
+                                  : () => _openLocal(savedItem),
+                              label: Text(
+                                savedItem == null
+                                    ? t.save_local
+                                    : context.t.image_text_editor.open_local,
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                            if (!widget.preferRemix && remix != null) ...[
+                              const SizedBox(height: 8),
+                              remix,
+                            ],
+                          ],
+                        ] else if (phase == GifEditorPhase.converting) ...[
                           Text(switch (_controller.progress?.stage) {
                             GifConversionStage.checking => t.checking,
                             _ => t.encoding,
@@ -412,12 +763,12 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                           ),
                           TextButton(
                             onPressed: () => Navigator.of(context).pop(),
-                            child: Text(t.back_to_share),
+                            child: Text(widget.backLabel ?? t.back_to_share),
                           ),
                         ] else ...[
                           OutlinedButton.icon(
                             key: const ValueKey('gif-open-trim'),
-                            onPressed: _trim,
+                            onPressed: editing ? _trim : null,
                             icon: const Icon(Icons.content_cut),
                             label: Text(context.t.gif_trim.title),
                           ),
@@ -451,9 +802,13 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                                           ? t.original
                                           : '${resolution.longestEdge}',
                                     ),
-                                    onSelected: (_) => _controller.update(
-                                      selected.copyWith(resolution: resolution),
-                                    ),
+                                    onSelected: !editing
+                                        ? null
+                                        : (_) => _controller.update(
+                                            selected.copyWith(
+                                              resolution: resolution,
+                                            ),
+                                          ),
                                   ),
                               ],
                             ),
@@ -487,7 +842,8 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                                 .indexOf(selected.sourceFrameRate)
                                 .toDouble(),
                             label: t.fps(value: _fps(selected.sourceFrameRate)),
-                            onChanged: selected.sourceFrameRates.length < 2
+                            onChanged:
+                                !editing || selected.sourceFrameRates.length < 2
                                 ? null
                                 : (value) => _controller.update(
                                     selected.copyWith(
@@ -513,12 +869,15 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                             divisions: selected.speedChoices.length - 1,
                             value: selected.speedIndex.toDouble(),
                             label: '${(selected.speed * 100).round()}%',
-                            onChanged: (value) => _controller.update(
-                              selected.copyWith(
-                                speedPreset:
-                                    selected.speedChoices[value.round()].ratio,
-                              ),
-                            ),
+                            onChanged: !editing
+                                ? null
+                                : (value) => _controller.update(
+                                    selected.copyWith(
+                                      speedPreset: selected
+                                          .speedChoices[value.round()]
+                                          .ratio,
+                                    ),
+                                  ),
                           ),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -546,7 +905,7 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
             ),
           ),
         ),
-        bottomNavigationBar: editing
+        bottomNavigationBar: phase == GifEditorPhase.editing
             ? SafeArea(
                 top: false,
                 child: Padding(
@@ -592,7 +951,7 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                       const SizedBox(height: 8),
                       FilledButton(
                         key: const ValueKey('gif-convert'),
-                        onPressed: selected.canCreate
+                        onPressed: editing && selected.canCreate
                             ? _controller.create
                             : null,
                         child: Text(context.t.post.action.create_gif),

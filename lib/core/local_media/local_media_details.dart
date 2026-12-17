@@ -67,23 +67,31 @@ PostDetailsUIBuilder localMediaDetailsUi(LocalMediaReference reference) {
               onValueTap: () =>
                   AppClipboard.copyWithDefaultToast(context, value),
             );
-        return FileDetailsSection(
-          post: item.toPost(),
-          rating: item.rating,
-          dateLabel: item.createdAt == null ? t.import_date : t.creation_date,
-          customDetails: [
-            if (item.createdAt != null)
-              FileDetailTile(
-                title: t.import_date,
-                valueLabel: item.importedAt.fuzzify(
-                  locale: Localizations.localeOf(context),
-                ),
-              ),
-            digest(t.sha256, item.reference.sha256, t.copy_sha256),
-            digest(t.md5, item.md5, t.copy_md5),
-            if (item.source case final source? when source.isNotEmpty)
-              FileDetailTile(title: t.source, valueLabel: source),
-            LocalMediaMatchLinks(item),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            FileDetailsSection(
+              post: item.toPost(),
+              rating: item.rating,
+              dateLabel: item.createdAt == null
+                  ? t.import_date
+                  : t.creation_date,
+              customDetails: [
+                if (item.createdAt != null)
+                  FileDetailTile(
+                    title: t.import_date,
+                    valueLabel: item.importedAt.fuzzify(
+                      locale: Localizations.localeOf(context),
+                    ),
+                  ),
+                digest(t.sha256, item.reference.sha256, t.copy_sha256),
+                digest(t.md5, item.md5, t.copy_md5),
+                if (item.source case final source? when source.isNotEmpty)
+                  FileDetailTile(title: t.source, valueLabel: source),
+                LocalMediaMatchLinks(item),
+              ],
+            ),
+            LocalMediaOriginalPost(item, key: ValueKey(item.reference)),
           ],
         );
       }),

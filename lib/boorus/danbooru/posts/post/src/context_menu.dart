@@ -119,7 +119,7 @@ List<Widget> buildDanbooruSinglePostActions(
     ),
     if (login.hasLogin())
       tile(
-        context.t.generic.action.edit,
+        context.t.post.action.edit_metadata,
         Icons.edit_outlined,
         () => ref.danbooruEdit(post),
       ),

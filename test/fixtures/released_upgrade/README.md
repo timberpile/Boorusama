@@ -111,3 +111,16 @@ cp scripts/fixtures/released_import_recovery_writer.dart.txt \
 
 The synthetic captured journal and its hashes are used together with the raw
 closed files. The candidate test copies these files to disposable storage.
+
+## Local Media
+
+`v4.6.3-timberpile.1` (`4eecac8e65e70f71e173f95f6377b62ff9c2bac1`)
+contains the released library and Local Media source-v1 package. In a fresh
+extraction of that release with dependencies and generated registry available,
+copy `scripts/fixtures/released_local_media_writer.dart.txt` from the candidate
+to the release root as `fixture_test.dart`. Run
+`fvm flutter test --no-pub fixture_test.dart` there with no existing `raw/`
+or `local.bsexport`. Capture `raw/library.db`, `raw/media/` and `local.bsexport`
+without rewriting them. The synthetic payload tests storage, not image decoding.
+`test/core/backups/export_import/local_media_package_test.dart` opens a copy
+twice and exercises both restore modes against the released package.

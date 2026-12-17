@@ -12,6 +12,7 @@ import '../configs/config/types.dart';
 import '../configs/manage/providers.dart';
 import '../posts/details/types.dart';
 import '../posts/details_parts/widgets.dart';
+import '../posts/image_text_editor/caption_editor_actions.dart';
 import '../posts/listing/types.dart';
 import '../posts/rating/types.dart';
 import '../settings/routes.dart';
@@ -74,6 +75,7 @@ class LocalMediaActions extends ConsumerWidget {
                 ),
               ),
             if (media.file != null) ...[
+              ?localRemixAction(context, ref, media.item),
               SimpleButtonData(
                 icon: Icons.manage_search,
                 title: context.t.post.cross_profile.action,

@@ -10,7 +10,6 @@ import 'gif_editor_selection.dart';
 import 'gif_export_contract.dart';
 import 'gif_loop_refinement.dart';
 import 'gif_loop_refinement_service.dart';
-import 'share_media_preparation.dart';
 import 'share_resolution_control.dart';
 
 enum GifEditorPhase { editing, converting, preview, error }
@@ -23,6 +22,7 @@ class GifEditorController extends ChangeNotifier {
     required this.service,
     this.background,
     this.loopRefiner,
+    this.onResultChanged,
   }) : selection = GifEditorSelection.initial(
          source.metadata,
          source.lease.mimeType,
@@ -32,11 +32,12 @@ class GifEditorController extends ChangeNotifier {
   final GifConversionService service;
   final GifBackgroundExecution? background;
   final GifLoopRefiner? loopRefiner;
+  final ValueChanged<bool>? onResultChanged;
   GifEditorSelection selection;
   GifEditorPhase phase = GifEditorPhase.editing;
   GifConversionProgress? progress;
   GifConversionException? error;
-  ShareMediaLease? result;
+  GifOutputLease? result;
   int? resultBytes;
   CancelToken? _token;
   var _closed = false;
@@ -161,7 +162,7 @@ class GifEditorController extends ChangeNotifier {
     error = null;
     progress = const GifConversionProgress(GifConversionStage.encoding, null);
     notifyListeners();
-    ShareMediaLease? output;
+    GifOutputLease? output;
     try {
       await background?.start(token);
       checkShareCancellation(token);
@@ -186,6 +187,7 @@ class GifEditorController extends ChangeNotifier {
       resultBytes = bytes;
       output = null;
       phase = GifEditorPhase.preview;
+      onResultChanged?.call(true);
     } on GifConversionException catch (failure) {
       if (!_closed) {
         if (token.isCancelled ||
@@ -242,6 +244,7 @@ class GifEditorController extends ChangeNotifier {
     final output = result;
     result = null;
     resultBytes = null;
+    onResultChanged?.call(false);
     error = null;
     phase = GifEditorPhase.editing;
     notifyListeners();

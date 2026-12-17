@@ -12,6 +12,11 @@ public final class GifDocumentTransfer {
         OutputStream open() throws Exception;
         void delete() throws Exception;
     }
+    @FunctionalInterface
+    public interface Progress {
+        // A zero total signals flush, close and publication after the copy.
+        void update(long written, long total);
+    }
     private final File[] caches;
     private static final long MAX_BYTES = 100_000_000L;
 
@@ -21,6 +26,10 @@ public final class GifDocumentTransfer {
     }
 
     public void copy(File source, Destination destination) throws Exception {
+        copy(source, destination, (written, total) -> {});
+    }
+
+    public void copy(File source, Destination destination, Progress progress) throws Exception {
         try {
             File owned = source.getCanonicalFile();
             boolean inCache = false;
@@ -28,8 +37,9 @@ public final class GifDocumentTransfer {
                 File generated = new File(cache, "boorusama-share").getCanonicalFile();
                 if (generated.equals(owned.getParentFile())) inCache = true;
             }
+            long total = owned.length();
             if (!inCache || !owned.isFile() || !owned.getName().startsWith("boorusama_share_")
-                    || !owned.getName().endsWith(".gif") || owned.length() < 14 || owned.length() > MAX_BYTES) {
+                    || !owned.getName().endsWith(".gif") || total < 14 || total > MAX_BYTES) {
                 throw new IOException("GIF source is unavailable");
             }
             try (FileInputStream input = new FileInputStream(owned)) {
@@ -40,14 +50,18 @@ public final class GifDocumentTransfer {
                 try (OutputStream output = destination.open()) {
                     if (output == null) throw new IOException("GIF destination is unavailable");
                     output.write(header);
+                    progress.update(6, total);
                     byte[] buffer = new byte[64 * 1024];
                     long copied = 6;
                     int count;
                     while ((count = input.read(buffer)) != -1) {
                         copied += count;
-                        if (copied > MAX_BYTES) throw new IOException("GIF source is too large");
+                        if (copied > total) throw new IOException("GIF source changed during save");
                         output.write(buffer, 0, count);
+                        progress.update(copied, total);
                     }
+                    if (copied != total) throw new IOException("GIF source changed during save");
+                    progress.update(copied, 0);
                     output.flush();
                 }
             }

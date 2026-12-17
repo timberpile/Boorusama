@@ -17,6 +17,7 @@ import 'package:boorusama/core/local_media/local_media_library.dart';
 import 'package:boorusama/core/local_media/local_media_models.dart';
 import 'package:boorusama/core/local_media/local_media_reference.dart';
 import 'package:boorusama/core/posts/rating/types.dart';
+import 'package:boorusama/core/posts/links/boorusama_post_link.dart';
 import 'package:boorusama/foundation/filesystem/io_file_system.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -144,6 +145,227 @@ void main() {
     current.notifyBackupRestore(
       replaced: mode == LocalMediaRestoreMode.replace,
     );
+  });
+
+  const released = 'test/fixtures/released_upgrade/v4.6.3-timberpile.1';
+  const digest =
+      '275f1bcbbb585c71e3b2184304eccfa0e37de92022ca3b6f4e9c10df32318d85';
+  final link = BoorusamaPostLink.parse(
+    'boorusama://post/open?v=1&engine=pixiv&site=https%3A%2F%2Fwww.pixiv.net&key=work-page%3A123456%3A7',
+  );
+
+  // Independent inputs from scripts/fixtures/released_local_media_writer.dart.txt.
+  Future<void> checkReleased(
+    LocalMediaLibrary library, {
+    required int id,
+  }) async {
+    final ref = LocalMediaReference.parse(digest);
+    final item = library.find(ref)!;
+    expect(item.id, id);
+    expect(item.reference, ref);
+    expect(item.importedAt, DateTime.utc(2026, 12, 2));
+    expect(item.rating, Rating.general);
+    expect(item.probe, (width: 1, height: 2, durationMs: null));
+    expect(item.tags.single, (name: 'released', category: 'general'));
+    expect(library.originalPost(item), isNull);
+    final file = await library.resolve(ref);
+    expect(await file!.readAsBytes(), [137, 80, 78, 71, 13, 10, 26, 10, 1]);
+  }
+
+  test(
+    'released library upgrades in place and reopens with its bytes',
+    () async {
+      final dir = Directory(p.join(root.path, 'upgrade'))..createSync();
+      File('$released/library.db').copySync('${dir.path}/library.db');
+      const path = 'media/27/$digest.png';
+      File('${dir.path}/$path').parent.createSync(recursive: true);
+      File('$released/$path').copySync('${dir.path}/$path');
+      for (var i = 0; i < 2; i++) {
+        final library = await LocalMediaLibrary.open(dir);
+        try {
+          expect(library.list(), hasLength(1));
+          await checkReleased(library, id: 1);
+          await writePackage(library: library);
+        } finally {
+          await library.close();
+        }
+      }
+    },
+  );
+
+  for (final mode in LocalMediaRestoreMode.values) {
+    test(
+      'released v1 ${mode.name} and re-export restore into empty libraries',
+      () async {
+        var input = '$released/local.bsexport';
+        for (final version in [1, 2]) {
+          final staged = await const ExportPackageReader(
+            fs: _fs,
+            allowLocalMedia: true,
+          ).stage(input);
+          addTearDown(staged.dispose);
+          expect(staged.manifest.sources.single.schemaVersion, version);
+          expect(current.list(), isEmpty);
+          await apply(staged.localMedia!, mode);
+          await current.close();
+          current = await LocalMediaLibrary.open(activeRoot);
+          expect(current.list(), hasLength(1));
+          await checkReleased(current, id: 1);
+          expect(current.exactMatches(1), isEmpty);
+          if (version == 1) {
+            await writePackage(library: current);
+            input = archive.path;
+            await current.close();
+            activeRoot = Directory(p.join(root.path, 'fresh'));
+            current = await LocalMediaLibrary.open(activeRoot);
+          }
+        }
+      },
+    );
+
+    for (final legacy in [true, false]) {
+      test(
+        'Remix provenance ${mode.name} with ${legacy ? 'released v1' : 'v2'}',
+        () async {
+          final existing = await _add(current, 2, 'existing');
+          final copy = LocalMediaReference.parse(digest);
+          if (legacy) {
+            await File('$released/local.bsexport').copy(archive.path);
+          } else {
+            expect(await _add(incoming, 1, 'copy', originalPost: link), copy);
+            await writePackage();
+          }
+          final staged = await const ExportPackageReader(
+            fs: _fs,
+            allowLocalMedia: true,
+          ).stage(archive.path);
+          addTearDown(staged.dispose);
+          expect(staged.manifest.sources.single.schemaVersion, legacy ? 1 : 2);
+          await apply(staged.localMedia!, mode);
+          final merge = mode == LocalMediaRestoreMode.merge;
+          final id = current.find(copy)!.id;
+          expect(id, merge ? isNot(1) : equals(1));
+          Future<void> checkRestore() async {
+            expect(
+              current.list().map((item) => item.reference),
+              unorderedEquals([if (merge) existing, copy]),
+            );
+            final item = current.find(copy)!;
+            expect(item.id, id);
+            expect(item.tags.single.name, legacy ? 'released' : 'copy');
+            expect(current.originalPost(item), legacy ? null : link);
+            expect(current.exactMatches(item.id), isEmpty);
+            if (legacy) await checkReleased(current, id: id);
+          }
+
+          await checkRestore();
+          await current.close();
+          current = await LocalMediaLibrary.open(activeRoot);
+          await checkRestore();
+          await writePackage(library: current);
+          final roundTrip = await const ExportPackageReader(
+            fs: _fs,
+            allowLocalMedia: true,
+          ).stage(archive.path);
+          addTearDown(roundTrip.dispose);
+          await apply(roundTrip.localMedia!, mode);
+          await current.close();
+          current = await LocalMediaLibrary.open(activeRoot);
+          await checkRestore();
+        },
+      );
+    }
+  }
+
+  test('empty development table stays on disk but not in exports', () async {
+    final db = sqlite3.open(p.join(sourceRoot.path, 'library.db'));
+    addTearDown(db.close);
+    db.execute(
+      'CREATE TABLE media_original_post(media_id INTEGER PRIMARY KEY)',
+    );
+    await writePackage();
+    final staged = await const ExportPackageReader(
+      fs: _fs,
+      allowLocalMedia: true,
+    ).stage(archive.path);
+    addTearDown(staged.dispose);
+    expect(db.select('SELECT * FROM media_original_post'), isEmpty);
+    db.execute('INSERT INTO media_original_post VALUES (1)');
+    await expectLater(writePackage(), throwsA(isA<FormatException>()));
+    expect(
+      db.select('SELECT * FROM media_original_post').single['media_id'],
+      1,
+    );
+  });
+
+  test(
+    'Replace refuses to discard unpublished provenance; Merge keeps it',
+    () async {
+      final existing = await _add(current, 2, 'existing');
+      final db = sqlite3.open(p.join(activeRoot.path, 'library.db'));
+      addTearDown(db.close);
+      db.execute(
+        'CREATE TABLE media_original_post(media_id INTEGER PRIMARY KEY)',
+      );
+      db.execute('INSERT INTO media_original_post VALUES (1)');
+      final copy = await _add(incoming, 1, 'copy', originalPost: link);
+      await writePackage();
+      final staged = await const ExportPackageReader(
+        fs: _fs,
+        allowLocalMedia: true,
+      ).stage(archive.path);
+      addTearDown(staged.dispose);
+      await expectLater(
+        apply(staged.localMedia!, LocalMediaRestoreMode.replace),
+        throwsFormatException,
+      );
+      expect(current.list().single.reference, existing);
+      await apply(staged.localMedia!, LocalMediaRestoreMode.merge);
+      expect(current.originalPost(current.find(copy)!), link);
+      expect(current.originalPost(current.find(existing)!), isNull);
+      expect(
+        db.select('SELECT * FROM media_original_post').single['media_id'],
+        1,
+      );
+    },
+  );
+
+  test('source versions reject mismatched shapes and invalid links', () async {
+    final v1 = File('$released/library.db').copySync('${root.path}/legacy.db');
+    expect(() => LocalMediaBackupInventory.read(v1), throwsFormatException);
+    final v2 = File(p.join(sourceRoot.path, 'library.db'));
+    await _add(incoming, 1, 'linked', originalPost: link);
+    expect(
+      () => LocalMediaBackupInventory.read(v2, sourceVersion: 1),
+      throwsFormatException,
+    );
+    expect(
+      () => LocalMediaBackupInventory.read(v2, sourceVersion: 3),
+      throwsFormatException,
+    );
+    final db = sqlite3.open(v2.path);
+    addTearDown(db.close);
+    for (final uri in [
+      '${link.uri}&profile=recipient',
+      link.uri.toString().replaceFirst('%3A', ':'),
+      'invalid',
+    ]) {
+      db.execute('UPDATE media_original_link SET uri = ?', [uri]);
+      expect(() => LocalMediaBackupInventory.read(v2), throwsFormatException);
+    }
+    db.execute('UPDATE media_original_link SET uri = ?', [link.uri.toString()]);
+    db.execute('UPDATE media SET editor_made = 0');
+    expect(() => LocalMediaBackupInventory.read(v2), throwsFormatException);
+  });
+
+  test('even empty Local Media exports declare source schema 2', () async {
+    await writePackage();
+    final staged = await const ExportPackageReader(
+      fs: _fs,
+      allowLocalMedia: true,
+    ).stage(archive.path);
+    addTearDown(staged.dispose);
+    expect(staged.manifest.sources.single.schemaVersion, 2);
   });
 
   test('ordinary packages retain the existing ZIP reader behavior', () async {
@@ -581,6 +803,7 @@ Future<LocalMediaReference> _add(
   int suffix,
   String tag, {
   String? source,
+  BoorusamaPostLink? originalPost,
 }) async {
   final bytes = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10, suffix]);
   await library.import(
@@ -591,6 +814,8 @@ Future<LocalMediaReference> _add(
     tags: [(name: tag, category: 'general')],
     rating: Rating.general,
     source: source,
+    editorMade: originalPost != null,
+    originalPost: originalPost,
   );
   return LocalMediaReference.parse(sha256.convert(bytes).toString());
 }

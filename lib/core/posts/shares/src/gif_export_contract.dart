@@ -269,6 +269,11 @@ class GifExportPlan {
   double get speed => playbackFrameRate / frameRate;
   double get encodedPlaybackFrameRate => math.min(100, playbackFrameRate);
   double get encodedSourceFrameRate => encodedPlaybackFrameRate / speed;
+  int get expectedFrameCount =>
+      (duration.inMicroseconds *
+              encodedSourceFrameRate /
+              Duration.microsecondsPerSecond)
+          .ceil();
   Duration get outputDuration => Duration(
     microseconds: (duration.inMicroseconds / speed).round(),
   );
@@ -297,6 +302,14 @@ class GifEncodeRequest {
   int get maxOutputBytes => GifExportPlan.maxOutputBytes;
 }
 
+abstract interface class GifOutputProgressBackend {
+  Future<GifOutputValidation> validateOutputWithProgress(
+    GifEncodeRequest request, {
+    required CancelToken cancelToken,
+    required void Function(double? fraction) onProgress,
+  });
+}
+
 class GifOutputValidation {
   const GifOutputValidation({
     required this.fullDecodeSucceeded,
@@ -306,6 +319,7 @@ class GifOutputValidation {
     required this.frameCount,
     required this.frameDelayCentiseconds,
     required this.infiniteLoop,
+    this.sha256,
   });
 
   final bool fullDecodeSucceeded;
@@ -315,6 +329,7 @@ class GifOutputValidation {
   final int? frameCount;
   final List<int>? frameDelayCentiseconds;
   final bool? infiniteLoop;
+  final String? sha256;
 }
 
 abstract interface class GifEncoderBackend {
