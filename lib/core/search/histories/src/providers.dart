@@ -5,11 +5,13 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
+import '../../../../foundation/data_mutation_coordinator.dart';
 import '../../../configs/config/types.dart';
 import '../../selected_tags/selected_tag_controller.dart';
 import '../../selected_tags/types.dart';
 import 'data/providers.dart';
 import 'types/search_history.dart';
+import 'types/search_history_repository.dart';
 
 final searchHistoryProvider =
     AsyncNotifierProvider<SearchHistoryNotifier, SearchHistoryState>(
@@ -17,25 +19,69 @@ final searchHistoryProvider =
     );
 
 class SearchHistoryNotifier extends AsyncNotifier<SearchHistoryState> {
+  var _query = '';
+  Future<SearchHistoryRepository>? _repository;
+
   @override
   Future<SearchHistoryState> build() async {
-    final repo = await ref.watch(searchHistoryRepoProvider.future);
-    final histories = await repo.getHistories();
-
-    return SearchHistoryState.initial().copyWith(
-      histories: histories,
-      filteredHistories: histories,
-    );
+    final opening = ref.watch(searchHistoryRepoProvider);
+    _repository = opening;
+    ref.onDispose(() => _repository = null);
+    final repo = await opening;
+    if (!_isCurrent(opening)) return SearchHistoryState.initial();
+    return _filtered(await repo.getHistories());
   }
 
-  Future<void> clearHistories() async {
-    final repo = await ref.read(searchHistoryRepoProvider.future);
-    final success = await repo.clearAll();
+  bool _isCurrent(Future<SearchHistoryRepository> opening) =>
+      _repository == opening && ref.read(searchHistoryRepoProvider) == opening;
 
-    if (success) {
-      state = AsyncData(SearchHistoryState.initial());
+  SearchHistoryState _filtered(List<SearchHistory> histories) =>
+      SearchHistoryState(
+        histories: histories,
+        filteredHistories: _query.isEmpty
+            ? histories
+            : histories.where((entry) => entry.query.contains(_query)).toList(),
+        currentQuery: _query,
+      );
+
+  Future<void> _mutate(
+    Future<List<SearchHistory>?> Function(SearchHistoryRepository) change, {
+    bool requiresReadableHistory = true,
+  }) async {
+    // Finish the initial read before writing so it cannot overwrite a result.
+    final loaded = future;
+    final opening = _repository;
+    if (opening == null) return;
+    final coordinator = ref.read(dataMutationCoordinatorProvider);
+    // An unreadable row doesn't prevent an explicit Clear All. Only a failed
+    // open makes the repository itself unavailable.
+    await AsyncValue.guard(() => loaded);
+    if (_repository != opening) return;
+    final SearchHistoryRepository repo;
+    try {
+      repo = await opening;
+    } catch (_) {
+      // The provider exposes the load error. Don't also throw it from a
+      // fire-and-forget search submission.
+      return;
     }
+
+    // A restore may replace the repository while we wait for the coordinator.
+    await coordinator.runExclusive(() async {
+      if (!_isCurrent(opening)) return;
+      // An earlier queued clear may already have recovered the history.
+      if (requiresReadableHistory && state.hasError) return;
+      final histories = await change(repo);
+      if (histories != null && _isCurrent(opening)) {
+        state = AsyncData(_filtered(histories));
+      }
+    });
   }
+
+  Future<void> clearHistories() => _mutate(
+    (repo) async => await repo.clearAll() ? [] : null,
+    requiresReadableHistory: false,
+  );
 
   Future<void> addHistoryFromController(
     SelectedTagController controller,
@@ -68,26 +114,14 @@ class SearchHistoryNotifier extends AsyncNotifier<SearchHistoryState> {
     // ignore empty history
     if (history.trim().isEmpty) return;
 
-    final currentState = state.value;
-
-    if (currentState == null) return;
-
-    final repo = await ref.read(searchHistoryRepoProvider.future);
-
-    final histories = await repo.addHistory(
-      history,
-      queryType: queryType,
-      siteUrl: Uri.tryParse(config.url)?.host ?? '',
-      booruTypeName: config.booruType.name,
-    );
-
-    state = AsyncData(
-      currentState.copyWith(
-        histories: histories,
+    await _mutate(
+      (repo) => repo.addHistory(
+        history,
+        queryType: queryType,
+        siteUrl: Uri.tryParse(config.url)?.host ?? '',
+        booruTypeName: config.booruType.name,
       ),
     );
-
-    filterHistories(currentState.currentQuery);
   }
 
   Future<void> removeHistory(SearchHistory history) async {
@@ -95,7 +129,7 @@ class SearchHistoryNotifier extends AsyncNotifier<SearchHistoryState> {
 
     if (currentState == null) return;
 
-    final repo = await ref.read(searchHistoryRepoProvider.future);
+    final repo = await ref.read(searchHistoryRepoProvider);
 
     final histories = await repo.removeHistory(history);
 
@@ -109,29 +143,15 @@ class SearchHistoryNotifier extends AsyncNotifier<SearchHistoryState> {
   }
 
   void filterHistories(String pattern) {
-    final currentState = state.value;
-
-    if (currentState == null) return;
-
-    final filteredHistories = currentState.histories
-        .where((e) => e.query.contains(pattern))
-        .toList();
-    state = AsyncData(
-      currentState.copyWith(
-        currentQuery: pattern,
-        filteredHistories: filteredHistories,
-      ),
-    );
+    _query = pattern;
+    final current = state;
+    if (!current.isLoading && current.hasValue) {
+      state = AsyncData(_filtered(current.requireValue.histories));
+    }
   }
 
   void resetFilter() {
-    final query = state.value?.currentQuery ?? '';
-
-    if (query.isEmpty) return;
-
-    state = const AsyncLoading();
-
-    filterHistories('');
+    if (_query.isNotEmpty) filterHistories('');
   }
 }
 

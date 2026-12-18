@@ -1,7 +1,9 @@
 // Dart imports:
+import 'dart:async';
 import 'dart:io';
 
 // Package imports:
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:test/test.dart';
 
@@ -14,14 +16,18 @@ import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_hive_object.dart
 import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_group_repository_factory_hive.dart';
 import 'package:boorusama/core/bookmarks/src/services/bookmark_storage_migration.dart';
 import 'package:boorusama/core/bookmarks/types.dart';
+import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/bulk_downloads/src/data/repo_io.dart';
 import 'package:boorusama/core/cache/hive_misc_data_store.dart';
 import 'package:boorusama/core/cache/hive_persistent_cache_store.dart';
+import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/debug/data.dart';
 import 'package:boorusama/core/groups/folder_tree.dart';
 import 'package:boorusama/core/hive/hive_adapters.dart';
 import 'package:boorusama/core/posts/post/types.dart';
-import 'package:boorusama/core/search/histories/src/data/repo_io.dart';
+import 'package:boorusama/core/search/histories/providers.dart';
+import 'package:boorusama/core/search/histories/src/types/search_history_repository.dart';
+import 'package:boorusama/core/search/histories/types.dart';
 import 'package:boorusama/core/search/selected_tags/types.dart';
 import 'package:boorusama/core/tags/favorites/src/data/favorite_tag_repository_factory_hive.dart';
 import 'package:boorusama/core/tags/local/src/data/repo_io.dart';
@@ -329,6 +335,63 @@ void main() {
     },
   );
 
+  test(
+    'a late SQLite opening closes once and cannot mutate restored history',
+    () async {
+      final factory = _DelayedHistoryFactory(
+        SqliteSearchHistoryRepositoryFactory(
+          fileSystem: _TestFileSystem((await root.createTemp()).path),
+          logger: AppLogger(),
+        ),
+      );
+      final scope = ProviderContainer(
+        overrides: [
+          searchHistoryRepositoryFactoryProvider.overrideWithValue(factory),
+        ],
+      );
+      final config = BooruConfig.defaultConfig(
+        booruType: BooruType.e621,
+        url: 'https://page.example',
+        customDownloadFileNameFormat: null,
+      ).auth;
+      final writer = scope.read(searchHistoryProvider.notifier);
+      final opening = scope.read(searchHistoryRepoProvider);
+      final pending = [
+        writer.clearHistories(),
+        writer.addHistory('obsolete', config),
+      ];
+      final old = await factory.first.future;
+      await old.addHistory(
+        'restored',
+        queryType: QueryType.simple,
+        booruTypeName: 'e621',
+        siteUrl: 'page.example',
+      );
+
+      scope.invalidate(searchHistoryRepoProvider);
+      await scope
+          .read(searchHistoryProvider.notifier)
+          .addHistory('new', config);
+      final current = await scope.read(searchHistoryRepoProvider);
+      factory.release.complete();
+      await opening;
+      await Future.wait(pending);
+
+      expect(factory.disposed, [old]);
+      await expectLater(old.getHistories(), throwsStateError);
+      final rows = await current.getHistories();
+      expect(
+        rows.map((entry) => (entry.query, entry.searchCount)),
+        unorderedEquals([('restored', 1), ('new', 1)]),
+      );
+      expect(scope.read(searchHistoryProvider).requireValue.histories, rows);
+      scope.dispose();
+      expect(factory.opened, hasLength(2));
+      expect(factory.disposed, factory.opened);
+      await expectLater(current.getHistories(), throwsStateError);
+    },
+  );
+
   test('SQLite feature factories create and dispose repositories', () async {
     final fileSystem = _TestFileSystem(root.path);
     final logger = AppLogger();
@@ -383,4 +446,31 @@ final class _TestFileSystem extends IoFileSystem {
 
   @override
   Future<String> getAppStoragePath() async => path;
+}
+
+final class _DelayedHistoryFactory implements SearchHistoryRepositoryFactory {
+  _DelayedHistoryFactory(this.delegate);
+
+  final SearchHistoryRepositoryFactory delegate;
+  final first = Completer<SearchHistoryRepository>();
+  final release = Completer<void>();
+  final opened = <SearchHistoryRepository>[];
+  final disposed = <SearchHistoryRepository>[];
+
+  @override
+  Future<SearchHistoryRepository> create() async {
+    final repository = await delegate.create();
+    opened.add(repository);
+    if (!first.isCompleted) {
+      first.complete(repository);
+      await release.future;
+    }
+    return repository;
+  }
+
+  @override
+  Future<void> dispose(SearchHistoryRepository repository) {
+    disposed.add(repository);
+    return delegate.dispose(repository);
+  }
 }

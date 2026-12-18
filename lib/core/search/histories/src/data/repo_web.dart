@@ -1,40 +1,16 @@
-// Package imports:
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-
 // Project imports:
 import '../../../../../foundation/database/indexed_db_store.dart';
-import '../../../../../foundation/data_mutation_coordinator.dart';
 import '../../../../../foundation/filesystem.dart';
 import '../../../../../foundation/loggers.dart';
 import '../../../selected_tags/types.dart';
 import '../types/search_history.dart';
 import '../types/search_history_repository.dart';
 import '../types/search_history_repository_factory.dart';
-import 'coordinated_search_history_repository.dart';
+import 'search_history_clock.dart';
 
 const kSearchHistoryDbName = 'search_history_db';
 const _kQueryTypeIndex = 'query_type';
 const _kUpdatedAtIndex = 'updated_at';
-
-final searchHistoryRepositoryFactoryProvider =
-    Provider<SearchHistoryRepositoryFactory>(
-      (_) => throw UnimplementedError(
-        'searchHistoryRepositoryFactoryProvider must be overridden',
-      ),
-      name: 'searchHistoryRepositoryFactoryProvider',
-    );
-
-final searchHistoryRepoProvider = FutureProvider<SearchHistoryRepository>(
-  (ref) async {
-    final factory = ref.watch(searchHistoryRepositoryFactoryProvider);
-    final repository = await factory.create();
-    ref.onDispose(() => factory.dispose(repository));
-    return CoordinatedSearchHistoryRepository(
-      repository,
-      ref.watch(dataMutationCoordinatorProvider),
-    );
-  },
-);
 
 final class IndexedDbSearchHistoryRepositoryFactory
     implements SearchHistoryRepositoryFactory {
@@ -62,6 +38,7 @@ Future<String> getSearchHistoryDbPath(AppFileSystem fs) async {
 
 class SearchHistoryRepositoryIndexedDb implements SearchHistoryRepository {
   late final IndexedDbStore _store;
+  final _clock = SearchHistoryClock();
 
   Future<void> initialize() async {
     _store = IndexedDbStore(
@@ -102,6 +79,7 @@ class SearchHistoryRepositoryIndexedDb implements SearchHistoryRepository {
   }) async {
     if (query.isEmpty) return getHistories();
 
+    final now = DateTime.fromMillisecondsSinceEpoch(_clock.nextMilliseconds());
     final existing = await _store.getByIndex(
       _kQueryTypeIndex,
       [query, queryType.name],
@@ -112,7 +90,9 @@ class SearchHistoryRepositoryIndexedDb implements SearchHistoryRepository {
       final updated = history
           .copyWith(
             searchCount: history.searchCount + 1,
-            updatedAt: DateTime.now().toUtc(),
+            updatedAt: now,
+            booruTypeName: booruTypeName,
+            siteUrl: siteUrl,
           )
           .toMap();
 
@@ -124,9 +104,12 @@ class SearchHistoryRepositoryIndexedDb implements SearchHistoryRepository {
         await _store.put(updated, key);
       }
     } else {
-      final newHistory = SearchHistory.now(
-        query,
-        queryType,
+      final newHistory = SearchHistory(
+        query: query,
+        queryType: queryType,
+        createdAt: now,
+        updatedAt: now,
+        searchCount: 1,
         booruTypeName: booruTypeName,
         siteUrl: siteUrl,
       ).toMap();

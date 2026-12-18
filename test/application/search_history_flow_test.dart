@@ -1,21 +1,30 @@
+// Dart imports:
+import 'dart:async';
+
 // Flutter imports:
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 // Package imports:
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:material_ui/material_ui.dart' show ListTile;
 import 'package:sqlite3/sqlite3.dart';
 
 // Project imports:
+import 'package:boorusama/core/configs/config/types.dart';
+import 'package:boorusama/core/navigation/app_navigation_shell.dart';
+import 'package:boorusama/core/search/histories/routes.dart';
 import 'package:boorusama/core/search/histories/src/data/repo_sqlite.dart';
 import 'package:boorusama/core/search/histories/src/widgets/full_history_view.dart';
 import 'package:boorusama/core/search/histories/src/widgets/search_history_section.dart';
+import 'package:boorusama/core/search/search/routes.dart';
 import 'package:boorusama/core/search/search/src/widgets/desktop_search_bar.dart';
 import 'package:boorusama/core/search/search/src/widgets/search_app_bar.dart';
 import 'package:boorusama/core/search/search/src/widgets/selected_tag_chip.dart';
+import 'package:boorusama/core/search/search/widgets.dart' show SearchPage;
 
 import 'support/app_flow_driver.dart';
 import 'support/app_flow_finders.dart';
@@ -24,6 +33,48 @@ import 'support/headless_app_harness.dart';
 import 'support/keyboard_flow_driver.dart' show kDesktopViewport;
 
 void main() {
+  for (final (width, scale) in [(320.0, 1.5), (960.0, 1.0)]) {
+    testWidgets(
+      'Cold direct search persists on the first route at ${width}dp',
+      (
+        tester,
+      ) async {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final db = _openHistoryDb();
+        final app = await _SearchHistoryApp.mount(
+          tester,
+          db: db,
+          viewport: Size(width, 720),
+        );
+        final ref =
+            tester.element(find.byType(AppNavigationShell)) as WidgetRef;
+        final profile = app.harness.booruBackend.config;
+        unawaited(goToSearchPage(ref, config: profile, tag: 'cat'));
+        await app.harness.pumpUntilFound(tester, find.byType(SearchPage));
+        await app.harness.settle(tester);
+        expect(app.postQueries, contains('cat'));
+        final entries = await SearchHistoryRepositorySqlite(db: db)
+            .getHistories();
+        expect(entries, hasLength(1));
+        expect(entries.single.query, contains('cat'));
+        expect(entries.single.searchCount, 1);
+        expect(entries.single.siteUrl, Uri.parse(profile.url).host);
+        expect(entries.single.booruTypeName, profile.auth.booruType.name);
+        await tester.binding.handlePopRoute();
+        await app.harness.settle(tester);
+        goToSearchHistoryPage(
+          tester.element(find.byType(AppNavigationShell)),
+          onTap: (_, _) {},
+        );
+        await app.harness.pumpUntilFound(tester, find.byType(FullHistoryView));
+        await app.harness.settle(tester);
+        expect(app.fullHistory(), ['cat']);
+        await app.closeFullHistory();
+      },
+    );
+  }
+
   testWidgets(
     'searching again from history restores the tag, repeats the request, '
     'and keeps a single entry at the top',

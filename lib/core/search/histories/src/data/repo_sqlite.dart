@@ -7,6 +7,7 @@ import '../../../../../foundation/database/utils.dart';
 import '../../../selected_tags/types.dart';
 import '../types/search_history.dart';
 import '../types/search_history_repository.dart';
+import 'search_history_clock.dart';
 
 const _kSearchHistoryVersion = 0;
 
@@ -17,6 +18,7 @@ class SearchHistoryRepositorySqlite
 
   @override
   final Database db;
+  final _clock = SearchHistoryClock();
 
   void close() => db.close();
 
@@ -82,7 +84,7 @@ class SearchHistoryRepositorySqlite
   }) {
     if (query.isEmpty) return getHistories();
 
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final now = _clock.nextMilliseconds();
 
     transaction(() {
       db.execute(
@@ -91,9 +93,11 @@ class SearchHistoryRepositorySqlite
         VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(query, type) DO UPDATE SET
           search_count = search_count + 1,
-          updated_at = ? 
+          updated_at = excluded.updated_at,
+          booru_type_name = excluded.booru_type_name,
+          site_url = excluded.site_url
         ''',
-        [query, now, now, 1, queryType.name, booruTypeName, siteUrl, now],
+        [query, now, now, 1, queryType.name, booruTypeName, siteUrl],
       );
     });
 

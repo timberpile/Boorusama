@@ -1,40 +1,17 @@
 // Package imports:
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' show join;
 
 // Project imports:
 import '../../../../../foundation/database/utils.dart';
-import '../../../../../foundation/data_mutation_coordinator.dart';
 import '../../../../../foundation/filesystem.dart';
 import '../../../../../foundation/loggers.dart';
 import '../types/search_history_repository.dart';
 import '../types/search_history_repository_factory.dart';
-import 'coordinated_search_history_repository.dart';
 import 'repo_empty.dart';
 import 'repo_sqlite.dart';
 
 const _kServiceName = 'Search History';
 const kSearchHistoryDbName = 'search_history.db';
-
-final searchHistoryRepositoryFactoryProvider =
-    Provider<SearchHistoryRepositoryFactory>(
-      (_) => throw UnimplementedError(
-        'searchHistoryRepositoryFactoryProvider must be overridden',
-      ),
-      name: 'searchHistoryRepositoryFactoryProvider',
-    );
-
-final searchHistoryRepoProvider = FutureProvider<SearchHistoryRepository>(
-  (ref) async {
-    final factory = ref.watch(searchHistoryRepositoryFactoryProvider);
-    final repository = await factory.create();
-    ref.onDispose(() => factory.dispose(repository));
-    return CoordinatedSearchHistoryRepository(
-      repository,
-      ref.watch(dataMutationCoordinatorProvider),
-    );
-  },
-);
 
 final class SqliteSearchHistoryRepositoryFactory
     implements SearchHistoryRepositoryFactory {

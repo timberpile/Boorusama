@@ -385,6 +385,7 @@ void main() {
     addTearDown(coordinator.dispose);
     final publicDio = Dio()..httpClientAdapter = public;
     addTearDown(publicDio.close);
+    final history = MemorySearchHistoryRepository();
     final harness = await HeadlessAppHarness.mount(
       tester,
       booruBackend: backend,
@@ -393,6 +394,7 @@ void main() {
           ? null
           : (app) => RepaintBoundary(key: captureKey, child: app),
       runtime: backend.createRuntime(
+        searchHistoryRepository: history,
         settings: Settings.defaultSettings.copyWith(
           themeMode: KurumiThemeMode.dark,
         ),
@@ -680,6 +682,11 @@ void main() {
 
     searchFor('expired');
     await harness.pumpUntilFound(tester, video('Title result'));
+    expect(
+      history.historiesForTest,
+      isEmpty,
+      reason: 'Subscription searches are site-local',
+    );
     expect(renewalCount, 1);
     expect(expiredReads, greaterThanOrEqualTo(2));
     searchFor('superseded');
