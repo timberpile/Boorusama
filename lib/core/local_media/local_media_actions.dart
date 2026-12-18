@@ -277,7 +277,7 @@ Future<void> _saveLocalMediaEdit(
           (name: name, category: categories[name] ?? 'general'),
       ],
       rating: rating ?? item.rating,
-      libraryGeneration: item.libraryGeneration,
+      original: item,
     );
     if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
       Navigator.of(context).pop();

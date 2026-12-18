@@ -495,22 +495,50 @@ class LocalMediaLibrary {
     LocalMediaReference reference, {
     required Iterable<LocalMediaTag> tags,
     required Rating rating,
-    int? libraryGeneration,
+    LocalMediaItem? original,
   }) => _mutate(() async {
-    if (libraryGeneration != null && libraryGeneration != _generation) return;
+    final row = _row(reference);
+    if (original != null &&
+        (original.libraryGeneration != _generation ||
+            original.reference != reference ||
+            original.id != row?['id'])) {
+      throw const LocalMediaUnsupported();
+    }
+    if (row == null) return;
     final normalized = {
       for (final tag in tags.map(normalizeLocalMediaTag))
         tag.name: tag.category,
     };
-    final row = _row(reference);
-    if (row == null) return;
     final id = row['id'] as int;
     _transaction(() {
       _db.execute(
         'UPDATE media SET rating = ?, metadata_revision = metadata_revision + 1 WHERE id = ?',
-        [rating.name, id],
+        [rating == original?.rating ? row['rating'] : rating.name, id],
       );
-      _replaceTags(id, normalized);
+      if (original == null) {
+        _replaceTags(id, normalized);
+        return;
+      }
+      // The editor may have stayed open while enrichment added tags. Apply
+      // only its changes and keep any category already resolved for a new tag.
+      final before = {for (final tag in original.tags) tag.name};
+      for (final name in before) {
+        if (!normalized.containsKey(name)) {
+          _db.execute('DELETE FROM media_tag WHERE media_id = ? AND name = ?', [
+            id,
+            name,
+          ]);
+        }
+      }
+      for (final entry in normalized.entries) {
+        if (!before.contains(entry.key)) {
+          _db.execute('INSERT OR IGNORE INTO media_tag VALUES (?, ?, ?)', [
+            id,
+            entry.key,
+            entry.value,
+          ]);
+        }
+      }
     });
     _changes.add(reference);
   });

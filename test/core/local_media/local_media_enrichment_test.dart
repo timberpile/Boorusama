@@ -17,6 +17,8 @@ import 'package:boorusama/core/posts/cross_profile_lookup/iqdb_lookup.dart';
 import 'package:boorusama/core/posts/cross_profile_lookup/lookup_preferences.dart';
 import 'package:boorusama/core/posts/cross_profile_lookup/providers.dart';
 import 'package:boorusama/core/posts/cross_profile_lookup/types.dart';
+import 'package:boorusama/core/posts/image_text_editor/caption_source.dart';
+import 'package:boorusama/core/posts/links/boorusama_post_link.dart';
 import 'package:boorusama/core/posts/post/providers.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/posts/rating/types.dart';
@@ -412,6 +414,76 @@ void main() {
     expect(hits, 2);
     expect(library.find(reference)!.tags.single.name, 'shared');
   });
+
+  test(
+    'Remix keeps the original link and edited metadata after automatic lookup',
+    () async {
+      final link = BoorusamaPostLink.parse(
+        'boorusama://post/open?v=1&engine=sankaku&site=https%3A%2F%2Fchan.sankakucomplex.com&key=id%3AaB9_Z-x',
+      );
+      final sourceMd5 = md5.convert([1, 2, 3]).toString();
+      await library.import(
+        Stream.value(bytes),
+        inspect: (_, _) async => (width: 1, height: 1, durationMs: null),
+        cancellation: LocalMediaCancellation(),
+        budget: LocalMediaImportBudget(),
+        editorMade: true,
+        originalPost: link,
+        sourceMd5: sourceMd5,
+        tags: const [(name: 'remove', category: 'general')],
+      );
+      final opened = library.find(reference)!;
+      const artist = (name: 'artist_name', category: 'artist');
+      const character = (name: 'hero', category: 'character');
+      const manual = (name: 'manual', category: 'general');
+      final container = setup(
+        (profile, _, {required page, required cancellation}) async =>
+            matchPage(profile, page, [
+              remote(profile, 42, Rating.sensitive, [artist, character]),
+            ]),
+        profiles: [first],
+      );
+      final service = container.read(localMediaEnrichmentServiceProvider);
+      final lookup = await service.enrich(
+        library,
+        opened,
+        profiles: [first],
+        cancelled: () => false,
+        automatic: true,
+      );
+      expect(lookup.result, LocalMediaEnrichmentResult.updated);
+      await library.edit(
+        reference,
+        original: opened,
+        tags: const [manual, (name: 'hero', category: 'general')],
+        rating: opened.rating,
+      );
+
+      final copy = await saveCaptionCopy(
+        library: library,
+        source: LocalCaptionSource(opened).capture(library),
+        sourceMd5: opened.md5,
+        encoded: Uint8List.fromList([...bytes, 1]),
+        outputFormat: LocalMediaFormat.png,
+        probe: opened.probe,
+        cancellation: LocalMediaCancellation(),
+      );
+      await library.close();
+      library = await LocalMediaLibrary.open(directory);
+      final edited = library.find(reference)!;
+      final saved = library.find(copy.reference)!;
+      for (final item in [edited, saved]) {
+        expect(item.tags, [artist, character, manual]);
+        expect(item.rating, Rating.sensitive);
+        expect(item.source, 'https://example.com/source');
+        expect(library.originalPost(item), link);
+      }
+      expect(edited.sourceMd5, sourceMd5);
+      expect(saved.sourceMd5, opened.md5);
+      expect(library.exactMatches(edited.id).single.postId, '42');
+      expect(library.exactMatches(saved.id), isEmpty);
+    },
+  );
 
   test(
     'manual partial results apply visible tags and preserve local fields',

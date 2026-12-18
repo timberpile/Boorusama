@@ -724,6 +724,69 @@ void main() {
     },
   );
 
+  test(
+    'editor changes only submitted differences after queued enrichment',
+    () async {
+      const old = (name: 'remove', category: 'general');
+      const extra = (name: 'keep', category: 'artist');
+      const discovered = (name: 'both', category: 'character');
+      await import(tags: [old]);
+      final opened = library.find(reference)!;
+      final lookup = library.applyEnrichment(
+        opened,
+        () => (
+          tags: [extra, discovered],
+          rating: Rating.sensitive,
+          source: 'source',
+          matches: {},
+        ),
+      );
+      final save = library.edit(
+        reference,
+        original: opened,
+        tags: [(name: 'Both', category: 'general')],
+        rating: Rating.general,
+      );
+      expect(await lookup, LocalMediaEnrichmentResult.updated);
+      await save;
+      await reopen();
+      final updated = library.find(reference)!;
+      expect(updated.tags, [discovered, extra]);
+      expect(updated.rating, Rating.general);
+      expect(updated.source, 'source');
+      expect(updated.metadataRevision, 1);
+      expect(managed().readAsBytesSync(), png);
+    },
+  );
+
+  test('stale editor cannot overwrite reimported or replaced media', () async {
+    await import();
+    final opened = library.find(reference)!;
+    await library.delete(reference);
+    const personal = (name: 'personal', category: 'meta');
+    await import(tags: [personal]);
+    final reimported = library.find(reference)!;
+    expect(reimported.id, isNot(opened.id));
+    for (final stale in [opened, reimported]) {
+      if (stale == reimported) library.notifyBackupRestore(replaced: true);
+      await expectLater(
+        library.edit(
+          reference,
+          original: stale,
+          tags: const [],
+          rating: Rating.general,
+        ),
+        throwsA(isA<LocalMediaUnsupported>()),
+      );
+    }
+    await reopen();
+    final updated = library.find(reference)!;
+    expect(updated.tags, [personal]);
+    expect(updated.rating, Rating.unknown);
+    expect(updated.metadataRevision, 0);
+    expect(managed().readAsBytesSync(), png);
+  });
+
   test('reimport repairs same-size damage without metadata loss', () async {
     await import(tags: [(name: 'keep', category: 'general')]);
     final changed = Uint8List.fromList(png)..[15] = 99;
