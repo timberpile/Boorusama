@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:boorusama/core/boorus/booru/types.dart';
+import 'package:boorusama/core/content/content_access.dart';
 import 'package:boorusama/core/posts/listing/src/providers/cached_grid_gif.dart';
 import 'package:boorusama/core/posts/listing/types.dart';
 import 'package:boorusama/core/images/types.dart';
@@ -103,6 +105,69 @@ void main() {
     final owned = await reading;
     expect(owned, isNotNull);
     expect(isCompleteGridGif(owned!), isTrue);
+  });
+
+  test(
+    'rechecks the cache but reuses only identical validated bytes',
+    () async {
+      final key = cache.generateCacheKey(url);
+      final animation = largeGridGif(frameCount: 80, minimumBytes: 0);
+      await cache.saveFile(key, animation);
+      final first = await readCachedGridGif(cache, url);
+      expect(first, isNotNull);
+      expect(await readCachedGridGif(cache, url), same(first));
+      expect(() => first![0] = 0, throwsUnsupportedError);
+      expect(await readCachedGridGif(cache, url, originalSize: 1), isNull);
+      await cache.clearCache(key);
+      expect(await readCachedGridGif(cache, url), isNull);
+      await cache.saveFile(key, animation);
+      final restored = await readCachedGridGif(cache, url);
+      expect(restored, isNotNull);
+      expect(restored, isNot(same(first)));
+      final corrupt = largeGridGif(
+        frameCount: 80,
+        minimumBytes: 0,
+        corruptLastFrame: true,
+      );
+      expect(corrupt.length, animation.length);
+      expect(isCompleteGridGif(corrupt), isTrue);
+      await cache.clearCache(key);
+      await cache.saveFile(key, corrupt);
+      expect(await readCachedGridGif(cache, url), isNull);
+    },
+  );
+
+  test('mutable upstream bytes cannot change a proven GIF', () async {
+    final input = largeGridGif(frameCount: 3, minimumBytes: 0);
+    final manager = _PendingCacheRead()..bytes.complete(input);
+    final first = await readCachedGridGif(manager, url);
+    expect(first, isNotNull);
+    input[0] = 0;
+    expect(first![0], 0x47);
+    expect(await readCachedGridGif(manager, url), isNull);
+  });
+
+  test('proofs stay within the same manager and access epoch', () async {
+    final input = largeGridGif(frameCount: 3, minimumBytes: 0);
+    final firstCache = _PendingCacheRead()..bytes.complete(input);
+    final secondCache = _PendingCacheRead()..bytes.complete(input);
+    ContentAccessKey access(int epoch) => ContentAccessKey(
+      engine: BooruType.danbooru,
+      siteNamespace: 'cached-gif.test',
+      authEpoch: epoch,
+      policyEpoch: 0,
+    );
+    final first = await readCachedGridGif(firstCache, url, access: access(1));
+    expect(first, isNotNull);
+    expect(
+      await readCachedGridGif(firstCache, url, access: access(1)),
+      same(first),
+    );
+    for (final (manager, epoch) in [(firstCache, 2), (secondCache, 1)]) {
+      final next = await readCachedGridGif(manager, url, access: access(epoch));
+      expect(next, isNotNull);
+      expect(next, isNot(same(first)));
+    }
   });
 
   test('uncommitted partial writes are never eligible', () async {
@@ -274,7 +339,7 @@ class _PendingCacheRead implements ImageCacheManager {
   final bytes = Completer<Uint8List?>();
   @override
   Future<Uint8List?> getCachedFileBytes(String key, {Duration? maxAge}) {
-    started.complete();
+    if (!started.isCompleted) started.complete();
     return bytes.future;
   }
 

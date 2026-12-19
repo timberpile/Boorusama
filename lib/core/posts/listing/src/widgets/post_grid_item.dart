@@ -247,6 +247,7 @@ class PostGridItem extends ConsumerWidget {
         final originalSize = post.fileSize > 0 ? post.fileSize : null;
         final probe = cacheProbe = (
           manager: manager,
+          access: access.key,
           url: request.url,
           originalSize: candidate.url == originalUrl ? originalSize : null,
         );
@@ -273,6 +274,7 @@ class PostGridItem extends ConsumerWidget {
                 .watch(
                   cachedGridGifProvider((
                     manager: manager,
+                    access: access.key,
                     url: originalRequest.url,
                     originalSize: originalSize,
                   )),

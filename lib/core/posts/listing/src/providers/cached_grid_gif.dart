@@ -2,16 +2,26 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:cache_manager/cache_manager.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../../content/content_access.dart';
 
 // Yield between bounded batches so long cached animations remain eligible
 // without monopolizing the event queue while validation is pending.
 const _gridGifValidationBatchFrames = 16;
 
+// Never keep media alive for validation. A visible image or Flutter's image
+// cache may still own the immutable bytes when the Timeline becomes current.
+final _verified =
+    Expando<Map<(String, ContentAccessKey?), WeakReference<Uint8List>>>();
+const _maxRecentGifs = 32;
+
 typedef CachedGridGifRequest = ({
   ImageCacheManager manager,
   String url,
   int? originalSize,
+  ContentAccessKey? access,
 });
 
 final cachedGridGifProvider = FutureProvider.autoDispose
@@ -22,6 +32,7 @@ final cachedGridGifProvider = FutureProvider.autoDispose
         request.manager,
         request.url,
         originalSize: request.originalSize,
+        access: request.access,
         isCancelled: () => cancelled,
       );
     });
@@ -32,20 +43,34 @@ Future<Uint8List?> readCachedGridGif(
   ImageCacheManager manager,
   String url, {
   int? originalSize,
+  ContentAccessKey? access,
   bool Function()? isCancelled,
 }) async {
   bool cancelled() => isCancelled?.call() ?? false;
   try {
     if (cancelled()) return null;
-    final bytes = await manager.getCachedFileBytes(
-      manager.generateCacheKey(url),
-    );
-    if (cancelled() ||
-        bytes == null ||
-        (originalSize != null && bytes.length != originalSize) ||
-        !isCompleteGridGif(bytes)) {
+    final key = manager.generateCacheKey(url);
+    final cached = await manager.getCachedFileBytes(key);
+    if (cancelled()) return null;
+    final recent = _verified[manager] ??= {};
+    final scope = (key, access);
+    if (cached == null) {
+      recent.remove(scope);
       return null;
     }
+    if (originalSize != null && cached.length != originalSize) return null;
+    if (!isCompleteGridGif(cached)) return null;
+
+    // A cached buffer can be shared and mutable. Only a private snapshot
+    // can serve as evidence that these exact bytes passed every frame.
+    final bytes = Uint8List.fromList(cached).asUnmodifiableView();
+    final previous = recent[scope]?.target;
+    if (previous != null &&
+        previous.length == bytes.length &&
+        await _sameBytes(previous, bytes, cancelled)) {
+      return cancelled() ? null : previous;
+    }
+    if (cancelled()) return null;
     final codec = await ui.instantiateImageCodec(
       bytes,
       targetWidth: 1,
@@ -67,10 +92,42 @@ Future<Uint8List?> readCachedGridGif(
     } finally {
       codec.dispose();
     }
-    return cancelled() ? null : bytes;
+    if (cancelled()) return null;
+    recent.remove(scope);
+    if (recent.length >= _maxRecentGifs) recent.remove(recent.keys.first);
+    recent[scope] = WeakReference(bytes);
+    return bytes;
   } on Object {
     return null;
   }
+}
+
+// Both private copies are aligned. Compare complete words, then the tail.
+// Yield between bounded chunks so route changes can cancel a large probe.
+Future<bool> _sameBytes(
+  Uint8List a,
+  Uint8List b,
+  bool Function() cancelled,
+) async {
+  const chunk = 256 * 1024;
+  final end = a.length - a.length % 4;
+  for (var start = 0; start < end; start += chunk) {
+    if (start > 0) {
+      await Future<void>(() {});
+      if (cancelled()) return false;
+    }
+    final stop = (start + chunk).clamp(0, end);
+    if (!listEquals(
+      Uint32List.sublistView(a, start, stop),
+      Uint32List.sublistView(b, start, stop),
+    )) {
+      return false;
+    }
+  }
+  return listEquals(
+    Uint8List.sublistView(a, end),
+    Uint8List.sublistView(b, end),
+  );
 }
 
 /// Validate GIF block structure and the final trailer; decoding is separate.

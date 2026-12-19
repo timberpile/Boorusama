@@ -561,7 +561,24 @@ void main() {
             );
             final adapter = _RecordingGridImageAdapter();
             final dio = Dio()..httpClientAdapter = adapter;
-            final bytes = largeGridGif(frameCount: 2);
+            final revisit = cacheState == 'valid' && autoplay;
+            if (revisit) {
+              tester.view.devicePixelRatio = 1;
+              tester.view.physicalSize = danbooru
+                  ? const Size(1024, 768)
+                  : const Size(320, 640);
+              tester.platformDispatcher.textScaleFactorTestValue = knownSize
+                  ? 2
+                  : 1;
+              addTearDown(tester.view.reset);
+              addTearDown(
+                tester.platformDispatcher.clearTextScaleFactorTestValue,
+              );
+            }
+            final bytes = largeGridGif(
+              frameCount: revisit ? 6 : 2,
+              distinctFrames: revisit,
+            );
             const original = 'https://grid-cache.test/original.gif';
             const thumbnail = 'https://grid-cache.test/thumb.png';
             const sample = 'https://grid-cache.test/sample.gif';
@@ -653,6 +670,7 @@ void main() {
               );
               final request = (
                 manager: cache as ImageCacheManager,
+                access: null,
                 url: selected,
                 originalSize: knownSize ? bytes.length : null,
               );
@@ -692,6 +710,38 @@ void main() {
                 );
                 expect(playback, findsOneWidget);
                 expect(tester.getSize(playback), const Size.square(160));
+                if (revisit) {
+                  final grid = find.byType(PostGridItem);
+                  final navigator = Navigator.of(tester.element(grid));
+                  navigator.push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const Scaffold(body: Text('Viewer')),
+                    ),
+                  );
+                  await tester.pumpAndSettle();
+                  expect(
+                    container.exists(cachedGridGifProvider(request)),
+                    isFalse,
+                  );
+                  navigator.pop();
+                  await tester.pump();
+                  await waitForPixel(tester, [0, 0, 0, 255], within: grid);
+                  await waitForPixel(tester, [
+                    255,
+                    255,
+                    255,
+                    255,
+                  ], within: grid);
+                  await tester.pumpAndSettle();
+                  expect(tester.getSize(playback), const Size.square(160));
+                  expect(
+                    tester
+                        .widget<BooruRawImage>(find.byType(BooruRawImage))
+                        .cachedImageBytes,
+                    same(image.cachedImageBytes),
+                  );
+                  expect(adapter.requests, isEmpty);
+                }
                 await cache.clearCache(
                   cache.generateCacheKey(
                     originalFallback ? original : selected,
@@ -1040,6 +1090,7 @@ void main() {
             if (reported == null || reported > maxAutoplayGridGifBytes) {
               final request = (
                 manager: cache as ImageCacheManager,
+                access: null,
                 url: candidate,
                 originalSize: candidate == original ? reported : null,
               );
