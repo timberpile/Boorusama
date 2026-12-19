@@ -17,16 +17,20 @@ import '../../search/following_topics/following_topic_test_utils.dart';
 const _button = ValueKey('timeline-blacklist-button');
 
 void main() {
-  for (final scale in [1.0, 2.0]) {
+  for (final (size, scale) in [
+    (const Size(320, 640), 1.0),
+    (const Size(320, 640), 2.0),
+    (const Size(1024, 768), 1.0),
+  ]) {
     testWidgets(
-      'real popup toggles live normalized rules at $scale text with keyboard',
+      'real popup toggles rules at $size and $scale text with keyboard',
       (tester) async {
-        tester.view.physicalSize = const Size(320, 640);
+        tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
         final page = _PopupHarness();
-        await page.pump(tester, scale: scale, keyboard: 220);
+        await page.pump(tester, size: size, scale: scale, keyboard: 220);
         await page.controller.setBlacklistedTags({'CaT', 'dog'});
         await tester.pumpAndSettle();
         expect(page.controller.items, isEmpty);
@@ -55,6 +59,7 @@ void main() {
           find.text(strings.blacklisted_tags.disable_all),
         );
         expect(page.controller.items, hasLength(1));
+        expect(page.matchedPosts, 1);
         expect(tester.takeException(), isNull);
         await page.close(tester);
       },
@@ -138,6 +143,7 @@ class _PopupHarness {
   late PostGridController<Post> controller;
   var otherSource = false;
   var mounted = true;
+  var matchedPosts = 0;
 
   void createController() {
     controller = PostGridController<Post>(
@@ -155,8 +161,10 @@ class _PopupHarness {
       blacklistedTagsFetcher: () async => {},
       // Exercise real matching with a controlled computation scheduler. Native
       // isolate ordering is covered separately by controller tests.
-      blacklistCounter: (posts, rules) async =>
-          countPostBlacklistMatches(posts, rules),
+      blacklistCounter: (posts, rules) async {
+        matchedPosts += posts.length;
+        return countPostBlacklistMatches(posts, rules);
+      },
       mountedChecker: () => mounted,
       duplicateTracker: PostDuplicateTracker<Post>(),
       onError: (_) {},
@@ -165,6 +173,7 @@ class _PopupHarness {
 
   Future<void> pump(
     WidgetTester tester, {
+    Size size = const Size(320, 640),
     double scale = 1,
     double keyboard = 0,
   }) async {
@@ -173,7 +182,7 @@ class _PopupHarness {
       tester,
       MediaQuery(
         data: MediaQueryData(
-          size: const Size(320, 640),
+          size: size,
           textScaler: TextScaler.linear(scale),
           viewInsets: EdgeInsets.only(bottom: keyboard),
         ),

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:boorusama/core/boorus/booru/types.dart';
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
 import 'package:boorusama/core/posts/listing/providers.dart';
 import 'package:boorusama/core/posts/listing/widgets.dart';
 import 'package:boorusama/core/posts/listing/src/types/active_blacklist_count.dart';
@@ -11,6 +12,319 @@ import 'package:foundation/foundation.dart';
 import '../../../support/fakes/test_post.dart';
 
 void main() {
+  for (final holdUrls in [false, true]) {
+    test(
+      'append shares matching while waiting on ${holdUrls ? 'URLs' : 'matches'}',
+      () async {
+        final start = Completer<void>();
+        final release = Completer<void>();
+        var urlReads = 0;
+        final batches = <List<int>>[];
+        final controller = PostGridController<Post>(
+          fetcher: (page) => TaskEither.right(
+            PostResult<Post>(
+              posts: [
+                TestPost(id: page, tags: const {'cat'}),
+                TestPost(
+                  id: page + 2,
+                  originalImageUrl: 'https://a.example/$page.jpg',
+                ),
+              ],
+              total: 4,
+            ),
+          ),
+          blacklistedTagsFetcher: () async => {'cat'},
+          blacklistedUrlsFetcher: () async {
+            if (++urlReads == 2 && holdUrls) {
+              start.complete();
+              await release.future;
+              return {};
+            }
+            return urlReads > 1 ? {'https://a.example/2.jpg'} : {};
+          },
+          blacklistCounter: (posts, rules) async {
+            batches.add([for (final post in posts) post.identity.$3]);
+            if (!holdUrls && batches.length == 2) {
+              start.complete();
+              await release.future;
+            }
+            return countPostBlacklistMatches(posts, rules);
+          },
+          mountedChecker: () => true,
+          duplicateTracker: PostDuplicateTracker<Post>(),
+          onError: fail,
+        );
+        addTearDown(controller.dispose);
+        await controller.refresh();
+        final append = controller.fetchMore(immediately: true);
+        await start.future;
+        final off = controller.disableTag('cat');
+        final on = controller.enableTag('cat');
+        if (holdUrls) await on;
+        release.complete();
+        await Future.wait([off, on, append]);
+        expect(batches, [
+          [1, 3],
+          [2, 4],
+        ]);
+        expect(controller.activeFilters.value, {'cat': true});
+        expect(controller.items.map((post) => post.id), [3]);
+        expect(controller.tagCounts.value['cat'], hasLength(2));
+        expect(urlReads, holdUrls ? 3 : 2);
+      },
+    );
+  }
+
+  test('a shared matching failure can be retried', () async {
+    final start = Completer<void>();
+    final release = Completer<void>();
+    var calls = 0;
+    final controller = _controller(
+      [
+        _post('a.example', {'cat'}),
+      ],
+      counter: (posts, rules) async {
+        if (++calls == 1) {
+          start.complete();
+          await release.future;
+          throw StateError('failed matching');
+        }
+        return countPostBlacklistMatches(posts, rules);
+      },
+    );
+    await controller.refresh();
+    final first = controller.setBlacklistedTags({'cat'});
+    await start.future;
+    final toggle = controller.disableTag('cat');
+    final failure = expectLater(Future.wait([first, toggle]), throwsStateError);
+    release.complete();
+    await failure;
+    expect(calls, 1);
+    await controller.enableTag('cat');
+    expect(calls, 2);
+    expect(controller.items, isEmpty);
+    expect(controller.tagCounts.value['cat'], hasLength(1));
+  });
+
+  test('changed tags revoke in-flight matches of the same length', () async {
+    final start = Completer<void>();
+    final release = Completer<void>();
+    final tags = {'cat'};
+    var calls = 0;
+    final controller = _controller(
+      [_post('a.example', tags)],
+      counter: (posts, rules) async {
+        if (++calls == 1) {
+          start.complete();
+          await release.future;
+        }
+        return countPostBlacklistMatches(posts, rules);
+      },
+    );
+    await controller.refresh();
+    final first = controller.setBlacklistedTags({'cat', 'dog'});
+    await start.future;
+    tags
+      ..clear()
+      ..add('dog');
+    await controller.disableTag('cat');
+    release.complete();
+    await first;
+    await controller.enableTag('cat');
+    expect(calls, 2);
+    expect(controller.tagCounts.value.keys, ['dog']);
+    expect(controller.items, isEmpty);
+  });
+
+  test(
+    'disposal prevents pending matches from reading URLs or publishing',
+    () async {
+      final start = Completer<void>();
+      final release = Completer<void>();
+      var reads = 0;
+      final controller = PostGridController<Post>(
+        fetcher: (_) => TaskEither.right(
+          testPostResult([
+            TestPost(id: 1, tags: const {'cat'}),
+          ]),
+        ),
+        blacklistedTagsFetcher: () async => {'cat'},
+        blacklistedUrlsFetcher: () async {
+          reads++;
+          return {};
+        },
+        blacklistCounter: (posts, rules) async {
+          start.complete();
+          await release.future;
+          return countPostBlacklistMatches(posts, rules);
+        },
+        mountedChecker: () => true,
+        duplicateTracker: PostDuplicateTracker<Post>(),
+        onError: fail,
+      );
+      final first = controller.refresh();
+      await start.future;
+      controller.dispose();
+      release.complete();
+      await first;
+      expect(reads, 0);
+      expect(controller.tagCounts.value, isEmpty);
+    },
+  );
+
+  for (final (queued, replaceQuery, failFirst) in [
+    (0, false, false),
+    (0, true, false),
+    (1, false, false),
+    (1, true, false),
+    (2, false, false),
+    (2, false, true),
+  ]) {
+    test(
+      'newer visibility survives refresh unless replacing query=$replaceQuery '
+      '(queued=$queued, stale error=$failFirst)',
+      () async {
+        final start = Completer<void>();
+        final release = Completer<void>();
+        var page = 0;
+        final batches = <List<int>>[];
+        final controller = PostGridController<Post>(
+          fetcher: (_) => TaskEither(() async {
+            if (++page == 2) {
+              start.complete();
+              await release.future;
+              if (failFirst) throw StateError('Superseded fetch failed');
+            }
+            return Either.of(
+              testPostResult([
+                TestPost(id: page, tags: const {'cat'}),
+              ]),
+            );
+          }),
+          blacklistedTagsFetcher: () async => {'cat'},
+          blacklistCounter: (posts, rules) async {
+            batches.add([for (final post in posts) post.identity.$3]);
+            return countPostBlacklistMatches(posts, rules);
+          },
+          mountedChecker: () => true,
+          duplicateTracker: PostDuplicateTracker<Post>(),
+          onError: fail,
+        );
+        addTearDown(controller.dispose);
+        await controller.refresh();
+        Future<void> request() => replaceQuery
+            ? controller.replaceQuery(
+                filter: const PostMediaFilter(),
+                retainedFilter: const PostMediaFilter(),
+              )
+            : controller.refresh();
+        final refresh = queued == 0 ? request() : controller.refresh();
+        await start.future;
+        final pending = [refresh, if (queued > 0) request()];
+        await controller.disableTag('cat');
+        // A later request joins the same queued pass after the choice.
+        if (queued > 1) pending.add(request());
+        release.complete();
+        await Future.wait(pending);
+        final replacement = queued == 0 ? 2 : 3;
+        expect(page, replacement);
+        expect(batches, [
+          [1],
+          [replacement],
+        ]);
+        expect(controller.activeFilters.value, {'cat': replaceQuery});
+        expect(controller.items.map((post) => post.id), [
+          if (!replaceQuery) replacement,
+        ]);
+        expect(controller.tagCounts.value['cat']!.single.$3, replacement);
+      },
+    );
+  }
+
+  for (final enabled in [false, true]) {
+    test('only new posts need matching with rules enabled=$enabled', () async {
+      final batches = <List<int>>[];
+      var hiddenUrls = <String>{};
+      var replaced = false;
+      final controller = PostGridController<Post>(
+        fetcher: (page) => TaskEither.right(
+          PostResult<Post>(
+            posts: [
+              if (page > 1) TestPost(id: 1),
+              for (final id in [page * 2 - 1, page * 2])
+                TestPost(
+                  id: id,
+                  originalImageUrl: 'https://a.example/$id.jpg',
+                  tags: {if (id.isOdd && !replaced) 'cat' else 'dog'},
+                ),
+            ],
+            total: 6,
+          ),
+        ),
+        blacklistedTagsFetcher: () async => {if (enabled) 'cat'},
+        blacklistedUrlsFetcher: () async => hiddenUrls,
+        blacklistCounter: (posts, rules) async {
+          batches.add([for (final post in posts) post.identity.$3]);
+          return countPostBlacklistMatches(posts, rules);
+        },
+        mountedChecker: () => true,
+        duplicateTracker: PostDuplicateTracker<Post>(),
+        onError: fail,
+      );
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      final first = controller.tagCounts.value;
+      await controller.fetchMore(immediately: true);
+      await controller.fetchMore(immediately: true);
+      expect(controller.visibleCount, enabled ? 3 : 6);
+      if (!enabled) {
+        expect(batches, isEmpty);
+        return;
+      }
+      expect(first['cat'], hasLength(1));
+      expect(controller.tagCounts.value['cat'], hasLength(3));
+      hiddenUrls = {'https://a.example/2.jpg'};
+      await controller.disableTag('cat');
+      expect(controller.visibleCount, 5);
+      await controller.enableTag('cat');
+      expect(controller.items.map((post) => post.id), [4, 6]);
+      expect(batches, [
+        [1, 2],
+        [3, 4],
+        [5, 6],
+      ]);
+
+      hiddenUrls = {};
+      await controller.setBlacklistedTags({'dog'});
+      expect(batches.last, [1, 2, 3, 4, 5, 6]);
+      expect(controller.items.map((post) => post.id), [1, 3, 5]);
+      replaced = true;
+      await controller.refresh();
+      expect(batches.last, [1, 2]);
+      expect(controller.items, isEmpty);
+      expect(controller.tagCounts.value['dog'], hasLength(2));
+    });
+  }
+
+  test(
+    'a changed tag set invalidates previously counted matches',
+    () async {
+      final tags = {'cat'};
+      final controller = _controller(
+        [_post('a.example', tags)],
+        tags: () async => {'cat', 'dog'},
+      );
+      await controller.refresh();
+      expect(controller.items, isEmpty);
+      tags
+        ..clear()
+        ..add('dog');
+      await controller.disableTag('cat');
+      expect(controller.items, isEmpty);
+      expect(controller.tagCounts.value.keys, ['dog']);
+    },
+  );
+
   test(
     'removal revokes a pending count snapshot before it can restore posts',
     () async {

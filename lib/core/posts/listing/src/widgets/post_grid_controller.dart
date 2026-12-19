@@ -28,6 +28,7 @@ const _kJumpStep = 1;
 typedef ItemFetcher<T extends Post> = Future<PostResult<T>> Function(int page);
 typedef ItemRefresher<T extends Post> = Future<PostResult<T>> Function();
 typedef HiddenData = ({String name, int count, bool active});
+typedef _BlacklistCounts = Map<String, Set<PostBlacklistIdentity>>;
 typedef PostGridFetcher<T extends Post> = PostsOrErrorCore<T> Function(
   int page,
 );
@@ -83,8 +84,13 @@ class PostGridController<T extends Post> extends ChangeNotifier
   final int? initialPage;
   var _initialPagePending = true;
   final PostBlacklistCounter? blacklistCounter;
+  // Share matching even before the latest filter can publish tagCounts.
+  // Post fields are final but the tag set may be mutable.
+  final _countedPosts = <({Post post, List<String> tags})>[];
+  Future<_BlacklistCounts>? _matches;
   var _blacklistGeneration = 0;
   var _rulesRevision = 0;
+  var _visibilityRevision = 0;
 
   final PostGridFetcher<T> fetcher;
   final grouping = TimelinePostGrouping();
@@ -139,6 +145,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
   var _pendingMaintainPage = false;
   var _pendingPreserveSelection = false;
   var _pendingInvalidateSource = false;
+  var _pendingVisibilityRevision = 0;
   var _disposed = false;
   final _queuedRefreshWaiters = <Completer<void>>[];
   var _requestGeneration = 0;
@@ -273,7 +280,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
         )
         .where((rule) => rule.isNotEmpty)
         .toList();
-    blacklistedTags = _cachedParsedTags.map((rule) => rule.rawString).toSet();
+    final rules = _cachedParsedTags.map((rule) => rule.rawString).toSet();
+    if (!setEquals(blacklistedTags, rules)) _resetMatches();
+    blacklistedTags = rules;
     activeFilters.value = {
       for (final key in blacklistedTags!)
         key: activeFilters.value[key] ?? initialFilterSelection[key] ?? true,
@@ -301,6 +310,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
 
   Future<void> enableTag(String tag) async {
     if (_disposed || !mountedChecker()) return;
+    _visibilityRevision++;
     final data = {...activeFilters.value};
     data[tag] = true;
     activeFilters.value = data;
@@ -309,6 +319,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
 
   Future<void> disableTag(String tag) async {
     if (_disposed || !mountedChecker()) return;
+    _visibilityRevision++;
     final data = {...activeFilters.value};
     data[tag] = false;
     activeFilters.value = data;
@@ -317,6 +328,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
 
   Future<void> enableAllTags() async {
     if (_disposed || !mountedChecker()) return;
+    _visibilityRevision++;
     activeFilters.value = activeFilters.value.map(
       (key, value) => MapEntry(key, true),
     );
@@ -325,6 +337,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
 
   Future<void> disableAllTags() async {
     if (_disposed || !mountedChecker()) return;
+    _visibilityRevision++;
     activeFilters.value = activeFilters.value.map(
       (key, value) => MapEntry(key, false),
     );
@@ -348,12 +361,60 @@ class PostGridController<T extends Post> extends ChangeNotifier
     return _cachedParsedTags;
   }
 
+  int _unchangedPrefix(List<T> posts) {
+    if (_countedPosts.length > posts.length) return 0;
+    for (var i = 0; i < _countedPosts.length; i++) {
+      final previous = _countedPosts[i];
+      final post = posts[i];
+      if (!identical(post, previous.post) ||
+          post.tags.length != previous.tags.length ||
+          !post.tags.containsAll(previous.tags)) {
+        return 0;
+      }
+    }
+    return _countedPosts.length;
+  }
+
+  void _resetMatches() {
+    _matches = null;
+    _countedPosts.clear();
+  }
+
+  Future<_BlacklistCounts> _matchesFor(List<T> posts) {
+    if (_cachedParsedTags.isEmpty) return Future.value({});
+    final previous = _matches;
+    final prefix = _unchangedPrefix(posts);
+    if (previous != null &&
+        prefix == posts.length &&
+        prefix == _countedPosts.length) {
+      return previous;
+    }
+
+    final pending = posts.skip(prefix);
+    if (prefix == 0) _countedPosts.clear();
+    for (final post in pending) {
+      _countedPosts.add((post: post, tags: post.tags.toList(growable: false)));
+    }
+    final added = _count(pending, _cachedParsedTags, blacklistCounter);
+    if (prefix == 0 || previous == null) return _matches = added;
+    return _matches = Future.wait([previous, added]).then((results) {
+      final before = results.first;
+      return {
+        ...before,
+        for (final entry in results.last.entries)
+          entry.key: {...?before[entry.key], ...entry.value},
+      };
+    });
+  }
+
   Future<void> _filter({int? requestGeneration}) async {
     if (_disposed || !mountedChecker()) return;
     final generation = ++_blacklistGeneration;
+    final rulesRevision = _rulesRevision;
     bool isCurrent() =>
         !_disposed &&
         mountedChecker() &&
+        rulesRevision == _rulesRevision &&
         generation == _blacklistGeneration &&
         (requestGeneration == null || _isCurrentRequest(requestGeneration));
     final posts = _items.toList();
@@ -361,7 +422,15 @@ class PostGridController<T extends Post> extends ChangeNotifier
       for (final rule in _cachedParsedTags)
         rule.rawString: activeFilters.value[rule.rawString] ?? true,
     };
-    final counts = await _count(posts, _cachedParsedTags, blacklistCounter);
+    final matching = _matchesFor(posts);
+    final _BlacklistCounts counts;
+    try {
+      counts = await matching;
+    } catch (_) {
+      if (identical(_matches, matching)) _resetMatches();
+      if (!isCurrent()) return;
+      rethrow;
+    }
     if (!isCurrent()) return;
     final blacklistedUrls = blacklistedUrlsFetcher != null
         ? await blacklistedUrlsFetcher!()
@@ -463,6 +532,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
     int? requestedPage,
   }) async {
     if (_disposed) return;
+    var nextVisibilityRevision = _visibilityRevision;
     // Cancel a queued load and revoke every older request's publication rights.
     _refreshToken?.cancel();
     _invalidateFetchMore();
@@ -470,6 +540,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
     if (_refreshing) {
       final alreadyPending = _refreshPending;
       _refreshPending = true;
+      // Requests coalesce into one pass. Keep the first enqueue's revision
+      // so later callers cannot erase a visibility choice made while waiting.
+      if (!alreadyPending) _pendingVisibilityRevision = nextVisibilityRevision;
       _pendingMaintainPage = alreadyPending
           ? _pendingMaintainPage && maintainPage
           : maintainPage;
@@ -494,6 +567,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
         _pendingInvalidateSource = false;
         try {
           await _performRefresh(
+            visibilityAtStart: nextVisibilityRevision,
             invalidateSource: nextInvalidateSource,
             maintainPage: nextMaintainPage,
             preserveSelection: nextPreserveSelection,
@@ -506,6 +580,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
           lastPassStackTrace = stackTrace;
         }
         nextInvalidateSource = _pendingInvalidateSource;
+        nextVisibilityRevision = _pendingVisibilityRevision;
         nextMaintainPage = _pendingMaintainPage;
         nextPreserveSelection = _pendingPreserveSelection;
         nextRequestedPage = null;
@@ -532,6 +607,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
   }
 
   Future<void> _performRefresh({
+    required int visibilityAtStart,
     required bool invalidateSource,
     required bool maintainPage,
     required bool preserveSelection,
@@ -593,7 +669,13 @@ class PostGridController<T extends Post> extends ChangeNotifier
         _hasLoadedPage = !_replacingQuery;
         return;
       }
-      _clear(keepVisible: keepItems);
+      // A choice made while fetching applies to replacement posts in this
+      // query. Switching queries still starts with fresh visibility.
+      _clear(
+        keepVisible: keepItems,
+        keepFilters:
+            !_replacingQuery && visibilityAtStart != _visibilityRevision,
+      );
       await _addAll(newItems.posts, generation);
       if (!_isCurrentRequest(generation)) return;
       // Retained cards keep their last committed cursor until replacement.
@@ -837,8 +919,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
     await _filter(requestGeneration: generation);
   }
 
-  void _clear({bool keepVisible = false}) {
+  void _clear({bool keepVisible = false, bool keepFilters = false}) {
     _blacklistGeneration++;
+    _resetMatches();
     _total = 0;
     _exactResultCount = null;
     if (keepVisible) {
@@ -850,7 +933,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
     _duplicateTracker.clear();
     tagCounts.value = {};
     hasBlacklist.value = false;
-    activeFilters.value = {};
+    if (!keepFilters) activeFilters.value = {};
     visibleHiddenTags.value = [];
     notifyListeners();
   }
@@ -895,6 +978,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
     _disposed = true;
     _gifTimings?.clear();
     _blacklistGeneration++;
+    _resetMatches();
     _refreshing = false;
     _refreshToken?.cancel();
     _invalidateFetchMore();
