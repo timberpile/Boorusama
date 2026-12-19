@@ -96,6 +96,15 @@ class _AppearancePageState extends ConsumerState<AppearancePage> {
         ),
         KurumiSwitchListTile(
           title: Text(
+            context.t.settings.appearance.remember_last_bookmark_group,
+          ),
+          value: settings.rememberLastBookmarkGroup,
+          onChanged: (value) => notifier.updateWith(
+            (settings) => settings.copyWith(rememberLastBookmarkGroup: value),
+          ),
+        ),
+        KurumiSwitchListTile(
+          title: Text(
             context.t.settings.appearance.count_synced_groups_as_bookmarks,
           ),
           value: favoriteSettings.valueOrNull?.ignoreBookmarkStatus == false,

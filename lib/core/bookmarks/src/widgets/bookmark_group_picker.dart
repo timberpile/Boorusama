@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:anchor_ui/anchor_ui.dart' show AnchorData;
@@ -7,6 +8,7 @@ import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../../cache/misc_data_store.dart';
 import '../../../navigation/app_navigation.dart';
 import '../../../configs/config/types.dart';
 import '../../../posts/post/types.dart';
@@ -15,6 +17,7 @@ import '../data/bookmark_convert.dart';
 import '../providers/bookmark_provider.dart';
 import '../providers/bookmark_picker_actions.dart';
 import '../providers/recent_bookmark_groups_provider.dart';
+import '../services/bookmark_picker_path.dart';
 import '../types/bookmark_group.dart';
 import '../types/bookmark_picker_request.dart';
 import 'bookmark_batch_dialog.dart';
@@ -92,11 +95,14 @@ class _BookmarkGroupPickerAnchorState extends State<BookmarkGroupPickerAnchor> {
   final _controller = AnchorController();
   final _navigation = BookmarkPickerNavigation();
   BookmarkPickerRequest? _presentedRequest;
+  var _opening = 0;
   var _creationDialogOpen = false;
 
   void _show() {
     if (_controller.isShowing) return;
     _presentedRequest = widget.requestBuilder?.call() ?? widget.request;
+    _opening++;
+    _navigation.restorePath(const []);
     _controller.show();
   }
 
@@ -123,28 +129,34 @@ class _BookmarkGroupPickerAnchorState extends State<BookmarkGroupPickerAnchor> {
       onBack: () {
         if (!_navigation.back()) _controller.hide();
       },
-      overlayBuilder: (context) => Padding(
-        padding: EdgeInsets.zero,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: math.min(420, MediaQuery.sizeOf(context).width - 24),
-            maxHeight: _maxHeight(context),
+      overlayBuilder: (context) {
+        final opening = _opening;
+        return Padding(
+          padding: EdgeInsets.zero,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: math.min(420, MediaQuery.sizeOf(context).width - 24),
+              maxHeight: _maxHeight(context),
+            ),
+            child: BookmarkGroupPicker(
+              key: ValueKey(opening),
+              request: _presentedRequest ?? owner,
+              navigation: _navigation,
+              ownsBack: false,
+              onCreationDialogChanged: (open) {
+                if (mounted) _creationDialogOpen = open;
+              },
+              onDismiss: _controller.hide,
+              // hide() revokes writes synchronously, before the fade completes.
+              isActive: () =>
+                  mounted &&
+                  _controller.isShowing &&
+                  _opening == opening &&
+                  widget.request == owner,
+            ),
           ),
-          child: BookmarkGroupPicker(
-            key: ValueKey(_presentedRequest ?? owner),
-            request: _presentedRequest ?? owner,
-            navigation: _navigation,
-            ownsBack: false,
-            onCreationDialogChanged: (open) {
-              if (mounted) _creationDialogOpen = open;
-            },
-            onDismiss: _controller.hide,
-            // hide() revokes writes synchronously, before the fade completes.
-            isActive: () =>
-                mounted && _controller.isShowing && widget.request == owner,
-          ),
-        ),
-      ),
+        );
+      },
       child: widget.builder(context, _show),
     );
   }
@@ -249,6 +261,7 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
       widget.navigation ?? _localNavigation;
   var _dismissed = false;
   var _creating = false;
+  var _initializedNavigation = false;
   ModalRoute<dynamic>? _route;
   bool get _ownsPicker => mounted && !_dismissed && widget.isActive();
   bool get _active => _ownsPicker && (_route?.isCurrent ?? true);
@@ -261,6 +274,7 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
       request: widget.request,
       isActive: () => _active,
     );
+    _navigation.addListener(_rememberNavigation);
   }
 
   @override
@@ -271,6 +285,7 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
 
   @override
   void dispose() {
+    _navigation.removeListener(_rememberNavigation);
     _actions.dispose();
     _localNavigation.dispose();
     super.dispose();
@@ -281,6 +296,14 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
     final request = widget.request;
     watchBookmarkPickerDraft(ref, request);
     final library = ref.watch(bookmarkProvider).valueOrNull;
+    if (!_initializedNavigation && library != null) {
+      _initializedNavigation = true;
+      if (ref.read(settingsProvider).rememberLastBookmarkGroup) {
+        _navigation.restorePath(
+          readBookmarkPickerPath(ref.read(miscDataStoreProvider)),
+        );
+      }
+    }
     final identity = request.collectionIdentity;
     final savedRecordId = _actions.savedTarget?.recordId(library);
     final Set<String> memberships;
@@ -381,6 +404,17 @@ class _BookmarkGroupPickerState extends ConsumerState<BookmarkGroupPicker> {
             ),
       onCreateGroup: _create,
     );
+  }
+
+  void _rememberNavigation() {
+    if (!_active ||
+        _creating ||
+        !ref.read(settingsProvider).rememberLastBookmarkGroup) {
+      return;
+    }
+    // The local path is independent of membership writes and Recent ordering.
+    final store = ref.read(miscDataStoreProvider);
+    unawaited(saveBookmarkPickerPath(store, _navigation.path));
   }
 
   Future<void> _toggle(String groupId) async {

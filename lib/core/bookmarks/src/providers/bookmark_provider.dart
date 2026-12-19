@@ -14,6 +14,7 @@ import 'package:foundation/foundation.dart' show Either;
 import '../../../http/client/coordination.dart';
 
 // Flutter imports:
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 // Package imports:
@@ -26,6 +27,7 @@ import '../../../../foundation/data_mutation_coordinator.dart';
 import '../../../../foundation/loggers.dart';
 import '../../../boorus/booru/types.dart';
 import '../../../boorus/engine/providers.dart';
+import '../../../cache/misc_data_store.dart';
 import '../../../configs/config/types.dart';
 import '../../../configs/manage/providers.dart';
 import '../../../blacklists/providers.dart';
@@ -46,6 +48,7 @@ import '../types/stored_group_snapshot.dart';
 import '../../../posts/related/related_posts_order_value.dart';
 import '../data/providers.dart';
 import '../services/bookmark_library_service.dart';
+import '../services/bookmark_picker_path.dart';
 import '../services/bookmark_hydration_service.dart';
 import '../services/bookmark_mutation_repository.dart';
 import '../types/bookmark.dart';
@@ -84,6 +87,7 @@ final bookmarkLibraryProvider =
         bookmarkGroupRepoProvider,
         dataMutationCoordinatorProvider,
         bookmarkGroupViewPreferencesProvider,
+        miscDataStoreProvider,
         bookmarkReadProfilesProvider,
         bookmarkReadAccessProvider,
         bookmarkPresentationCoversProvider,
@@ -2005,12 +2009,39 @@ class BookmarkLibraryNotifier extends AsyncNotifier<BookmarkLibraryState> {
   Future<void> moveGroups(
     Set<String> groupIds, {
     required String? parentGroupId,
-  }) => _runTrackedMutation(
-    () async => (await _service).moveGroups(
-      groupIds,
-      parentGroupId: parentGroupId,
-    ),
-  );
+  }) async {
+    await _runTrackedMutation(
+      () async => (await _service).moveGroups(
+        groupIds,
+        parentGroupId: parentGroupId,
+      ),
+    );
+    // Keep the last explicit destination. Only repair its fallback ancestors
+    // when it or an ancestor moved, even if the picker is currently closed.
+    try {
+      if (!ref.read(settingsProvider).rememberLastBookmarkGroup) return;
+      final store = ref.read(miscDataStoreProvider);
+      final previous = readBookmarkPickerPath(store);
+      final id = previous.lastOrNull;
+      final library = state.valueOrNull;
+      if (id == null ||
+          library == null ||
+          !library.groupsById.containsKey(id) ||
+          library.mirrors.isReceived(id)) {
+        return;
+      }
+      final path = [
+        for (final group in library.groupTree.ancestors(id)) group.id,
+        id,
+      ];
+      if (path.any(groupIds.contains) && !listEquals(path, previous)) {
+        await saveBookmarkPickerPath(store, path);
+      }
+    } catch (_) {
+      // Preference access can be unavailable after a committed move.
+    }
+  }
+
   Future<BookmarkFolderDeletionPreview> previewDeleteFolder(String id) =>
       _serialize(() async => (await _service).previewDeleteFolder(id));
   Future<void> deleteFolder(BookmarkFolderDeletionPreview expected) =>

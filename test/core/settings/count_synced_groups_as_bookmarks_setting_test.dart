@@ -53,11 +53,25 @@ void main() {
         300,
         scrollable: find.byType(Scrollable).first,
       );
+      // The final ensureVisible jump can leave cached rows at their old
+      // coordinates until the next layout.
+      await tester.pumpAndSettle();
+
+      Future<void> tapPreference() async {
+        expect(label.hitTestable(), findsOneWidget);
+        expect(
+          tester.widget<KurumiSwitchListTile>(toggle).onChanged,
+          isNotNull,
+        );
+        await tester.tap(label);
+        await tester.pumpAndSettle();
+      }
+
       expect(tester.widget<KurumiSwitchListTile>(toggle).value, isFalse);
       expect(store.writes, 0);
-      await tester.tap(label);
-      await tester.pumpAndSettle();
+      await tapPreference();
       expect(tester.widget<KurumiSwitchListTile>(toggle).value, isTrue);
+      expect(store.writes, 1);
       expect(
         jsonDecode(
           store.values[serverFavoriteSettingsStorageKey]!,
@@ -67,9 +81,9 @@ void main() {
       harness.container.invalidate(serverFavoriteSettingsProvider);
       await tester.pumpAndSettle();
       expect(tester.widget<KurumiSwitchListTile>(toggle).value, isTrue);
-      await tester.tap(label);
-      await tester.pumpAndSettle();
+      await tapPreference();
       expect(tester.widget<KurumiSwitchListTile>(toggle).value, isFalse);
+      expect(store.writes, 2);
       expect(
         jsonDecode(
           store.values[serverFavoriteSettingsStorageKey]!,

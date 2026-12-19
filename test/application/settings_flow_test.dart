@@ -53,7 +53,7 @@ void main() {
     },
   );
 
-  testWidgets('toggles Keep Bookmark Picker Open in Appearance', (
+  testWidgets('toggles membership picker preferences independently', (
     tester,
   ) async {
     final harness = HeadlessAppHarness();
@@ -75,31 +75,36 @@ void main() {
     await tester.ensureVisible(appearance);
     await tester.tap(appearance);
     await harness.settle(tester);
-    final preference = find.widgetWithText(
-      KurumiSwitchListTile,
-      'Keep Bookmark Picker Open',
-    );
-    if (preference.hitTestable().evaluate().isEmpty) {
-      await tester.scrollUntilVisible(
-        preference,
-        160,
-        scrollable: find.byType(Scrollable).last,
+    Future<void> enable(String label) async {
+      final preference = find.widgetWithText(KurumiSwitchListTile, label);
+      if (preference.hitTestable().evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          preference,
+          160,
+          scrollable: find.byType(Scrollable).last,
+        );
+      }
+      expect(tester.widget<KurumiSwitchListTile>(preference).value, isFalse);
+      final control = find.descendant(
+        of: preference,
+        matching: find.byType(Switch),
       );
+      await tester.ensureVisible(control);
+      await tester.pumpAndSettle();
+      expect(control.hitTestable(), findsOneWidget);
+      await tester.tap(control);
+      await harness.settle(tester);
+      expect(tester.widget<KurumiSwitchListTile>(preference).value, isTrue);
     }
-    expect(tester.widget<KurumiSwitchListTile>(preference).value, isFalse);
-    final control = find.descendant(
-      of: preference,
-      matching: find.byType(Switch),
-    );
-    await tester.ensureVisible(control);
-    await tester.pumpAndSettle();
-    expect(control.hitTestable(), findsOneWidget);
-    await tester.tap(control);
-    await harness.settle(tester);
-    expect(tester.widget<KurumiSwitchListTile>(preference).value, isTrue);
+
     final repository =
         harness.runtime.dependencies.settingsRepository
             as MemorySettingsRepository;
+    await enable('Remember Last Group');
+    expect(repository.savedSettings.last.rememberLastBookmarkGroup, isTrue);
+    expect(repository.savedSettings.last.keepBookmarkPickerOpen, isFalse);
+    await enable('Keep Bookmark Picker Open');
     expect(repository.savedSettings.last.keepBookmarkPickerOpen, isTrue);
+    expect(repository.savedSettings.last.rememberLastBookmarkGroup, isTrue);
   });
 }

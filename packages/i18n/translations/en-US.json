@@ -1105,6 +1105,7 @@
       "appearance": "Appearance",
       "show_bookmark_count": "Show Bookmark Count",
       "keep_bookmark_picker_open": "Keep Bookmark Picker Open",
+      "remember_last_bookmark_group": "Remember Last Group",
       "count_synced_groups_as_bookmarks": "Count Synced Groups as Bookmarks",
       "customize": "Customize UI",
       "show_scores": "Show Scores",

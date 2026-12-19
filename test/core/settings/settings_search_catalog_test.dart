@@ -45,6 +45,10 @@ void main() {
           catalog.any((item) => item.id == 'appearance.show_bookmark_count'),
           isFalse,
         );
+        expect(
+          searchSettings(catalog, 'Remember Last Group').single.id,
+          'appearance.remember_last_bookmark_group',
+        );
         final relatedLabel = locale == 'de-DE'
             ? 'Verwandte Beiträge gruppieren'
             : 'Group Related Posts';

@@ -16,6 +16,7 @@ import 'package:boorusama/core/bookmarks/src/services/bookmark_library_service.d
 import 'package:boorusama/core/cache/misc_data_store.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' show Tristate;
 
 import 'package:uuid/uuid.dart';
@@ -1701,6 +1702,7 @@ void main() {
         library,
         home: _Launcher(entry: entry, post: _bookmark.toPost()),
         keepBookmarkPickerOpen: true,
+        rememberLastBookmarkGroup: true,
         size: const Size(400, 640),
       );
       await tester.tap(find.text('Open picker'));
@@ -1708,6 +1710,12 @@ void main() {
       await _openPickerGroup(tester, 'Artists');
       final picker = find.byType(BookmarkGroupPicker);
       final pickerState = tester.state(picker);
+      final store = ProviderScope.containerOf(
+        tester.element(picker),
+        listen: false,
+      ).read(miscDataStoreProvider);
+      final parentPath = jsonEncode([_id('parent')]);
+      expect(store.get('bookmarkPickerLastGroupPath'), parentPath);
       final hierarchy = find.byKey(const Key('bookmark-picker-hierarchy'));
       final initialHeight = tester.getSize(hierarchy).height;
       final create = find.descendant(
@@ -1743,6 +1751,7 @@ void main() {
 
         expect(editor, findsNothing);
         expect(tester.state(picker), same(pickerState));
+        expect(store.get('bookmarkPickerLastGroupPath'), parentPath);
         expect(find.text('Artists'), findsOneWidget);
         expect(tester.getSize(hierarchy).height, closeTo(initialHeight, 0.1));
         expect(focus.hasPrimaryFocus, isTrue);
@@ -2032,6 +2041,7 @@ Future<GoRouter> _pump(
   double textScale = 1,
   Size size = const Size(400, 1000),
   bool keepBookmarkPickerOpen = false,
+  bool rememberLastBookmarkGroup = false,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -2072,6 +2082,7 @@ Future<GoRouter> _pump(
         settingsProvider.overrideWithValue(
           Settings.defaultSettings.copyWith(
             keepBookmarkPickerOpen: keepBookmarkPickerOpen,
+            rememberLastBookmarkGroup: rememberLastBookmarkGroup,
           ),
         ),
         miscDataStoreProvider.overrideWithValue(_MemoryMiscDataStore()),

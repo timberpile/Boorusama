@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:boorusama/core/bookmarks/server_favorites.dart';
 import 'package:boorusama/boorus/danbooru/posts/favorites/src/favorites_page.dart';
@@ -56,6 +57,7 @@ void main() {
     List<CollectionFolder> folders = const [],
     List<String>? order,
     bool keepBookmarkPickerOpen = false,
+    bool rememberLastBookmarkGroup = false,
   }) async {
     final groups = MemoryBookmarkGroupRepository();
     folderGroupIds = {
@@ -104,6 +106,7 @@ void main() {
           Settings.defaultSettings.copyWith(
             booruConfigIdOrders: order?.join(' ') ?? '',
             keepBookmarkPickerOpen: keepBookmarkPickerOpen,
+            rememberLastBookmarkGroup: rememberLastBookmarkGroup,
           ),
         ),
         settingsNotifierProvider.overrideWith(
@@ -620,6 +623,7 @@ void main() {
     (tester) async {
       await prepare(
         keepBookmarkPickerOpen: true,
+        rememberLastBookmarkGroup: true,
         folders: [
           for (var i = 0; i < 16; i++)
             CollectionFolder(
@@ -640,6 +644,12 @@ void main() {
         'Nested target',
         parentGroupId: folderGroupIds['nested'],
       );
+      const pathKey = 'bookmarkPickerLastGroupPath';
+      final path = jsonEncode([
+        folderGroupIds['folder-0'],
+        folderGroupIds['nested'],
+      ]);
+      await store.put(pathKey, path);
       await mount(tester);
       await open(tester);
       for (final global in [true, false]) {
@@ -674,6 +684,7 @@ void main() {
         const ServerFavoriteTarget.inherit(),
       );
       expect(h.source.calls, 0);
+      expect(store.get(pathKey), path);
       expect(tester.takeException(), isNull);
     },
   );

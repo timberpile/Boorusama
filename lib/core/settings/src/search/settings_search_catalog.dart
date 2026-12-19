@@ -89,6 +89,12 @@ List<SettingsSearchItem> buildSettingsSearchCatalog(
   );
   add(
     'appearance',
+    'remember_last_bookmark_group',
+    appearance.remember_last_bookmark_group,
+    keywords: ['bookmark picker navigation'],
+  );
+  add(
+    'appearance',
     'count_synced_groups_as_bookmarks',
     appearance.count_synced_groups_as_bookmarks,
   );

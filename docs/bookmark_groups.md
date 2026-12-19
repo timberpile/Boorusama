@@ -99,6 +99,12 @@ through their actual presenter. Child routes and their text input retain their
 normal ownership. Navigation performs no remote metadata/member requests and
 does not mutate membership or Recent ordering.
 
+The optional **Remember Last Group** setting reopens membership pickers at
+the last group explicitly opened, or at Home after navigating back there. The
+local path uses Group IDs, so it follows renames and moves. If the Group is
+unavailable, the picker uses the nearest surviving writable Group from the
+stored path, with Home as the final fallback. The path stays on the device.
+
 ## Storage upgrade and recovery
 
 `BookmarkStorageMigration` stages the released organization directly as the

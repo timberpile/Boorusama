@@ -15,6 +15,14 @@ class BookmarkPickerNavigation extends ChangeNotifier {
   List<String> _path = const [];
   var _tree = BookmarkGroupTree(const []);
   String? get currentId => _currentId;
+  List<String> get path => [..._path, ?_currentId];
+
+  /// Seeds an opening before [update] resolves it against the current tree.
+  void restorePath(List<String> path) {
+    _currentId = path.lastOrNull;
+    _path = path.isEmpty ? const [] : path.sublist(0, path.length - 1);
+  }
+
   void update(BookmarkGroupTree tree) {
     _tree = tree;
     if (_currentId != null && !tree.groupsById.containsKey(_currentId)) {
