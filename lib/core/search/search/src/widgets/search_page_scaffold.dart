@@ -47,6 +47,7 @@ import '../../../selected_tags/providers.dart';
 import '../../../selected_tags/types.dart';
 import '../../../suggestions/providers.dart';
 import '../../../following_topics/types.dart';
+import '../../../following_topics/providers.dart';
 import '../../../following_topics/src/widgets/topic_follow_control.dart';
 import '../routes/params.dart';
 import '../types/topic_search_origin.dart';
@@ -153,6 +154,12 @@ class _SearchPageScaffoldState<T extends Post>
   late final ValueNotifier<PostGridController<T>?> _postController;
   late final SearchAutoCommit _autoCommit;
   final _topicFeedback = ValueNotifier<String?>(null);
+  final _invalidFollowQuery = ValueNotifier(false);
+  final _failedTopicChecks = <String, FollowingTopic>{};
+  ProviderSubscription<AsyncValue<FollowingTopicsState>>? _checkFeedbackWatch;
+  ValueNotifier<TopicSearchOrigin?>? _followOrigin;
+  var _followOperation = 0;
+  var _adoptingFollowOrigin = false;
 
   var _mediaFilter = const PostMediaFilter();
 
@@ -182,6 +189,19 @@ class _SearchPageScaffoldState<T extends Post>
           .options
           .map((option) => option.key)
           .toSet(),
+    );
+    // Equal text can switch between raw and typed applied tags. The
+    // controller publishes that change without a new results request.
+    void appliedChanged() => _clearFollowFeedback(clearValidation: false);
+    _controller.tagString.addListener(appliedChanged);
+    _controller.addListener(appliedChanged);
+    _controller.textController.addListener(_clearFollowValidation);
+    _tagsController.addListener(_clearFollowValidation);
+    ref.listenManual(
+      currentReadOnlyBooruConfigProvider.select(
+        (profile) => (profile.id, profile.auth, profile.search),
+      ),
+      (_, _) => _clearFollowFeedback(),
     );
     final session = SearchProfileSession.maybeOf(context);
     session?.snapshot?.restore(_controller);
@@ -245,6 +265,13 @@ class _SearchPageScaffoldState<T extends Post>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final origin = TopicSearchOriginScope.of(context);
+    if (origin != _followOrigin) {
+      _followOrigin?.removeListener(_onFollowOriginChanged);
+      _followOrigin = origin;
+      origin?.addListener(_onFollowOriginChanged);
+      _clearFollowFeedback();
+    }
     if (widget.siteLocal && !NavigationActivity.of(context)) {
       _nativeSuggestions?.cancelPending();
     }
@@ -274,6 +301,7 @@ class _SearchPageScaffoldState<T extends Post>
 
   @override
   void dispose() {
+    _followOrigin?.removeListener(_onFollowOriginChanged);
     _nativeSuggestions?.cancelPending();
     _autoCommit.dispose();
     _tagsController.removeListener(_autoCommit.changed);
@@ -283,32 +311,71 @@ class _SearchPageScaffoldState<T extends Post>
     _searchModeController.dispose();
     _postController.dispose();
     _topicFeedback.dispose();
+    _invalidFollowQuery.dispose();
     super.dispose();
   }
 
-  Future<void> _openFollow(
-    ValueNotifier<TopicSearchOrigin?>? origin, {
-    String? appliedQuery,
-  }) async {
+  void _onFollowOriginChanged() {
+    if (!_adoptingFollowOrigin) _clearFollowFeedback();
+  }
+
+  void _clearFollowValidation() => _invalidFollowQuery.value = false;
+
+  void _clearFollowFeedback({bool clearValidation = true}) {
+    _followOperation++;
+    _failedTopicChecks.clear();
+    _clearCheckFeedback();
+    if (clearValidation) _clearFollowValidation();
+  }
+
+  void _clearCheckFeedback() {
+    _checkFeedbackWatch?.close();
+    _checkFeedbackWatch = null;
+    _topicFeedback.value = null;
+  }
+
+  bool _needsCheckFeedback(FollowingTopic saved, FollowingTopicsState? state) {
+    final current = state?.topics
+        .where((topic) => topic.id == saved.id)
+        .firstOrNull;
+    return current != null &&
+        current.createdAt == saved.createdAt &&
+        current.runtimeRevision == saved.runtimeRevision &&
+        current.lastSuccessfulCheckAt == saved.lastSuccessfulCheckAt &&
+        current.lastErrorKind != SearchRefreshErrorKind.unsupported;
+  }
+
+  Future<void> _openFollow({String? appliedQuery}) async {
+    _clearFollowFeedback();
+    final origin = _followOrigin;
     // The result header is replaced when committing a query. Own the modal
     // flow here so including pending input cannot dispose its context/ref.
     if (origin?.value != null && !_controller.commitPendingInput()) {
-      _topicFeedback.value = context.t.following_topics.edit_invalid_query;
+      _invalidFollowQuery.value = true;
       _controller.focus.requestFocus();
       return;
     }
     final useDraft = origin?.value != null || appliedQuery == null;
     final query = useDraft ? _tagsController.rawTagsString : appliedQuery;
     if (query.trim().isEmpty) {
-      _topicFeedback.value = context.t.following_topics.edit_invalid_query;
+      _invalidFollowQuery.value = true;
       return;
     }
-    final profileId = ref.readConfig.id;
-    _topicFeedback.value = null;
+    // Apply accepted pending input before capturing the operation. The
+    // scheduled auto-commit then observes that the query is already applied.
+    if (useDraft) {
+      if (_controller.tagString.value != query) {
+        _controller.commitSelection();
+      } else {
+        _controller.setAppliedSelection();
+      }
+    }
+    final operation = _followOperation;
+    bool isCurrent() => mounted && operation == _followOperation;
     await showTopicFollowFlow(
       context,
       ref,
-      profileId: profileId,
+      profileId: ref.readConfig.id,
       query: query,
       queryStructure: useDraft
           ? _queryStructure
@@ -316,13 +383,38 @@ class _SearchPageScaffoldState<T extends Post>
       originatingTopicId: origin?.value?.topic.id,
       original: origin?.value,
       onOriginChanged: (updated) {
-        if (mounted) origin?.value = updated;
+        if (!isCurrent() || origin == null) return;
+        // This change belongs to the active operation. An independent
+        // change to the same origin notifier still invalidates its feedback.
+        _adoptingFollowOrigin = true;
+        try {
+          origin.value = updated;
+        } finally {
+          _adoptingFollowOrigin = false;
+        }
       },
-      onFeedback: (message) {
-        if (mounted &&
-            ref.readConfig.id == profileId &&
-            _controller.tagString.value == query) {
-          _topicFeedback.value = message;
+      onSaveFailed: (message) {
+        if (isCurrent()) _topicFeedback.value = message;
+      },
+      onInitialCheckFailed: (topic) {
+        if (isCurrent() &&
+            _needsCheckFeedback(
+              topic,
+              ref.read(followingTopicsProvider).valueOrNull,
+            )) {
+          _failedTopicChecks[topic.id] = topic;
+          _topicFeedback.value =
+              context.t.following_topics.initial_check_failed;
+          _checkFeedbackWatch ??= ref.listenManual(
+            followingTopicsProvider,
+            (_, next) {
+              if (!next.hasValue) return;
+              _failedTopicChecks.removeWhere(
+                (_, topic) => !_needsCheckFeedback(topic, next.requireValue),
+              );
+              if (_failedTopicChecks.isEmpty) _clearCheckFeedback();
+            },
+          );
         }
       },
     );
@@ -342,7 +434,7 @@ class _SearchPageScaffoldState<T extends Post>
 
   @override
   Widget build(BuildContext context) {
-    final origin = TopicSearchOriginScope.of(context);
+    final origin = _followOrigin;
     final profile = ref.watchConfig;
     final options = ref.watch(searchCapabilitiesProvider(profile.auth));
     final idOption = options.options
@@ -407,21 +499,39 @@ class _SearchPageScaffoldState<T extends Post>
           : _queryStructure,
       originatingTopicId: origin?.value?.topic.id,
       original: origin?.value,
-      onOpen: () =>
-          _openFollow(origin, appliedQuery: useApplied ? query : null),
+      onOpen: () => _openFollow(appliedQuery: useApplied ? query : null),
       compact: true,
       iconOnly: iconOnly,
       showCount: false,
-      onFeedback: (message) => _topicFeedback.value = message,
     );
     Widget topicFeedback(String query) => ValueListenableBuilder(
       valueListenable: _topicFeedback,
       builder: (context, error, _) => switch (error) {
         final message? when query.trim().isNotEmpty => Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(
-            message,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          child: Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    message,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                onPressed: _clearFollowFeedback,
+                icon: const Icon(Icons.close),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size.square(48),
+                  visualDensity: VisualDensity.standard,
+                ),
+              ),
+            ],
           ),
         ),
         _ => const SizedBox.shrink(),
@@ -613,15 +723,37 @@ class _SearchPageScaffoldState<T extends Post>
               : const SizedBox.shrink(),
         ),
       ),
-      searchRegion:
-          widget.searchRegionBuilder?.call(_postController, _controller) ??
-          DefaultSearchRegion(
-            controller: _controller,
-            siteLocal: widget.siteLocal,
-            initialQuery: widget.initialQuery,
-            fromSearchBar: widget.params.fromSearchBar ?? false,
-            postController: _postController,
-          ),
+      searchRegion: ValueListenableBuilder(
+        valueListenable: _invalidFollowQuery,
+        child:
+            widget.searchRegionBuilder?.call(_postController, _controller) ??
+            DefaultSearchRegion(
+              controller: _controller,
+              siteLocal: widget.siteLocal,
+              initialQuery: widget.initialQuery,
+              fromSearchBar: widget.params.fromSearchBar ?? false,
+              postController: _postController,
+            ),
+        builder: (context, invalid, child) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            child!,
+            if (invalid)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    context.t.following_topics.edit_invalid_query,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
       onPostControllerCreated: (controller) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;

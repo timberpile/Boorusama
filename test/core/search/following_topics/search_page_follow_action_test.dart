@@ -56,6 +56,8 @@ import 'topic_test_utils.dart';
 import '../../../support/fakes/memory_app_file_system.dart';
 
 void main() {
+  const checkWarning =
+      'Topic saved, but an initial check failed. Retry in Following.';
   var config = BooruConfig.empty;
   int? searchResultCount = 0;
   int? exactSearchResultCount;
@@ -661,6 +663,82 @@ void main() {
     await pumpTransitions(tester);
   }
 
+  for (final startRaw in [false, true]) {
+    testWidgets(
+      'same-text applied changes discard a late check when raw=$startRaw',
+      (tester) async {
+        await initialize(
+          booruType: BooruType.danbooru,
+          endpointCount: 0,
+          resultCount: null,
+          posts: [TestPost(id: 1), TestPost(id: 2)],
+        );
+        await pump(tester);
+        void choose({required bool raw}) {
+          controller.tagsController
+            ..clear()
+            ..addTag(
+              raw
+                  ? const TagSearchItem.raw(tag: 'cat')
+                  : TagSearchItem.fromString('cat'),
+            );
+        }
+
+        await load(tester, 'cat');
+        if (startRaw) {
+          choose(raw: true);
+          await pumpTransitions(tester);
+        }
+        expect(controller.appliedTags.tags.single.isRaw, startRaw);
+        final before = resultFetches;
+        expect(countQueries, ['cat']);
+        await followAtHome(tester);
+        expect(snapshotCalls, 1);
+        final saved = (await repository.getAll()).single;
+        expect(saved.query, 'cat');
+        expect(saved.queryStructure == null, startRaw);
+        choose(raw: !startRaw);
+        await pumpTransitions(tester);
+        expect(controller.tagString.value, 'cat');
+        expect(controller.appliedTags.tags.single.isRaw, !startRaw);
+        snapshot.completeError(Exception('obsolete check'));
+        await pumpTransitions(tester);
+        expect((await repository.getAll()).single.lastErrorKind, isNotNull);
+        expect(snapshotCalls, 1);
+        expect(resultFetches, before);
+        expect(countQueries, ['cat']);
+        expect(find.text(checkWarning), findsNothing);
+      },
+    );
+  }
+
+  testWidgets('draft text keeps the applied Follow and its pending check', (
+    tester,
+  ) async {
+    await initialize();
+    await pump(tester);
+    await load(tester, 'cat');
+    controller.textController.text = 'unapplied';
+    await pumpTransitions(tester);
+    await followAtHome(tester);
+    final saved = (await repository.getAll()).single;
+    expect(saved.query, 'cat');
+    expect(saved.queryStructure, SearchQueryStructure.typedTags(const ['cat']));
+    controller.textController.text = 'another draft';
+    snapshot.completeError(Exception('current check'));
+    await pumpTransitions(tester);
+    expect(controller.textController.text, 'another draft');
+    expect(snapshotCalls, 1);
+    expect(find.text(checkWarning), findsOneWidget);
+    controller.tagsController
+      ..clear()
+      ..addTag(const TagSearchItem.raw(tag: 'cat'));
+    await pumpTransitions(tester);
+    expect(controller.appliedTags.tags.single.isRaw, isTrue);
+    expect(find.text(checkWarning), findsNothing);
+    expect(snapshotCalls, 1);
+  });
+
   for (final typed in [false, true]) {
     testWidgets(
       'following a ${typed ? 'typed' : 'mixed'} query retains its structure and profile while the preview is pending',
@@ -731,7 +809,7 @@ void main() {
   });
 
   testWidgets(
-    'a preview failure preserves the saved topic and reports separate feedback',
+    'an initial check failure preserves the saved topic and can be dismissed',
     (tester) async {
       await initialize();
       await pump(tester);
@@ -741,16 +819,18 @@ void main() {
       await pumpTransitions(tester);
       expect((await repository.getAll()).single.query, query);
       expect((await repository.getAll()).single.lastSuccessfulCheckAt, isNull);
-      expect(
-        find.textContaining('preview could not be loaded'),
-        findsOneWidget,
-      );
+      await tester.pump(const Duration(seconds: 6));
+      expect(find.text(checkWarning), findsOneWidget);
       expect(find.byTooltip('Following'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pump();
+      expect(find.text(checkWarning), findsNothing);
+      expect((await repository.getAll()).single.query, query);
     },
   );
 
   testWidgets(
-    'a delayed preview failure stays in its originating search view',
+    'a delayed check failure stays in its originating search view',
     (tester) async {
       await initialize();
       await pump(tester);
@@ -768,29 +848,27 @@ void main() {
       snapshot.completeError(Exception('offline'));
       await pumpTransitions(tester);
       expect(find.text('Opened post'), findsOneWidget);
-      expect(find.textContaining('preview could not be loaded'), findsNothing);
+      expect(find.text(checkWarning), findsNothing);
       navigator.pop();
       await pumpTransitions(tester);
-      expect(
-        find.textContaining('preview could not be loaded'),
-        findsOneWidget,
-      );
+      expect(find.text(checkWarning), findsOneWidget);
       expect((await repository.getAll()).single.query, query);
     },
   );
 
   testWidgets(
-    'an old preview failure does not replace feedback for a changed query',
+    'an old check failure stays obsolete after changing and returning to a query',
     (tester) async {
       await initialize();
       await pump(tester);
       await load(tester);
       await followAtHome(tester);
       await load(tester, 'dog');
+      await load(tester);
       snapshot.completeError(Exception('offline'));
       await pumpTransitions(tester);
-      expect(find.textContaining('preview could not be loaded'), findsNothing);
-      expect(find.byTooltip('Follow'), findsOneWidget);
+      expect(find.text(checkWarning), findsNothing);
+      expect(find.byTooltip('Following'), findsOneWidget);
       expect((await repository.getAll()).single.query, query);
     },
   );

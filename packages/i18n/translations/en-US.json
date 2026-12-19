@@ -358,6 +358,7 @@
     "saved": "Topic updated",
     "save_failed": "Could not save the topic. Try again.",
     "snapshot_failed": "Topic followed, but its preview could not be loaded. Refresh it later.",
+    "initial_check_failed": "Topic saved, but an initial check failed. Retry in Following.",
     "info": "Details",
     "topic_details": "Details",
     "feed_info": "Feed Details",

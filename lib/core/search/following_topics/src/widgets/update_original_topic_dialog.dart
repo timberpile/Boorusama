@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
@@ -11,16 +9,16 @@ import '../providers/following_topics_notifier.dart';
 import '../providers/following_topic_config_provider.dart';
 import '../types/following_topic.dart';
 import '../types/following_topic_repository.dart';
-import '../types/search_refresh.dart';
 
-Future<TopicSearchOrigin?> showUpdateOriginalTopicDialog(
+typedef UpdatedTopic = ({TopicSearchOrigin origin, bool material});
+
+Future<UpdatedTopic?> showUpdateOriginalTopicDialog(
   BuildContext context, {
   required TopicSearchOrigin original,
   required BooruConfig profile,
   required String query,
   required SearchQueryStructure? structure,
-  required ValueChanged<String?> onFeedback,
-}) => showDialog<TopicSearchOrigin>(
+}) => showDialog<UpdatedTopic>(
   context: context,
   barrierDismissible: false,
   builder: (_) => _UpdateOriginalTopicDialog(
@@ -28,7 +26,6 @@ Future<TopicSearchOrigin?> showUpdateOriginalTopicDialog(
     profile: profile,
     query: query,
     structure: structure,
-    onFeedback: onFeedback,
   ),
 );
 
@@ -38,13 +35,11 @@ class _UpdateOriginalTopicDialog extends ConsumerStatefulWidget {
     required this.profile,
     required this.query,
     required this.structure,
-    required this.onFeedback,
   });
   final TopicSearchOrigin original;
   final BooruConfig profile;
   final String query;
   final SearchQueryStructure? structure;
-  final ValueChanged<String?> onFeedback;
 
   @override
   ConsumerState<_UpdateOriginalTopicDialog> createState() =>
@@ -86,28 +81,13 @@ class _UpdateOriginalTopicDialogState
         autoUpdateEnabled: original.autoUpdateEnabled,
         expectedTopic: original,
       );
-      // Saving is complete before a separate baseline refresh starts.
-      if (saved.material) {
-        unawaited(
-          notifier
-              .refresh(original.id)
-              .then<void>(
-                (outcome) {
-                  if (outcome case SearchRefreshFailed(:final kind)
-                      when kind != SearchRefreshErrorKind.unsupported) {
-                    widget.onFeedback(strings.edit_baseline_failed);
-                  }
-                },
-                onError: (Object _, StackTrace _) {
-                  widget.onFeedback(strings.edit_baseline_failed);
-                },
-              ),
-        );
-      }
       if (mounted) {
         Navigator.pop(
           context,
-          TopicSearchOrigin(topic: saved.topic, profile: profile!),
+          (
+            origin: TopicSearchOrigin(topic: saved.topic, profile: profile!),
+            material: saved.material,
+          ),
         );
       }
     } on DuplicateFollowingTopicException {

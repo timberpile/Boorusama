@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:foundation/foundation.dart';
 
@@ -6,9 +8,14 @@ import 'package:boorusama/foundation/platform.dart';
 
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
+import 'package:boorusama/core/errors/types.dart';
+import 'package:boorusama/core/images/booru_image.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_grid_item.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/search/following_topics/providers.dart';
+import 'package:boorusama/core/search/following_topics/src/pages/following_topics_page.dart';
+import 'package:boorusama/core/search/following_topics/src/providers/untracked_topic_preview_provider.dart';
+import 'package:boorusama/core/search/following_topics/src/widgets/following_topic_card.dart';
 import 'package:boorusama/core/search/following_topics/src/widgets/topic_follow_control.dart';
 import 'package:boorusama/core/search/following_topics/types.dart';
 import 'package:boorusama/core/search/search/src/routes/route_utils.dart';
@@ -20,6 +27,8 @@ import 'package:boorusama/core/search/selected_tags/types.dart';
 import 'package:boorusama/core/tags/metatag/providers.dart';
 import 'package:boorusama/core/tags/metatag/types.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kurumi/material.dart';
 import 'package:oktoast/oktoast.dart';
@@ -29,6 +38,12 @@ import 'topic_query_test_builder.dart';
 import 'topic_test_utils.dart';
 
 void main() {
+  const checkWarning =
+      'Topic saved, but an initial check failed. Retry in Following.';
+  const previewError = 'Could not load previews. Try refreshing this topic.';
+  const unsupported = 'New-post tracking is unsupported for this search.';
+  const emptyResults = PostResult(posts: <Post>[], total: 0);
+  setUpAll(_loadCaptureFonts);
   late FollowingTopicHarness harness;
   late WidgetTester activeTester;
   Future<T> io<T>(Future<T> Function() operation) async {
@@ -66,14 +81,25 @@ void main() {
   late FollowingTopic original;
   late List<Post> posts;
   var failRefresh = false;
+  var controlChecks = false;
+  var failPreview = false;
+  late List<Completer<Either<BooruError, PostResult<Post>>>> checks;
 
   setUp(() {
     posts = [];
     failRefresh = false;
+    controlChecks = false;
+    failPreview = false;
+    checks = [];
     harness = FollowingTopicHarness(
       fetchPosts: (_, _, _, _) async {
+        if (controlChecks) {
+          final check = Completer<Either<BooruError, PostResult<Post>>>();
+          checks.add(check);
+          return check.future;
+        }
         if (failRefresh) throw StateError('offline');
-        return Either.of(const PostResult(posts: <Post>[], total: 0));
+        return Either.of(emptyResults);
       },
       booruBuilder: (_) => TopicQueryTestBuilder(
         posts: () => posts,
@@ -86,6 +112,12 @@ void main() {
         appPlatformProvider.overrideWithValue(AppPlatform.android),
         booruConfigProvider.overrideWith(_Profiles.new),
         metatagExtractorProvider.overrideWith((ref, auth) => _Extractor()),
+        untrackedTopicPreviewProvider.overrideWith(
+          (ref, _) => Future.sync(() {
+            if (failPreview) throw StateError('preview fixture failure');
+            return ['https://images.example/fixture.jpg'];
+          }),
+        ),
       ],
     );
   });
@@ -412,6 +444,187 @@ void main() {
     await tester.tap(find.text(label).last);
     await drain(tester);
     await settle(tester);
+  }
+
+  Future<void> openFollowing(WidgetTester tester) async {
+    final context = tester.element(find.byType(SearchPageScaffold<Post>));
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const FollowingTopicsPage()),
+    );
+    await drain(tester);
+    await settle(tester);
+  }
+
+  Future<void> retryFromCard(WidgetTester tester, Finder card) async {
+    await tester.tap(
+      find.descendant(of: card, matching: find.byTooltip('More')),
+    );
+    await settle(tester);
+    await tester.tap(find.text('Refresh').last);
+    await drain(tester);
+  }
+
+  testWidgets('same-query operations finish in reverse order', (tester) async {
+    await open(tester, ordinary: true);
+    await createFolder('Folder B');
+    await change(tester);
+    controlChecks = true;
+    await follow(tester);
+    await tester.tap(find.text('Home'));
+    await done(tester);
+    final first = origin(tester)!.topic;
+    expect(checks, hasLength(1));
+
+    await follow(tester);
+    await tester.tap(find.text('Folder B'));
+    await done(tester);
+    final second = origin(tester)!.topic;
+    expect(first.query, second.query);
+    expect(first.id, isNot(second.id));
+    expect(checks, hasLength(2));
+    checks[1].complete(Either.of(emptyResults));
+    await drain(tester);
+    checks[0].completeError(StateError('older request failed'));
+    await drain(tester);
+
+    final persisted = await io(() => harness.repository.getAll());
+    expect(
+      persisted.singleWhere((t) => t.id == first.id).lastErrorKind,
+      isNotNull,
+    );
+    expect(persisted.singleWhere((t) => t.id == second.id).hasBaseline, isTrue);
+    expect(find.text(checkWarning), findsNothing);
+    expect(origin(tester)!.topic.id, second.id);
+  });
+
+  for (final changeScope in ['profile', 'origin']) {
+    testWidgets('late check stays obsolete after a $changeScope round trip', (
+      tester,
+    ) async {
+      await open(tester);
+      await change(tester);
+      controlChecks = true;
+      await follow(tester);
+      await tester.tap(find.text('Home'));
+      await done(tester);
+      expect(checks, hasLength(1));
+      final adopted = origin(tester)!;
+      if (changeScope == 'profile') {
+        await switchProfile(tester, 'other.example');
+        await switchProfile(tester, 'active.example');
+      } else {
+        // Drive the real Search scope independently of a new Follow action.
+        final scope = TopicSearchOriginScope.of(
+          tester.element(find.byType(FollowTopicButton)),
+        )!;
+        scope.value = null;
+        await settle(tester);
+        scope.value = adopted;
+        await settle(tester);
+      }
+      checks.single.completeError(StateError('obsolete request failed'));
+      await drain(tester);
+      final topic = await io(
+        () => harness.repository.getById(adopted.topic.id),
+      );
+      expect(topic!.lastErrorKind, isNotNull);
+      expect(origin(tester), same(adopted));
+      expect(find.text(checkWarning), findsNothing);
+    });
+  }
+
+  testWidgets('Following retry clears the Search warning after Viewer return', (
+    tester,
+  ) async {
+    posts = [_SquarePost(testSearchPost(60, checkedAt))];
+    await open(tester, ordinary: true);
+    await change(tester);
+    controlChecks = true;
+    await follow(tester);
+    await tester.tap(find.text('Home'));
+    await done(tester);
+    final id = origin(tester)!.topic.id;
+    await tester.tap(find.byType(PostGridItem).first);
+    await settle(tester);
+    expect(find.text('Post details'), findsOneWidget);
+    checks.single.completeError(StateError('initial check failed'));
+    await drain(tester);
+    expect(find.text(checkWarning), findsNothing);
+    harness.router.pop();
+    await settle(tester);
+    expect(find.text(checkWarning), findsOneWidget);
+
+    await openFollowing(tester);
+    final card = find.byWidgetPredicate(
+      (widget) => widget is FollowingTopicCard && widget.topic.id == id,
+    );
+    expect(card, findsOneWidget);
+    expect(
+      tester.widget<FollowingTopicCard>(card).topic.lastErrorKind,
+      isNotNull,
+    );
+    await _capture(tester, 'following-check-failed');
+    await retryFromCard(tester, card);
+    expect(checks, hasLength(2));
+    checks.last.complete(Either.of(emptyResults));
+    await drain(tester);
+    expect(tester.widget<FollowingTopicCard>(card).topic.lastErrorKind, isNull);
+    await _capture(tester, 'following-check-recovered');
+    Navigator.of(tester.element(card)).pop();
+    await settle(tester);
+    expect(find.text(checkWarning), findsNothing);
+    expect(origin(tester)!.topic.id, id);
+    expect(pill(tester).count, 1);
+  });
+
+  for (final previewFails in [false, true]) {
+    testWidgets(
+      'unsupported tracking and independent preview ($previewFails)',
+      (
+        tester,
+      ) async {
+        failPreview = previewFails;
+        await open(tester, ordinary: true);
+        editor.skipToResultWithTag('dog order:score');
+        await drain(tester);
+        await settle(tester);
+        await follow(tester);
+        await tester.tap(find.text('Home'));
+        await done(tester);
+        final id = origin(tester)!.topic.id;
+        final topic = await io(() => harness.repository.getById(id));
+        expect(topic!.lastErrorKind, SearchRefreshErrorKind.unsupported);
+        expect(harness.requests, isEmpty);
+        expect(find.text(checkWarning), findsNothing);
+        expect(find.text(previewError), findsNothing);
+
+        await openFollowing(tester);
+        final card = find.byWidgetPredicate(
+          (widget) => widget is FollowingTopicCard && widget.topic.id == id,
+        );
+        Finder inCard(Finder target) =>
+            find.descendant(of: card, matching: target);
+        expect(inCard(find.text(unsupported)), findsOneWidget);
+        expect(
+          inCard(find.text(previewError)),
+          previewFails ? findsOneWidget : findsNothing,
+        );
+        expect(
+          inCard(find.byType(BooruImage)),
+          previewFails ? findsNothing : findsOneWidget,
+        );
+        expect(await io(() => harness.repository.getById(id)), topic);
+        if (previewFails) {
+          await _capture(tester, 'following-preview-failed');
+          failPreview = false;
+          await retryFromCard(tester, card);
+          expect(inCard(find.text(unsupported)), findsOneWidget);
+          expect(inCard(find.text(previewError)), findsNothing);
+          expect(inCard(find.byType(BooruImage)), findsOneWidget);
+          expect(harness.requests, isEmpty);
+        }
+      },
+    );
   }
 
   testWidgets(
@@ -787,6 +1000,29 @@ void main() {
     },
   );
 
+  testWidgets('a pending same-text edit adopts its origin without a check', (
+    tester,
+  ) async {
+    await open(tester, raw: true, rawQuery: 'cat');
+    controlChecks = true;
+    final action = pill(tester).onPressed!;
+    editor.tagsController
+      ..clear()
+      ..addTag(TagSearchItem.fromString('cat'));
+    // Invoke Follow before the coalesced change reaches its scheduled frame.
+    action();
+    await drain(tester);
+    await settle(tester);
+    await confirm(tester);
+    await save(tester);
+    final typed = SearchQueryStructure.typedTags(const ['cat']);
+    expect((await saved()).queryStructure, typed);
+    expect(origin(tester)!.topic.queryStructure, typed);
+    expect(pill(tester).modified, isFalse);
+    expect(checks, isEmpty);
+    expect(find.text(checkWarning), findsNothing);
+  });
+
   testWidgets('valid pending chip and parked input are both included', (
     tester,
   ) async {
@@ -823,6 +1059,11 @@ void main() {
       await settle(tester);
       expect(find.byType(AlertDialog), findsNothing);
       expect(await saved(), original);
+      expect(
+        find.text('Finish entering a valid query before updating.'),
+        findsOneWidget,
+      );
+      if (mode == 'operator') await _capture(tester, 'search-query-validation');
       expect(
         editor.textController.text,
         mode == 'operator'
@@ -989,14 +1230,78 @@ void main() {
       expect((await saved()).query, 'dog');
       expect(pill(tester).modified, isFalse);
       expect(find.byType(AlertDialog), findsNothing);
-      expect(
-        find.text(
-          'Topic updated, but its preview could not be loaded. Refresh it later.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text(checkWarning), findsOneWidget);
     },
   );
+
+  for (final (label, width, scale) in [
+    ('standard', 390.0, 1.0),
+    ('narrow', 320.0, 1.0),
+    ('enlarged', 320.0, 2.0),
+  ]) {
+    testWidgets('follow feedback is readable and dismissible at $label size', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 840);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await open(tester, inFolder: true);
+      await change(tester);
+      await follow(tester);
+      await confirm(tester);
+      expect(confirmationText('Original Folder'), findsOneWidget);
+      expect(find.widgetWithText(SelectableText, 'cat'), findsOneWidget);
+      expect(find.widgetWithText(SelectableText, 'dog'), findsOneWidget);
+      await _capture(tester, '$label-update-confirmation');
+      controlChecks = true;
+      await save(tester);
+      expect(checks, hasLength(1));
+      checks.single.completeError(StateError('fixture check failed'));
+      await drain(tester);
+      await tester.pump(const Duration(seconds: 6));
+
+      final warning = find.text(checkWarning);
+      final close = find.byTooltip('Close');
+      final warningData = tester.getSemantics(warning).getSemanticsData();
+      final closeData = tester.getSemantics(close).getSemanticsData();
+      expect(
+        MediaQuery.textScalerOf(tester.element(warning)).scale(10),
+        10 * scale,
+      );
+      expect(warningData.label, checkWarning);
+      expect(warningData.flagsCollection.isLiveRegion, isTrue);
+      expect(closeData.tooltip, 'Close');
+      expect(closeData.hasAction(ui.SemanticsAction.tap), isTrue);
+      expect(
+        tester.getRect(warning).right,
+        lessThanOrEqualTo(tester.getRect(close).left),
+      );
+      expect(tester.getRect(close).right, lessThanOrEqualTo(width));
+      expect(tester.getSize(close).width, greaterThanOrEqualTo(48));
+      expect(tester.getSize(close).height, greaterThanOrEqualTo(48));
+      expect(tester.takeException(), isNull);
+      await _capture(
+        tester,
+        '$label-saved-warning',
+        semantics:
+            'viewport: ${width.toInt()} × 840 logical pixels\n'
+            'text scale: $scale\n'
+            'warning: ${warningData.label}\n'
+            'live region: ${warningData.flagsCollection.isLiveRegion}\n'
+            'dismiss: ${closeData.tooltip}\n'
+            'dismiss tap action: ${closeData.hasAction(ui.SemanticsAction.tap)}\n'
+            'dismiss size: ${tester.getSize(close)}\n'
+            'warning visible six seconds after completion: true\n',
+      );
+      await tester.tap(close);
+      await settle(tester);
+      expect(warning, findsNothing);
+      expect((await saved()).query, 'dog');
+      await _capture(tester, '$label-dismissed');
+    });
+  }
 
   testWidgets(
     'raw whitespace differences are harmless but a changed persisted representation is visible',
@@ -1103,6 +1408,52 @@ void main() {
       },
     );
   }
+}
+
+const _captureEnabled = bool.fromEnvironment('TOPIC_FEEDBACK_CAPTURE');
+
+Future<void> _loadCaptureFonts() async {
+  if (!_captureEnabled) return;
+  for (final (family, file) in [
+    ('Roboto', 'Roboto-Regular.ttf'),
+    ('MaterialIcons', 'MaterialIcons-Regular.otf'),
+  ]) {
+    final font = File(
+      '.fvm/flutter_sdk/bin/cache/artifacts/material_fonts/$file',
+    );
+    await (FontLoader(
+      family,
+    )..addFont(font.readAsBytes().then(ByteData.sublistView))).load();
+  }
+  await (FontLoader('packages/material_symbols_icons/MaterialSymbolsOutlined')
+        ..addFont(
+          rootBundle.load(
+            'packages/material_symbols_icons/lib/fonts/MaterialSymbolsOutlined.ttf',
+          ),
+        ))
+      .load();
+}
+
+Future<void> _capture(
+  WidgetTester tester,
+  String name, {
+  String? semantics,
+}) async {
+  if (!_captureEnabled) return;
+  final layer = tester.binding.renderViews.single.debugLayer! as OffsetLayer;
+  final bounds = Offset.zero & tester.view.physicalSize;
+  await tester.runAsync(() async {
+    final image = await layer.toImage(bounds);
+    final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+    image.dispose();
+    final output = Directory('.worktrees/_artifacts/218/visuals');
+    await output.create(recursive: true);
+    await File('${output.path}/$name.png')
+        .writeAsBytes(data.buffer.asUint8List());
+    if (semantics != null) {
+      await File('${output.path}/$name.txt').writeAsString(semantics);
+    }
+  });
 }
 
 class _Extractor implements MetatagExtractor {

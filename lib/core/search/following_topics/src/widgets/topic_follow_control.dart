@@ -34,7 +34,6 @@ class FollowTopicButton extends ConsumerStatefulWidget {
     this.compact = false,
     this.iconOnly = false,
     this.showCount = true,
-    this.onFeedback,
     super.key,
   });
 
@@ -46,7 +45,6 @@ class FollowTopicButton extends ConsumerStatefulWidget {
   final bool compact;
   final bool iconOnly;
   final bool showCount;
-  final ValueChanged<String?>? onFeedback;
 
   @override
   ConsumerState<FollowTopicButton> createState() => _FollowTopicButtonState();
@@ -54,27 +52,10 @@ class FollowTopicButton extends ConsumerStatefulWidget {
 
 class _FollowTopicButtonState extends ConsumerState<FollowTopicButton> {
   var _busy = false;
-  var _operationRevision = 0;
-
-  @override
-  void didUpdateWidget(covariant FollowTopicButton oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!_busy &&
-        (oldWidget.query != widget.query ||
-            oldWidget.originatingTopicId != widget.originatingTopicId)) {
-      _operationRevision++;
-      _busy = false;
-      widget.onFeedback?.call(null);
-    }
-  }
 
   Future<void> _open() async {
     if (_busy) return;
-    final revision = ++_operationRevision;
-    final profileId = ref.readConfig.id;
-    final query = widget.query;
     setState(() => _busy = true);
-    widget.onFeedback?.call(null);
     try {
       if (widget.onOpen case final open?) {
         await open();
@@ -83,22 +64,14 @@ class _FollowTopicButtonState extends ConsumerState<FollowTopicButton> {
       await showTopicFollowFlow(
         context,
         ref,
-        profileId: profileId,
-        query: query,
+        profileId: ref.readConfig.id,
+        query: widget.query,
         queryStructure: widget.queryStructure,
         originatingTopicId: widget.originatingTopicId,
         original: widget.original,
-        onFeedback: (message) {
-          if (mounted &&
-              revision == _operationRevision &&
-              ref.readConfig.id == profileId &&
-              widget.query == query) {
-            widget.onFeedback?.call(message);
-          }
-        },
       );
     } finally {
-      if (mounted && revision == _operationRevision) {
+      if (mounted) {
         setState(() => _busy = false);
       }
     }
@@ -248,7 +221,8 @@ Future<void> showTopicFollowFlow(
   String? initialFolderId,
   TopicSearchOrigin? original,
   ValueChanged<TopicSearchOrigin?>? onOriginChanged,
-  ValueChanged<String?>? onFeedback,
+  ValueChanged<String>? onSaveFailed,
+  ValueChanged<FollowingTopic>? onInitialCheckFailed,
 }) async {
   final state = ref.read(followingTopicsProvider).valueOrNull;
   if (state == null) return;
@@ -289,7 +263,7 @@ Future<void> showTopicFollowFlow(
             ? <String?>{}
             : <String?>{initialFolderId}
       : previousDestinations;
-  TopicSearchOrigin? updatedOriginal;
+  UpdatedTopic? updatedOriginal;
   final selectedDestinations = await showFollowTopicFolderPickerDialog(
     context,
     query: manageImported ? importedOrigin.query : query,
@@ -310,7 +284,6 @@ Future<void> showTopicFollowFlow(
               profile: updateProfile,
               query: query,
               structure: queryStructure,
-              onFeedback: (message) => onFeedback?.call(message),
             );
             return updatedOriginal != null;
           }
@@ -325,8 +298,19 @@ Future<void> showTopicFollowFlow(
   );
   if (selectedDestinations == null || !context.mounted) return;
   if (selectedDestinations is UpdatedOriginalTopic) {
-    onOriginChanged?.call(updatedOriginal);
+    final updated = updatedOriginal;
+    if (updated == null) return;
+    onOriginChanged?.call(updated.origin);
     Kurumi.showSuccessToast(context, context.t.following_topics.edit_updated);
+    if (updated.material) {
+      unawaited(
+        _checkSavedTopic(
+          ref.read(followingTopicsProvider.notifier),
+          updated.origin.topic.id,
+          () => onInitialCheckFailed?.call(updated.origin.topic),
+        ),
+      );
+    }
     return;
   }
   if (selectedDestinations is! FollowTopicDestinations) return;
@@ -372,9 +356,9 @@ Future<void> showTopicFollowFlow(
           );
         }
       }
-      onFeedback?.call(null);
       return;
     }
+    final trackingSupported = _trackingSupported(ref, profileId);
     final result = await notifier.setFollowDestinations(
       profileId: profileId,
       query: query,
@@ -390,15 +374,14 @@ Future<void> showTopicFollowFlow(
     } else if (result.added.length > 1) {
       onOriginChanged?.call(null);
     }
-    onFeedback?.call(null);
-    if (_trackingSupported(ref, profileId)) {
+    if (trackingSupported) {
       for (final topic in result.added) {
         unawaited(
-          notifier.refresh(topic.id).then((outcome) {
-            if (outcome is SearchRefreshFailed && context.mounted) {
-              onFeedback?.call(context.t.following_topics.snapshot_failed);
-            }
-          }),
+          _checkSavedTopic(
+            notifier,
+            topic.id,
+            () => onInitialCheckFailed?.call(topic),
+          ),
         );
       }
     }
@@ -430,8 +413,31 @@ Future<void> showTopicFollowFlow(
     }
   } catch (_) {
     if (context.mounted) {
-      onFeedback?.call(context.t.following_topics.save_failed);
+      final message = context.t.following_topics.save_failed;
+      if (onSaveFailed case final show?) {
+        show(message);
+      } else {
+        Kurumi.showErrorToast(context, message);
+      }
     }
+  }
+}
+
+Future<void> _checkSavedTopic(
+  FollowingTopicsNotifier notifier,
+  String id,
+  VoidCallback onFailure,
+) async {
+  final SearchRefreshOutcome outcome;
+  try {
+    outcome = await notifier.refresh(id);
+  } catch (_) {
+    onFailure();
+    return;
+  }
+  if (outcome case SearchRefreshFailed(:final kind)
+      when kind != SearchRefreshErrorKind.unsupported) {
+    onFailure();
   }
 }
 
