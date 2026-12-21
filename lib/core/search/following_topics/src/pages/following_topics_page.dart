@@ -146,10 +146,12 @@ class _FollowingTopicsPageState extends ConsumerState<FollowingTopicsPage> {
     _selection.removeListener(_selectionChanged);
     _selection.dispose();
     _scroll.dispose();
+    _filterController.dispose();
     super.dispose();
   }
 
-  var _filterQuery = '';
+  final _filterController = TextEditingController();
+  String get _filterQuery => _filterController.text;
   String? _filterProfileId;
   var _filterVisible = false;
   void _clearSelection() => _selection.disable();
@@ -388,7 +390,7 @@ class _FollowingTopicsPageState extends ConsumerState<FollowingTopicsPage> {
                     onPressed: () => setState(() {
                       _filterVisible = !_filterVisible;
                       if (!_filterVisible) {
-                        _filterQuery = '';
+                        _filterController.clear();
                         _filterProfileId = null;
                       }
                     }),
@@ -1206,19 +1208,21 @@ class _FollowingTopicsPageState extends ConsumerState<FollowingTopicsPage> {
                     children: [
                       Expanded(
                         child: BooruSearchBar(
+                          controller: _filterController,
                           dense: true,
                           leading: const Icon(Symbols.search),
                           hintText: strings.filter_topics,
                           trailing: _filterQuery.isEmpty
                               ? null
-                              : IconButton(
-                                  tooltip: context.t.generic.action.clear,
-                                  onPressed: () =>
-                                      setState(() => _filterQuery = ''),
-                                  icon: const Icon(Symbols.close),
+                              : TextFieldTapRegion(
+                                  child: IconButton(
+                                    tooltip: context.t.generic.action.clear,
+                                    onPressed: () =>
+                                        setState(_filterController.clear),
+                                    icon: const Icon(Symbols.close),
+                                  ),
                                 ),
-                          onChanged: (value) =>
-                              setState(() => _filterQuery = value),
+                          onChanged: (_) => setState(() {}),
                         ),
                       ),
                       const SizedBox(width: 8),
