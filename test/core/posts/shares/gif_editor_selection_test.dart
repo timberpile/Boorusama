@@ -272,15 +272,42 @@ void main() {
     },
   );
   test(
-    'fractional native FPS has an original endpoint and integer playback steps',
+    'fractional native FPS keeps the original endpoint and capped fast step',
     () {
       final value = selection(fps: 24000 / 1001);
       expect(value.sourceFrameRates.last, 24000 / 1001);
-      expect(value.playbackFrameRate, 24);
+      expect(value.playbackFrameRate, 24000 / 1001);
       expect(value.copyWith(speedPreset: 4).playbackFrameRate, 95);
       expect(value.speedChoices.length, 8);
     },
   );
+  for (final fps in [1.25, 7.14, 29.97, 30000 / 1001, 99.9]) {
+    test('normal playback keeps $fps fps through trim and export', () {
+      final value = selection(fps: fps).moveStart(const Duration(seconds: 2));
+      final normal = value.speedChoices[value.speedIndex];
+      expect(normal.ratio, 1);
+      expect(normal.frameRate, fps);
+      expect(value.speed, 1);
+      expect(value.outputDuration, const Duration(seconds: 11));
+      expect(value.settings.playbackFrameRate, fps);
+      final plan = value.plan;
+      expect(plan.start, value.start);
+      expect(plan.encodedSourceFrameRate, fps);
+      expect(plan.encodedPlaybackFrameRate, fps);
+      expect(plan.outputDuration, value.outputDuration);
+    });
+  }
+  test('reduced frames and changed speeds remain separate from Original', () {
+    final original = selection(fps: 7.14);
+    final reduced = original.copyWith(sourceFrameRate: 7);
+    expect(reduced.plan.playbackFrameRate, 7);
+    expect(reduced.plan.outputDuration, original.duration);
+    final slow = original.copyWith(speedPreset: .5);
+    expect(slow.plan.playbackFrameRate, 4);
+    expect(slow.plan.speed, 4 / 7.14);
+    final normal = slow.speedChoices.singleWhere((step) => step.ratio == 1);
+    expect(slow.copyWith(speedPreset: normal.ratio).plan.speed, 1);
+  });
   test('high playback rate drops retained images and preserves duration', () {
     final plan = selection(fps: 60).copyWith(speedPreset: 4).plan;
     expect(plan.playbackFrameRate, 240);

@@ -403,6 +403,43 @@ void main() {
     },
   );
 
+  test('only the final fractional interval can end at the trim boundary', () {
+    const request = GifEncodeRequest(
+      sourcePath: 'source.mp4',
+      outputPath: 'trim.gif',
+      plan: GifExportPlan(
+        start: Duration(seconds: 2),
+        duration: Duration(seconds: 11),
+        width: 32,
+        height: 18,
+        frameRate: 7.14,
+        rotationDegrees: 0,
+        sampleAspectRatio: 1,
+      ),
+    );
+    bool matches(List<int> delays) => gifOutputMatchesPlan(
+      _matchingEvidence(
+        request,
+        frameCount: delays.length,
+        frameDelayCentiseconds: delays,
+      ),
+      request.plan,
+    );
+    final prefix = List.filled(78, 14);
+    expect(matches([...prefix, 14]), isFalse); // Untrimmed nominal tail.
+    expect(matches([...prefix, 8]), isTrue);
+    expect(matches([...prefix, 0]), isFalse);
+    expect(matches([...prefix, 7]), isFalse);
+    expect(matches([...prefix, 9]), isFalse);
+    expect(matches([...prefix.take(77), 22]), isFalse); // Missing frame.
+    expect(matches([...prefix, 4, 4]), isFalse);
+    expect(
+      matches([15, ...prefix.skip(1), 7]),
+      isFalse,
+    ); // Same total, wrong PTS.
+    expect(matches([8, ...prefix]), isFalse);
+  });
+
   test('two frames at 1 FPS can produce a stubbed animated lease', () async {
     encoder.metadata = const GifSourceMetadata(
       duration: Duration(seconds: 30),

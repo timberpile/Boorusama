@@ -572,7 +572,7 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                               width: width,
                               height: height,
                               sourceFps: _fps(selected.sourceFrameRate),
-                              playbackFps: selected.playbackFrameRate,
+                              playbackFps: _fps(selected.playbackFrameRate),
                               percent: (selected.speed * 100).round(),
                             ),
                           ),
@@ -859,7 +859,7 @@ class _GifEditorPageState extends ConsumerState<GifEditorPage>
                           ),
                           Text(
                             t.playback(
-                              fps: selected.playbackFrameRate,
+                              fps: _fps(selected.playbackFrameRate),
                               percent: (selected.speed * 100).round(),
                             ),
                           ),

@@ -331,10 +331,23 @@ double? _ratio(Object? value, String separator) {
 
 List<String> gifEncodeArguments(GifEncodeRequest request) {
   final plan = request.plan;
+  final seconds = plan.duration.inMicroseconds / Duration.microsecondsPerSecond;
+  final startUs = plan.start.inMicroseconds;
+  final endUs = startUs + plan.duration.inMicroseconds;
+  // Seek coarsely, preserving the file-relative timeline. Apply both cuts
+  // in microseconds, not in source ticks (e.g. whole milliseconds in WebM).
+  // Anchor nearest sampling to the first retained image, but measure the
+  // end status from the requested start to preserve a partial final period.
+  // An early EOF stays relative to the actual images, without padding.
+  final sampling = plan.hasFractionalTiming
+      ? 'settb=AVTB,trim=start_pts=$startUs:end_pts=$endUs,'
+            "setpts='if(lt(PTS,$endUs),PTS-STARTPTS,PTS-$startUs)',"
+            'fps=${plan.encodedSourceFrameRate}:round=near:eof_action=pass,'
+            'trim=end_frame=${plan.expectedFrameCount},'
+      : 'trim=duration=$seconds,setpts=PTS-STARTPTS,fps=${plan.encodedSourceFrameRate},';
   // Per-frame palettes avoid palettegen buffering the whole animation.
   final filter =
-      'trim=duration=${plan.duration.inMicroseconds / 1000000},'
-      'setpts=PTS-STARTPTS,fps=${plan.encodedSourceFrameRate},'
+      '$sampling'
       'settb=1/100,setpts=round(N*100/${plan.encodedPlaybackFrameRate}),'
       'scale=${plan.width}:${plan.height}:flags=lanczos,setsar=1,'
       'split[frames][colors];[colors]palettegen=stats_mode=single[palette];'
@@ -346,8 +359,12 @@ List<String> gifEncodeArguments(GifEncodeRequest request) {
     '-xerror',
     '-threads',
     '1',
+    if (plan.hasFractionalTiming) ...['-copyts', '-start_at_zero'],
     '-ss',
-    '${plan.start.inMicroseconds / 1000000}',
+    if (plan.hasFractionalTiming)
+      '${plan.start.inSeconds}'
+    else
+      '${startUs / Duration.microsecondsPerSecond}',
     '-i',
     request.sourcePath,
     '-an',
@@ -361,10 +378,13 @@ List<String> gifEncodeArguments(GifEncodeRequest request) {
     'passthrough',
     '-enc_time_base',
     '1:100',
+    // Per-frame palettes can reuse a color index for a different color.
+    // Transparency differencing can then leave stale pixels in the GIF.
+    if (plan.hasFractionalTiming) ...['-gifflags', '-transdiff'],
     '-loop',
     '0',
     '-final_delay',
-    '${(100 / plan.encodedPlaybackFrameRate).round().clamp(1, 100)}',
+    '${plan.finalDelayCentiseconds}',
     '-fs',
     '${request.maxOutputBytes + 1}',
     '-f',

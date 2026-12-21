@@ -5,7 +5,7 @@ import 'gif_export_contract.dart';
 class GifSpeedChoice {
   const GifSpeedChoice(this.ratio, this.frameRate);
   final double ratio;
-  final int frameRate;
+  final double frameRate;
 }
 
 class GifEditorSelection {
@@ -68,13 +68,19 @@ class GifEditorSelection {
     if (source.frameRate! != source.frameRate!.floor()) source.frameRate!,
   ];
 
+  double _playbackRate(double ratio) {
+    // At 100%, rounding the retained rate would change the clip duration.
+    if (ratio == 1) return sourceFrameRate;
+    return (sourceFrameRate * ratio).roundToDouble().clamp(
+      1.0,
+      (sourceFrameRate * 4).floorToDouble(),
+    );
+  }
+
   List<GifSpeedChoice> get speedChoices {
-    final choices = <int, GifSpeedChoice>{};
+    final choices = <double, GifSpeedChoice>{};
     for (final ratio in speedRatios) {
-      final fps = (sourceFrameRate * ratio).round().clamp(
-        1,
-        (sourceFrameRate * 4).floor(),
-      );
+      final fps = _playbackRate(ratio);
       final previous = choices[fps];
       if (previous == null ||
           (fps / sourceFrameRate - ratio).abs() <
@@ -86,10 +92,7 @@ class GifEditorSelection {
       ..sort((a, b) => a.frameRate.compareTo(b.frameRate));
   }
 
-  int get playbackFrameRate => (sourceFrameRate * speedPreset).round().clamp(
-    1,
-    (sourceFrameRate * 4).floor(),
-  );
+  double get playbackFrameRate => _playbackRate(speedPreset);
   double get speed => playbackFrameRate / sourceFrameRate;
   int get speedIndex => speedChoices.indexWhere(
     (choice) => choice.frameRate == playbackFrameRate,

@@ -428,6 +428,20 @@ bool gifOutputMatchesPlan(GifOutputValidation validation, GifExportPlan plan) {
     return false;
   }
 
+  if (plan.hasFractionalTiming) {
+    // A shortened final interval is valid only on the complete sample grid.
+    // Never compensate for missing frames or cadence errors with a longer tail.
+    if (count != plan.expectedFrameCount) return false;
+    var ticks = 0;
+    for (final (index, delay) in delays.indexed) {
+      if (delay <= 0 || ticks != plan.frameStartCentiseconds(index)) {
+        return false;
+      }
+      ticks += delay;
+    }
+    return delays.last == plan.finalDelayCentiseconds;
+  }
+
   if ((count - plan.expectedFrameCount).abs() > 1) {
     return false;
   }

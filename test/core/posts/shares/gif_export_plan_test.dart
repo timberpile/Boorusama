@@ -145,6 +145,29 @@ void main() {
     );
   });
 
+  test('a non-finite playback rate cannot bypass the speed limits', () {
+    expect(
+      () => GifExportPlan.fromSource(
+        complete,
+        mimeType: 'video/mp4',
+        settings: const GifExportSettings(
+          start: Duration.zero,
+          duration: Duration(seconds: 6),
+          resolution: GifResolution.original,
+          frameRate: GifFrameRate.original,
+          playbackFrameRate: double.nan,
+        ),
+      ),
+      throwsA(
+        isA<GifConversionException>().having(
+          (e) => e.failure,
+          'failure',
+          GifConversionFailure.invalidTrim,
+        ),
+      ),
+    );
+  });
+
   final unsafeFrameRates = [
     0.0,
     -1.0,

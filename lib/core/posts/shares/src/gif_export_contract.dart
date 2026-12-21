@@ -83,7 +83,7 @@ class GifExportSettings {
   final GifFrameRate frameRate;
   final int? resolutionPercent;
   final double? sourceFrameRate;
-  final int? playbackFrameRate;
+  final num? playbackFrameRate;
 }
 
 class GifExportPlan {
@@ -225,7 +225,9 @@ class GifExportPlan {
       throw const GifConversionException(GifConversionFailure.frameRateUnknown);
     }
     final playbackRate = selected.playbackFrameRate?.toDouble() ?? frameRate;
-    if (playbackRate < 1 || playbackRate > frameRate * 4) {
+    if (!playbackRate.isFinite ||
+        playbackRate < 1 ||
+        playbackRate > frameRate * 4) {
       throw const GifConversionException(GifConversionFailure.invalidTrim);
     }
     // Above 100 playback FPS, retain fewer images while preserving the speed:
@@ -269,11 +271,33 @@ class GifExportPlan {
   double get speed => playbackFrameRate / frameRate;
   double get encodedPlaybackFrameRate => math.min(100, playbackFrameRate);
   double get encodedSourceFrameRate => encodedPlaybackFrameRate / speed;
-  int get expectedFrameCount =>
-      (duration.inMicroseconds *
-              encodedSourceFrameRate /
-              Duration.microsecondsPerSecond)
-          .ceil();
+  bool get hasFractionalTiming =>
+      playbackFrameRate == frameRate && frameRate != frameRate.truncate();
+
+  int frameStartCentiseconds(int index) =>
+      (index * 100 / encodedPlaybackFrameRate).round();
+
+  int get _endCentiseconds => (outputDuration.inMicroseconds / 10000).round();
+
+  int get expectedFrameCount {
+    final count =
+        (duration.inMicroseconds *
+                encodedSourceFrameRate /
+                Duration.microsecondsPerSecond)
+            .ceil();
+    // A sub-tick remainder (including probe rounding) may put the last
+    // sample exactly at the GIF endpoint. It has no display interval.
+    if (hasFractionalTiming &&
+        frameStartCentiseconds(count - 1) >= _endCentiseconds) {
+      return count - 1;
+    }
+    return count;
+  }
+
+  int get finalDelayCentiseconds => hasFractionalTiming
+      ? _endCentiseconds - frameStartCentiseconds(expectedFrameCount - 1)
+      : (100 / encodedPlaybackFrameRate).round().clamp(1, 100);
+
   Duration get outputDuration => Duration(
     microseconds: (duration.inMicroseconds / speed).round(),
   );

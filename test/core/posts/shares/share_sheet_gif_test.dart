@@ -542,6 +542,46 @@ void main() {
     });
   }
 
+  testWidgets(
+    'Create GIF shows the same fractional speed before and after export',
+    (tester) async {
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('gif-rate-sheet-'),
+      ))!;
+      addTearDown(() => root.delete(recursive: true));
+      final encoder = _Encoder(
+        duration: const Duration(seconds: 7),
+        frameRate: 7.14,
+      );
+      await _open(tester, post: _video, backend: encoder, root: root);
+      await tester.runAsync(
+        () => tester.tap(find.byKey(const ValueKey('create-gif'))),
+      );
+      final convert = find.byKey(const ValueKey('gif-convert'));
+      await _driveUntil(tester, () => convert.evaluate().isNotEmpty);
+      await tester.ensureVisible(find.byKey(const ValueKey('gif-speed')));
+      await tester.pump();
+      expect(find.text('7.14 fps · 100%'), findsOneWidget);
+      expect(find.text('7.0 s selected → 7.0 s GIF'), findsOneWidget);
+      await tester.runAsync(() => tester.tap(convert.hitTestable()));
+      await _driveUntil(
+        tester,
+        () => find.byKey(const ValueKey('gif-adjust')).evaluate().isNotEmpty,
+      );
+      expect(encoder.lastPlan!.playbackFrameRate, 7.14);
+      expect(
+        find.text('7.0 s GIF · 16 × 16 · 7.14 → 7.14 fps · 100%'),
+        findsOneWidget,
+      );
+      await tester.binding.handlePopRoute();
+      await _driveUntil(
+        tester,
+        () => Directory('${root.path}/boorusama-share').listSync().isEmpty,
+        advance: const Duration(milliseconds: 50),
+      );
+    },
+  );
+
   testWidgets('Share Create GIF offers the complete 624-frame output', (
     tester,
   ) async {
