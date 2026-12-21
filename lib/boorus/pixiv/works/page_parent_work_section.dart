@@ -50,15 +50,18 @@ class PixivParentWorkSection extends ConsumerWidget {
       // Imported snapshots can retain an invalid source ID.
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
+    // A Page snapshot can store the number of available originals instead
+    // of a declared total. Only the Work itself can confirm a single image.
+    final count = data.pageCount > 1 ? data.pageCount : null;
     return SliverToBoxAdapter(
       child: PoolTileList<PixivPostData>(
         key: const ValueKey('pixiv-page-parent-work'),
         title: context.t.content_viewer.parent_work,
         pools: [data],
         name: (page) => context.t.content_viewer.work_number(id: page.illustId),
-        postCount: (page) => page.pageCount > 0 ? page.pageCount : null,
+        postCount: (_) => count,
         countLabel: (count) => context.t.content_viewer.page_counter(n: count),
-        onTap: (ref, page) {
+        onTap: (ref, _) {
           final current = ref.read(contentAccessContextProvider(access.key));
           if (current == null || !access.hasSameAuthorization(current)) return;
           goToPostDetailsPageCore<Post>(
@@ -72,7 +75,7 @@ class PixivParentWorkSection extends ConsumerWidget {
               GroupViewerEntry(
                 summary: ContentGroupSummary(
                   reference: parent,
-                  memberCount: page.pageCount > 0 ? page.pageCount : null,
+                  memberCount: count,
                 ),
                 occurrenceId: Object(),
                 source: ViewerSourceBinding(access.config!),

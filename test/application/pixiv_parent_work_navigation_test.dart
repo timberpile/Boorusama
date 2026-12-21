@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../support/navigation_panel_test_utils.dart';
 
 import 'package:boorusama/boorus/pixiv/pixiv.dart';
@@ -7,6 +9,8 @@ import 'package:boorusama/boorus/pixiv/works/work_mapper.dart';
 import 'package:boorusama/boorus/pixiv/works/work_source.dart';
 import 'package:boorusama/core/bookmarks/providers.dart';
 import 'package:boorusama/core/bookmarks/src/pages/bookmark_page.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_group.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/scoped_bookmark_button.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_local_group_card.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_library_state.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
@@ -37,22 +41,38 @@ class _SavedPage extends BookmarkLibraryNotifier {
 }
 
 void main() {
-  for (final reduced in [false, true]) {
+  for (final (:reduced, :unknown) in [
+    (reduced: false, unknown: false),
+    (reduced: true, unknown: false),
+    (reduced: true, unknown: true),
+  ]) {
     testWidgets(
-      'Page Bookmark to parent Work and Back keeps navigation hidden, reduced=$reduced',
+      unknown
+          ? 'Parent Work keeps the saved Page action when its count was inferred'
+          : 'Page Bookmark to parent Work and Back keeps navigation hidden, reduced=$reduced',
       (tester) async {
         final backend = FakeBooruBackend(
           additionalBoorus: {BooruType.pixiv: createPixiv().parser.parse()},
         )..registry.register(BooruType.pixiv, createPixiv());
         final access = workAccess();
-        final dto = work(id: 456);
-        final post = pixivWorkPagePosts(dto, access)[2];
+        final dto = unknown
+            ? work(id: 456, pageCount: null, pages: [page(456, 0)])
+            : work(id: 456);
+        final gate = unknown ? Completer<void>() : null;
+        final post = pixivWorkPagePosts(dto, access).last;
         final saved = PixivPageBookmarkTarget(access: access, post: post)
             .draft(currentAccess: access, at: DateTime.utc(2026, 11, 14))
             .copyWith(id: 901);
         final library = BookmarkLibraryState(
           bookmarks: [saved],
-          groups: const [],
+          groups: [
+            if (unknown)
+              BookmarkGroup(
+                id: defaultBookmarkGroupId,
+                name: 'Default',
+                bookmarkIds: {saved.id},
+              ),
+          ],
         );
         final harness = await HeadlessAppHarness.mount(
           tester,
@@ -71,7 +91,10 @@ void main() {
             contentGroupSourceProvider.overrideWith((ref, key) {
               final source = PixivWorkSource(
                 access: ref.watch(contentAccessContextProvider(key))!,
-                fetchWork: (_) async => dto,
+                fetchWork: (_) async {
+                  if (gate != null) await gate.future;
+                  return dto;
+                },
               );
               ref.onDispose(source.dispose);
               return source;
@@ -133,7 +156,7 @@ void main() {
           await harness.settle(tester);
           expectHidden();
           final workRoute = binding.currentRoute!;
-          if (!reduced && visit == 0) {
+          if (visit == 0 && (!reduced || unknown)) {
             final workPager = tester
                 .widget<PostDetailsPageView>(
                   find.byType(PostDetailsPageView).hitTestable(),
@@ -143,6 +166,29 @@ void main() {
               tester,
               workPager.expandToSnapPoint(),
             );
+          }
+          if (gate != null && visit == 0) {
+            expect(post.pixivData!.pageCount, 1);
+            IconButton action(String label) => tester.widget<IconButton>(
+              find.byWidgetPredicate(
+                (widget) => widget is IconButton && widget.tooltip == label,
+                description: label,
+              ),
+            );
+            expect(action('Bookmark: Entire Work').onPressed, isNotNull);
+            expect(action('Bookmark: Current Page').onPressed, isNull);
+            gate.complete();
+            await harness.settle(tester);
+            expect(action('Bookmark: Current Page').onPressed, isNotNull);
+            final icons = tester.widgetList<ScopedBookmarkIcon>(
+              find.byType(ScopedBookmarkIcon).hitTestable(),
+            );
+            bool savedFor(BookmarkTargetScope scope) =>
+                icons.singleWhere((icon) => icon.scope == scope).saved;
+            expect(savedFor(BookmarkTargetScope.member), isTrue);
+            expect(savedFor(BookmarkTargetScope.group), isFalse);
+          }
+          if (!reduced && visit == 0) {
             final more = find.byIcon(Icons.more_horiz).hitTestable();
             await harness.pumpUntilFound(tester, more);
             await tester.tap(more);
@@ -204,7 +250,7 @@ void main() {
             container.read(navigationChromeProvider).viewerBottomObstruction,
             pageObstruction,
           );
-          expect(currentDetailPost(tester).pageIndex, 2);
+          expect(currentDetailPost(tester).pageIndex, unknown ? 0 : 2);
           expect(container.read(bookmarkProvider).requireValue.records, [
             saved,
           ]);

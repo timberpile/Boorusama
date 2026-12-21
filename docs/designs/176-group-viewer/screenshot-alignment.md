@@ -196,6 +196,8 @@ Each chooser row shows its **own** saved state/count, not one misleading combine
 
 ## Accepted dual Bookmark buttons (design decision, 2026-11-18)
 
+**Exception (#251):** For a Pixiv Work confirmed to have one image, show only **Entire Work**, including while Details load. A single resolved Page does not establish the Work total. Keep separate Page and Work actions for unknown or multiple images, and preserve independently saved Pages.
+
 **User decision:** use **two separate, simultaneously visible local Bookmark buttons**, each displaying a **small scope icon**. This replaces the split-action chooser recommended in the previous section. It does not change the accepted B+ mode switch or introduce another viewer. The existing toolbar height is retained.
 
 **Single (both Immersive and Detailed):** place both Bookmarks together at the start of the existing lower action row. The **first** is the current **Page/Post** bookmark, shown as the familiar outline/filled Bookmark icon with a small *image* corner badge. The **second** is the **whole Work/Pool/Series/Related Group** bookmark, with the same Bookmark icon and a small *stacked-layer* corner badge. Each is a separate full-size tap/focus target, not one split-button target and not a long-press-only alternative. The scope appears in the accessible label and tooltip: `Bookmark current Page/Post` or `Bookmark entire Work/Pool/Series/Related Group`. A filled Bookmark means that *that particular entity* has a saved folder membership.

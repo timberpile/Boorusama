@@ -96,20 +96,26 @@ class SimplePostActionToolbar<T extends Post> extends ConsumerWidget {
                 ),
               ),
             ...voteActions,
-            ViewerToolbarButtonData(
-              action: ViewerToolbarAction.bookmark,
-              required: true,
-              widget:
-                  scoped?.bookmarkButton ??
-                  BookmarkPostButton(post: post, config: auth),
-              menuBuilder: (_, _) => BookmarkPostButton(
-                post: post,
-                config: auth,
-                menuItem: true,
+            if (scoped == null)
+              ViewerToolbarButtonData(
+                action: ViewerToolbarAction.bookmark,
+                required: true,
+                widget: BookmarkPostButton(post: post, config: auth),
+                menuBuilder: (_, _) => BookmarkPostButton(
+                  post: post,
+                  config: auth,
+                  menuItem: true,
+                ),
+                title: context.t.post.action.bookmark,
+                icon: const Icon(Icons.bookmark_border),
+              )
+            else if (scoped.bookmarkButton case final memberBookmark?)
+              ButtonData(
+                required: true,
+                widget: memberBookmark,
+                title: context.t.post.action.bookmark,
+                icon: const Icon(Icons.bookmark_border),
               ),
-              title: context.t.post.action.bookmark,
-              icon: const Icon(Icons.bookmark_border),
-            ),
             if (scoped?.groupBookmarkButton case final groupBookmark?)
               ButtonData(
                 required: true,

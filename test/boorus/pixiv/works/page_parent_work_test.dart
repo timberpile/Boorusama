@@ -61,7 +61,7 @@ void main() {
   }
 
   for (final count in [0, 1, 7]) {
-    testWidgets('Page snapshot count $count is displayed without inference', (
+    testWidgets('Parent Work uses only multi-Page hints, count=$count', (
       tester,
     ) async {
       final access = workAccess();
@@ -73,17 +73,21 @@ void main() {
           'pageCount': count,
         }, version: 1),
       );
-      await _pump(tester, post: post);
+      final harness = await _pump(tester, post: post);
       expect(find.text('Work #456'), findsOneWidget);
-      expect(find.text('1 Page'), count == 1 ? findsOneWidget : findsNothing);
+      expect(find.text('1 Page'), findsNothing);
       expect(
         find.text('$count Pages'),
         count > 1 ? findsOneWidget : findsNothing,
       );
       expect(
         tester.widget<ListTile>(find.byType(ListTile)).subtitle,
-        count == 0 ? isNull : isNotNull,
+        count > 1 ? isNotNull : isNull,
       );
+      await tester.tap(find.text('Work #456'));
+      await tester.pumpAndSettle();
+      final entry = harness.opened!.entries!.single as GroupViewerEntry;
+      expect(entry.summary.memberCount, count > 1 ? count : null);
     });
   }
 

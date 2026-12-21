@@ -3,6 +3,7 @@ import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
 import '../../../../../foundation/loggers.dart';
+import '../../../../boorus/booru/types.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../content/content_access_provider.dart';
 import '../../../../content/groups/group_members_provider.dart';
@@ -212,6 +213,13 @@ class _MediaGroupActionsState extends ConsumerState<MediaGroupActions> {
         : null;
     final access = state.access;
     final entry = widget.entry;
+    // Use the entry only until the source responds. A fresh unknown total
+    // supersedes a saved single, even if only one Page has resolved so far.
+    final declaredCount = state.details == null && state.members == null
+        ? entry.storedDetails?.summary.memberCount ?? entry.summary.memberCount
+        : state.details?.summary.memberCount ?? state.members?.sourceTotal;
+    final workOnly =
+        entry.contentReference.engine == BooruType.pixiv && declaredCount == 1;
     final favoritePresentation = switch (presentation) {
       final BooruMediaGroupFavoritePresentation value => value,
       _ => null,
@@ -245,12 +253,14 @@ class _MediaGroupActionsState extends ConsumerState<MediaGroupActions> {
                   !ref.read(mediaGroupProvider(entry)).failed,
               builder: builder,
             ),
-      bookmarkButton: GroupScopedBookmarkButton(
-        entry: widget.entry,
-        wholeGroup: false,
-        metadata: bookmarkData,
-        post: page,
-      ),
+      bookmarkButton: workOnly
+          ? null
+          : GroupScopedBookmarkButton(
+              entry: entry,
+              wholeGroup: false,
+              metadata: bookmarkData,
+              post: page,
+            ),
       groupBookmarkButton: GroupScopedBookmarkButton(
         entry: widget.entry,
         wholeGroup: true,
@@ -314,20 +324,20 @@ class MediaGroupSummaryActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final actions = PostActionToolbarScope.maybeOf(context);
-    final bookmark = actions?.bookmarkButton;
-    if (bookmark == null) return const SliverToBoxAdapter();
+    if (actions == null) return const SliverToBoxAdapter();
     Widget buildRow(BuildContext context, List<ButtonData> favorites) =>
         BooruMenuButtonRow(
           buttonWidth: 48,
           buttons: [
             ...favorites,
-            ButtonData(
-              required: true,
-              widget: bookmark,
-              title: context.t.post.action.bookmark,
-              icon: const Icon(Icons.bookmark_border),
-            ),
-            if (actions?.groupBookmarkButton case final groupButton?)
+            if (actions.bookmarkButton case final bookmark?)
+              ButtonData(
+                required: true,
+                widget: bookmark,
+                title: context.t.post.action.bookmark,
+                icon: const Icon(Icons.bookmark_border),
+              ),
+            if (actions.groupBookmarkButton case final groupButton?)
               ButtonData(
                 required: true,
                 widget: groupButton,
@@ -340,12 +350,12 @@ class MediaGroupSummaryActions extends StatelessWidget {
               title: context.t.post.action.share,
               icon: const Icon(Icons.share),
             ),
-            ...actions!.additionalButtons,
+            ...actions.additionalButtons,
           ],
         );
     return SliverToBoxAdapter(
       child:
-          actions?.buildGroupFavoriteActions?.call(buildRow) ??
+          actions.buildGroupFavoriteActions?.call(buildRow) ??
           buildRow(context, const []),
     );
   }

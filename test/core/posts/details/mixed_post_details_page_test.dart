@@ -29,6 +29,7 @@ import 'package:boorusama/core/posts/media_preload/types.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_grid_item.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_grid.dart';
 import 'package:boorusama/core/posts/details/src/providers/group_reading_provider.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/bookmark_group_picker.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/scoped_bookmark_button.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_provider.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_library_state.dart';
@@ -6902,6 +6903,74 @@ void main() {
     }
   });
 
+  for (final available in [2, 1]) {
+    testWidgets(
+      'fresh Pixiv Work with unknown total supersedes stored single ($available available)',
+      (tester) async {
+        _mobileViewport(tester);
+        final config = _configs[2];
+        final access = ContentAccessContext.profile(
+          config: config,
+          authEpoch: 1,
+          policyEpoch: 1,
+        );
+        final stored = pixivWorkDetails(works.work(pageCount: 1), access);
+        final entry = GroupViewerEntry(
+          summary: stored.summary,
+          storedDetails: stored,
+          occurrenceId: 'saved-single',
+          source: ViewerSourceBinding(config),
+        );
+        final harness = _Harness(
+          posts: const [],
+          loadMedia: false,
+          entries: [entry],
+          overrides: [bookmarkProvider.overrideWith(_ViewerBookmarks.new)],
+          mediaCapability: BooruGroupCapability(
+            engine: BooruType.pixiv,
+            keyCodec: const BooruContentKeyCodec(BooruType.pixiv),
+            presentation: const PixivWorkPresentation(),
+            createSource: (_, actor) => PixivWorkSource(
+              access: actor,
+              fetchWork: (id) async => works.work(
+                id: id,
+                pageCount: null,
+                pages: [for (var i = 0; i < available; i++) works.page(id, i)],
+              ),
+            ),
+          ),
+        );
+        _disposeAfterUnmount(tester, harness.dispose);
+        await tester.pumpWidget(harness.build());
+        await tester.pumpAndSettle();
+        await _pageViewController(tester).expandToSnapPoint();
+        await tester.pumpAndSettle();
+        final state = harness.container.read(mediaGroupProvider(entry));
+        expect(state.details!.summary.memberCount, isNull);
+        expect(state.members!.resolved, hasLength(available));
+        expect(
+          find.byTooltip('Bookmark: Entire Work').hitTestable(),
+          findsOneWidget,
+        );
+        expect(
+          find.byTooltip('Bookmark: Current Page').hitTestable(),
+          findsOneWidget,
+        );
+        final member = tester
+            .widgetList<ScopedBookmarkButton>(
+              find.byType(ScopedBookmarkButton).hitTestable(),
+            )
+            .singleWhere(
+              (button) => button.scope == BookmarkTargetScope.member,
+            );
+        expect(
+          (member.request! as PostBookmarkPickerRequest).post,
+          same(state.postAt(0)),
+        );
+      },
+    );
+  }
+
   for (final advertised in [1, 3]) {
     testWidgets(
       'single-image Pixiv Work stays in Single during Timeline swipes (listed Pages: $advertised)',
@@ -6964,6 +7033,15 @@ void main() {
         await pager.expandToSnapPoint();
         await tester.pumpAndSettle();
         expect(toggle, findsNothing);
+        expect(
+          find.byTooltip('Bookmark: Entire Work').hitTestable(),
+          findsOneWidget,
+        );
+        expect(
+          find.byTooltip('Bookmark: Current Page').hitTestable(),
+          findsNothing,
+        );
+        expect(find.byTooltip('Bookmark Groups').hitTestable(), findsNothing);
         await pager.resetSheet();
         await tester.pumpAndSettle();
 

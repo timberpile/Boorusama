@@ -88,7 +88,7 @@ void main() {
       },
     );
     testWidgets(
-      'one-Page Work keeps both direct Bookmark targets, narrow=$narrow',
+      'confirming one Page leaves only the Work action and preserves a saved Page, narrow=$narrow',
       (tester) async {
         final fixture = await mountWorkBookmarks(
           tester,
@@ -97,7 +97,7 @@ void main() {
         );
         fixture.data.value = bookmarkData(
           fixture.access,
-          pageCount: 1,
+          pageCount: null,
           page: 0,
         );
         await tester.pumpAndSettle();
@@ -108,23 +108,44 @@ void main() {
         await tester.tap(find.byTooltip('Bookmark: Current Page'));
         await tester.pumpAndSettle();
         await saveBookmark(tester, fixture);
-        expect(
-          fixture.container.read(bookmarkProvider).requireValue.records.single,
-          isA<PostBookmark>(),
+        final container = ProviderScope.containerOf(
+          tester.element(find.byTooltip('Bookmark: Entire Work')),
+          listen: false,
         );
-        expect(
-          tester
-              .widgetList<ScopedBookmarkIcon>(find.byType(ScopedBookmarkIcon))
-              .singleWhere((icon) => icon.scope == BookmarkTargetScope.group)
-              .saved,
-          isFalse,
-        );
+        final page =
+            container.read(bookmarkProvider).requireValue.records.single
+                as PostBookmark;
+        final single = bookmarkData(fixture.access, pageCount: 1, page: 0);
+        for (final data in [
+          GroupBookmarkPresentationData(
+            access: fixture.access,
+            summary: single.summary,
+          ),
+          single,
+        ]) {
+          fixture.data.value = data;
+          await tester.pumpAndSettle();
+          expect(find.byTooltip('Bookmark: Current Page'), findsNothing);
+          final icon = tester.widget<ScopedBookmarkIcon>(
+            find.byType(ScopedBookmarkIcon),
+          );
+          expect(icon.scope, BookmarkTargetScope.group);
+          expect(icon.saved, isFalse);
+        }
         await tester.tap(find.byTooltip('Bookmark: Entire Work'));
         await tester.pumpAndSettle();
         await saveBookmark(tester, fixture);
+        final library = container.read(bookmarkProvider).requireValue;
+        expect(library.records.whereType<PostBookmark>().single, page);
+        final work = library.records.whereType<ContentGroupBookmark>().single;
+        expect(work.reference, single.summary.reference);
+        expect(library.membershipsForId(work.id), {fixture.destinationId});
+        expect(library.membershipsForId(page.id), {fixture.destinationId});
         expect(
-          fixture.container.read(bookmarkProvider).requireValue.records,
-          hasLength(2),
+          tester
+              .widget<ScopedBookmarkIcon>(find.byType(ScopedBookmarkIcon))
+              .saved,
+          isTrue,
         );
       },
     );
