@@ -24,6 +24,7 @@ import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/search/search/src/widgets/selected_tag_chip.dart';
 import 'package:boorusama/core/search/suggestions/tag_suggestion_item.dart';
+import 'package:boorusama/core/widgets/multi_select_button.dart';
 import 'package:boorusama/core/widgets/widgets.dart' show NoDataBox;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -496,6 +497,68 @@ void main() {
         await scenario.harness.settle(tester);
         expect(controller.offset, closeTo(before, 1));
         expect(find.byType(TagSuggestionItem).hitTestable(), findsWidgets);
+      },
+    );
+  }
+
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'Remove From counts have readable contrast on split and leaf rows in $brightness',
+      (tester) async {
+        final scenario = await _mount(
+          tester,
+          themeMode: brightness == Brightness.light
+              ? KurumiThemeMode.light
+              : KurumiThemeMode.dark,
+          stateBuilder: (config) {
+            final base = _libraryState(config);
+            return BookmarkLibraryState(
+              bookmarks: base.items,
+              records: base.items,
+              groups: [
+                ...base.groups,
+                BookmarkGroup(
+                  id: '10000000-0000-4000-8000-000000000005',
+                  name: 'Shared',
+                  bookmarkIds: const {101, 102},
+                ),
+              ],
+            );
+          },
+        );
+        final harness = scenario.harness;
+        await _openGroup(tester, harness, _rootId);
+        await tester.tap(find.byKey(const Key('bookmark-group-view-mode')));
+        await harness.settle(tester);
+        await tester.longPress(postTile(101));
+        await harness.settle(tester);
+        await tester.tap(postTile(102));
+        await harness.settle(tester);
+        await tester.tap(find.byType(MultiSelectPopupButton).first);
+        await harness.settle(tester);
+        await tester.tap(find.text('Remove From'));
+        await harness.settle(tester);
+
+        final surface = tester.element(
+          find.byKey(const Key('bookmark-batch-surface')),
+        );
+        expect(Theme.of(surface).brightness, brightness);
+        final background = surface
+            .findAncestorWidgetOfExactType<Material>()!
+            .color!;
+        for (final label in ['1 of 2 selected', '2 of 2 selected']) {
+          final count = tester.renderObject<RenderParagraph>(find.text(label));
+          final ink = Color.alphaBlend(count.text.style!.color!, background);
+          final luminances = [
+            ink.computeLuminance(),
+            background.computeLuminance(),
+          ]..sort();
+          expect(
+            (luminances.last + .05) / (luminances.first + .05),
+            greaterThanOrEqualTo(4.5),
+            reason: '$label: $ink on $background',
+          );
+        }
       },
     );
   }

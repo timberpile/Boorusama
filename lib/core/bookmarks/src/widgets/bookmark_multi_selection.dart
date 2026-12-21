@@ -261,7 +261,6 @@ class BookmarkMultiSelectionMenu extends ConsumerStatefulWidget {
     required this.config,
     required this.onCompleted,
     this.currentGroupId,
-    this.sourceGroupIds,
     this.pools = const [],
     this.records = const [],
     super.key,
@@ -273,12 +272,9 @@ class BookmarkMultiSelectionMenu extends ConsumerStatefulWidget {
   final BooruConfigAuth config;
   final Future<void> Function() onCompleted;
 
-  /// The listing's actual group, not the globally active bookmark target.
-  /// Null keeps All Bookmarks and ordinary post selections unchanged.
+  /// Only a direct group listing offers one-tap Remove. The Remove From
+  /// picker uses the selection's writable memberships regardless of the view.
   final String? currentGroupId;
-
-  /// Aggregate views require an explicit direct source within this set.
-  final Set<String>? sourceGroupIds;
 
   @override
   ConsumerState<BookmarkMultiSelectionMenu> createState() =>
@@ -384,9 +380,6 @@ class _BookmarkMultiSelectionMenuState
             pools: useRecords ? const [] : selectedPools,
             records: selectedRecords,
             config: config,
-            allowedGroupIds: operation == BookmarkMultiSelectionOperation.remove
-                ? widget.sourceGroupIds
-                : null,
           )
         : BookmarkGroupSelectionTarget(directGroupId, '');
     if (target == null || !navigator.mounted) return;
@@ -589,6 +582,7 @@ class _BookmarkGroupSelectionDialog extends ConsumerWidget {
     detail: context.t.bookmark.bulk.membership_count
         .replaceAll('{0}', '$count')
         .replaceAll('{1}', '$_count'),
+    detailColor: Theme.of(context).colorScheme.onSurfaceVariant,
     hideOnTap: false,
     onTap: () => Navigator.pop(context, target),
   );

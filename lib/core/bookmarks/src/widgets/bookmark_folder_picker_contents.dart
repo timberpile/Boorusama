@@ -581,6 +581,7 @@ class BookmarkPickerMenuItem extends StatelessWidget {
     required this.onTap,
     this.trailing,
     this.detail,
+    this.detailColor,
     this.hideOnTap = true,
     super.key,
   });
@@ -590,6 +591,7 @@ class BookmarkPickerMenuItem extends StatelessWidget {
   final Widget? trailing;
   final VoidCallback? onTap;
   final String? detail;
+  final Color? detailColor;
   final bool hideOnTap;
 
   @override
@@ -604,6 +606,7 @@ class BookmarkPickerMenuItem extends StatelessWidget {
         title: BookmarkPickerLabel(
           label: title,
           detail: detail,
+          detailColor: detailColor,
           enabled: onTap != null,
         ),
         trailing: trailing == null
@@ -622,12 +625,14 @@ class BookmarkPickerLabel extends StatelessWidget {
   const BookmarkPickerLabel({
     required this.label,
     this.detail,
+    this.detailColor,
     this.enabled = true,
     super.key,
   });
 
   final String label;
   final String? detail;
+  final Color? detailColor;
   final bool enabled;
 
   @override
@@ -662,6 +667,7 @@ class BookmarkPickerLabel extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.labelSmall?.copyWith(
                   color:
+                      detailColor ??
                       theme.dividerTheme.color ??
                       theme.colorScheme.outlineVariant,
                 ),

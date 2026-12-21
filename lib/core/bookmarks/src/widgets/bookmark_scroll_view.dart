@@ -488,14 +488,6 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                       currentGroupId: widget.view.kind == BookmarkViewKind.group
                           ? widget.view.groupId
                           : null,
-                      sourceGroupIds:
-                          widget.view.kind == BookmarkViewKind.subtree
-                          ? (ref
-                                    .read(bookmarkProvider)
-                                    .valueOrNull
-                                    ?.groupIdsForView(widget.view) ??
-                                const <String>{})
-                          : null,
                       onCompleted: () async {},
                     ),
                   ],

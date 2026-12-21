@@ -37,9 +37,12 @@ parents or implicit assignment targets.
 
 Each Bookmark belongs to at least one group. Adding to a group preserves other
 memberships. Removing targets an explicit direct membership and deletes a
-record only when it loses its final membership. An aggregate view asks for an
-actual source group; subtree removal choices are restricted to that subtree.
-The absence of a direct membership in its parent never authorizes global deletion.
+record only when it loses its final membership. In Unified view, the subtree
+limits which Bookmarks appear, not where **Remove From** can remove them.
+The picker offers every writable group that directly contains at least one
+selected Bookmark, including groups outside the subtree. A parent with no
+direct matches is navigation-only. Only the chosen group's matching memberships
+are removed. One-tap **Remove** remains scoped to the open direct group.
 Favorites Sync remains additive and targets one group's direct memberships.
 
 Moving a group changes only its parent/order. Duplicating copies its entire

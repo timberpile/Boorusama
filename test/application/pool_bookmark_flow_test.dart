@@ -2874,6 +2874,135 @@ void main() {
   );
 
   testWidgets(
+    'Unified selection can remove and undo a partial membership outside the subtree',
+    (tester) async {
+      final setup = await _mount(
+        tester,
+        viewportSize: kMobileViewport,
+        seedReference: true,
+        seedPosts: true,
+        seedPostCount: 2,
+      );
+      final harness = setup.harness;
+      final notifier = setup.container.read(bookmarkProvider.notifier);
+      final saved = await notifier.future;
+      final series = saved.byId[saved.pools.single.bookmarkId]!;
+      final selected = saved.items.singleWhere((post) => post.postId == 101);
+      final other = saved.items.singleWhere((post) => post.postId == 102);
+      final reading = await notifier.createGroup('Reading');
+      final collections = await notifier.createGroup(
+        'Collections',
+        parentGroupId: reading.id,
+      );
+      final posts = await notifier.createGroup(
+        'Posts',
+        parentGroupId: reading.id,
+      );
+      final archive = await notifier.createGroup('Archive');
+      final favorites = await notifier.createGroup(
+        'Favorites',
+        parentGroupId: archive.id,
+      );
+      await notifier.addSavedRecordsToGroup([series], collections.id);
+      await notifier.addSavedRecordsToGroup([selected], posts.id);
+      await notifier.addSavedRecordsToGroup([series, other], favorites.id);
+      await harness.settle(tester);
+
+      await tester.tap(find.byKey(const Key('nav-shortcut-bookmarks')));
+      await harness.pumpUntilFound(tester, find.text('Reading'));
+      await harness.settle(tester);
+      await tester.tap(find.byKey(ValueKey(('bookmark-card', reading.id))));
+      await harness.settle(tester);
+      await tester.tap(find.byKey(const Key('bookmark-group-view-mode')));
+      await harness.pumpUntilFound(tester, find.byType(BookmarkPoolCard));
+      await harness.settle(tester);
+      final timeline = find.byType(BookmarkScrollView);
+      expect(
+        tester.widget<BookmarkScrollView>(timeline).view,
+        BookmarkView.subtree(reading.id),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(timeline),
+        listen: false,
+      );
+      expect(container.read(bookmarkProvider.notifier), same(notifier));
+      BookmarkLibraryState library() =>
+          container.read(bookmarkProvider).requireValue;
+      final before = library();
+      await tester.longPress(find.byType(BookmarkPoolCard));
+      await harness.settle(tester);
+      await tester.tap(postTile(101));
+      await harness.settle(tester);
+
+      Finder row(String id) =>
+          find.byKey(ValueKey(('bookmark-picker-group', id)));
+      Future<void> openRemoval() async {
+        await tester.tap(find.byType(MultiSelectPopupButton).first);
+        await harness.settle(tester);
+        final menu = tester.widget<BookmarkMultiSelectionMenu>(
+          find.byType(BookmarkMultiSelectionMenu),
+        );
+        expect(
+          menu.records.map((record) => record.id),
+          unorderedEquals([series.id, selected.id]),
+        );
+        expect(
+          find.byKey(const Key('bookmark-remove-current-group')),
+          findsNothing,
+        );
+        await tester.tap(find.text('Remove From'));
+        await harness.settle(tester);
+        expect(row(poolGroupA), findsOneWidget);
+        expect(find.text('2 of 2 selected'), findsOneWidget);
+      }
+
+      Future<void> openChildren(String id) async {
+        await tester.tap(
+          find.descendant(
+            of: row(id),
+            matching: find.byIcon(Icons.chevron_right),
+          ),
+        );
+        await harness.settle(tester);
+      }
+
+      await openRemoval();
+      await openChildren(reading.id);
+      expect(row(collections.id), findsOneWidget);
+      expect(row(posts.id), findsOneWidget);
+      expect(find.text('1 of 2 selected'), findsNWidgets(2));
+      await tester.tap(find.text('Cancel'));
+      await harness.settle(tester);
+      expect(library().membershipsByBookmarkId, before.membershipsByBookmarkId);
+
+      await openRemoval();
+      await openChildren(archive.id);
+      expect(find.text('1 of 2 selected'), findsOneWidget);
+      await tester.tap(row(favorites.id));
+      await harness.pumpUntilFound(tester, find.text('Undo'));
+      await harness.settle(tester);
+      expect(library().groupsById[favorites.id]!.bookmarkIds, {other.id});
+      expect(library().membershipsForId(series.id), {
+        poolGroupA,
+        collections.id,
+      });
+      expect(
+        library().membershipsForId(selected.id),
+        before.membershipsForId(selected.id),
+      );
+      await tester.tap(find.text('Undo'));
+      await harness.settle(tester);
+      expect(library().membershipsByBookmarkId, before.membershipsByBookmarkId);
+      expect(
+        SelectionMode.of(tester.element(postTile(101))).selection,
+        hasLength(2),
+      );
+      await _drainNotifications(tester);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'individual Posts and an explicit Series remain independent selectable Bookmarks',
     (tester) async {
       final setup = await _mount(tester, seedReference: true, seedPosts: true);
