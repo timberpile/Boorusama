@@ -42,11 +42,12 @@ representative earlier released storage generations when the candidate affects
 their upgrade path; do not require users to install every intermediate release
 unless that limitation has been explicitly approved and documented.
 
-For the November 2026 preparation, the verified baseline is
+Historical evidence: the November 2026 preparation verified
 `v4.6.1-timberpile.3` at `422aeae087c1108e655d85d1a3dac25120456cd6`.
-Published Bookmark export v4/v5 readers remain protected. Refresh this evidence
-before the next release; this paragraph is not a substitute for live release
-verification. No general historical support sunset is established here.
+That audit protected the published Bookmark v4/v5 readers. It does not
+identify the latest published producer for a later candidate or limit
+support to those formats. Refresh the release evidence before relying on
+it. No general historical support sunset is established here.
 
 ## Unreleased features and intermediate schemas
 

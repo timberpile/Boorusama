@@ -135,16 +135,36 @@ storage uses its own added field rather than reusing a legacy folder field.
 
 ## Transfer compatibility
 
-The current `.bsexport` Bookmark source is version 6. Its single `data` array
-contains typed saved records; groups contain direct file-local member IDs,
-`parentGroupId`, position and exact membership dates. The writer marks
-`organizationSchema: "nestedGroups"` and emits no canonical `folders` array.
-Readers retain the published versions 4 and 5 and convert their folder
-structure into the final hierarchy. Version 6 requires an explicit
-`organizationSchema: "nestedGroups"` and a complete Group list. Development
-payloads with an older shape and invalid member, date or placement graphs fail
-validation before mutation. MiteMite uses the same Bookmark source version
-under protocol 1.
+Bookmark transfer has several writers. The Bookmark source schema, package
+layout and MiteMite protocol are separate compatibility boundaries.
+
+- The record-based writer uses `bookmarkTransferVersion` on the selected
+  records. Remote-only payloads use v6; a Local Media reference requires v7.
+  Both versions use a typed `data` array, an explicit
+  `organizationSchema: "nestedGroups"` and a complete Group list with
+  direct file-local member IDs, parent relationships, positions and exact
+  membership dates. Neither accepts a competing `folders` authority.
+- The streamed Bookmark format uses v7 with separate NDJSON parts for
+  Groups, Bookmarks and memberships. Version 7 alone does not identify this
+  layout: the record-based envelope also supports v7. Validate the declared
+  parts and their contents rather than selecting a reader by version alone.
+- MiteMite's record-based Bookmark package selects its schema from the
+  records. Streamed table revisions and indexed manifest revisions declare
+  v7 independently of whether a particular collection contains Local Media.
+  A manifest identifies reusable immutable chunks; it is not a standalone
+  record-based export. See the [MiteMite protocol and storage
+  contract](../lib/core/backups/mitemite/README.md#protocol-authority-and-storage).
+
+A Local Media Bookmark carries its SHA-256 reference, not the original
+media bytes. Successfully restoring the reference does not establish that
+the receiving installation can display the media. Original-file backup
+and restoration are separate operations.
+
+Retain the supported v4 and v5 readers and their folder conversion. Reject
+unsupported or ambiguous organization shapes and invalid membership, date
+or placement graphs before mutation. For changes to any writer, establish
+the actual published format using [release compatibility](release_compatibility.md);
+the current development writer is not evidence that a format shipped.
 
 Transfer integer IDs are file-local references. Applying an import remaps them
 through durable local reservations; no imported number selects an existing
@@ -173,13 +193,20 @@ export. Profile changes recompute the local projection without importing again
 or rewriting snapshots. Existing account, engine and installation-path isolation
 still applies; an unrelated selected profile is never a cover fallback.
 
+## Bookmark reader selection
+
 Native saved Danbooru Pool/Related and Szurubooru Pool records open through the
 registered shared Group source and mixed-viewer entry. `CollectionBookmark`
 remains a thin UI/old-wire projection over the canonical saved records, without
 another allocator or durable membership store. Unproven legacy installation URLs
 are never reconstructed as HTTPS. An approved public installation with a
-registered Group reader can open without a saved profile; ambiguous accounts and
-unsupported readers remain unavailable while their saved records are retained.
+registered Group reader can open without a saved profile. For ordinary saved
+reads, [Bookmark reader selection](../lib/core/bookmarks/src/providers/bookmark_read_access.dart)
+uses the first matching profile in configured order (engine, namespace and
+exact installation when supplied), not the publisher hint or active Browse
+profile. A loading or unavailable selected reader does not authorize trying
+the next account or falling back to public access. Unsupported records remain
+saved. This policy is not the profile chooser for external links.
 Local saving reuses the generic Kurumi picker and rechecks the captured access
 before and after asynchronous draft creation. It creates no anonymous profile.
 

@@ -1,26 +1,28 @@
 ---
 name: design-change
-description: Resolve significant Boorusama architecture, persistence/migration, subsystem, or UX/state decisions, or produce a requested design; skip routine implementation.
+description: Resolve significant Boorusama UX, architecture or persistence decisions, or produce a requested design.
 ---
 
 # Design a change
 
-Inspect relevant code/tests/docs and current boundaries; avoid repository-wide
-investigation unless necessary. Prefer the simplest approach extending existing
-abstractions, without speculative extensibility.
+Describe the goal, current behavior and problem. Explain the trade-off behind
+the recommendation. Distinguish approved decisions from proposals and ask
+only about unresolved choices that materially affect the outcome.
 
-Capture decisions an implementer cannot infer: goal, relevant current behavior,
-chosen approach, data/API/state changes, profile/site boundaries, compatibility
-and migration, failure/recovery, and verification. Include only relevant parts;
-resolve missing product decisions with the user.
+For interaction design, compare the existing workflow with the smallest viable
+alternative. Weigh the cost of another setting, mode, confirmation or step.
+Describe what users see at entry, after acting and on return. Where relevant,
+identify what previews change, when changes persist, what cancellation restores
+and how interrupted work resumes. Account for meaningful differences between
+sites, profiles and input methods.
 
-Keep the design concise, without line-by-line implementation instructions or an
-automatic separate plan. If a persistent document is requested, use
-`docs/designs/<date>-<name>.md`. Preserve historical `docs/superpowers/` material;
-existing plans remain usable through `execute-plan`.
+For shared behavior, trace the existing producer and consumers before choosing
+an abstraction. Distinguish content identity, source authorization, ownership
+and lifetime where they differ. Identify which state is authoritative, what
+can be reconstructed, and what must survive failure or restart. Keep
+engine-specific behavior behind existing capabilities unless another real
+consumer needs the same contract.
 
-For repository changes made during design work, follow scope-appropriate
-verification in `AGENTS.md`. Documentation-only designs need relevant direct
-checks, not application tests. Broad/unclear runtime changes need the full suite.
-Before develop integration, require a complete pass on the final candidate;
-reuse a pass on that same candidate across handoffs and report-only edits.
+No automatic plan or implementation. For a requested persistent design use
+`docs/designs/<date>-<name>.md`; preserve historical material. Apply
+[AGENTS.md](../../../AGENTS.md) to repository edits.

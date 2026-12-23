@@ -8,13 +8,15 @@ No real released fixtures or device pass are claimed by this preparation branch.
 
 ## 1. Pin the producer and the candidate
 
-Resolve the live latest published release/tag, verify its commit and inspect its
-schema writers. The audit baseline is `v4.6.1-timberpile.3` /
-`422aeae087c1108e655d85d1a3dac25120456cd6`; recheck before execution. Record the
-candidate commit and exact commands in the ordinary verification report. Keep
-release artifacts and raw fixture inputs immutable; record their checksums with
-the fixtures. A current build with a lower version number is **not** the producer.
-Do not use the current encoder and merely replace its `version` field.
+Resolve the latest published release and its tag, verify the commit and
+inspect its actual schema writers. The November 2026 audit recorded
+`v4.6.1-timberpile.3` at `422aeae087c1108e655d85d1a3dac25120456cd6`;
+this is historical evidence, not a standing baseline for new verification.
+Record the producer, candidate and exact commands in the verification
+report. Keep release artifacts and raw fixture inputs immutable and record
+their checksums. A current build with a lower version number is not the
+producer. Do not substitute current encoder output with an edited version
+field for a released fixture.
 
 Use an isolated old-release worktree/build or the genuine signed released APK.
 A fixture-only driver may call the old production repositories/exporter, but must
@@ -59,8 +61,10 @@ reopen. Assert content, ID allocation, membership, timestamps, profiles and
 settings; preserve unsupported data or fail before writing, never replace it
 with an empty store. An unknown future schema should fail safely.
 
-**Import path:** start a clean candidate, import the released `.bsexport`/supported
-v4 or v5 source, and exercise meaningful Merge/Copy/Replace variants. Validate
+**Import path:** start a clean candidate for each supported released format
+in scope and import a genuine `.bsexport` or source fixture from its released
+writer. Retain coverage for both Bookmark v4 and v5 alongside later supported
+releases. Exercise meaningful Merge/Copy/Replace variants. Validate
 source identity and required profile mapping separately from optional hints.
 Re-export/re-import and cold reopen without losing data or multiplying records.
 Round trips between two candidate writers are additional tests, not provenance.

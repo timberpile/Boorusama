@@ -46,9 +46,13 @@ post origin and typed payload are compatible. The presentation owns
 engine-specific grid additions, detail sections, viewer wrappers, and actions;
 shared cards and viewers keep engine-neutral behavior.
 
-`PostOriginResolver` resolves the current page independently. It validates an
-exact profile hint first, then matches engine and normalized host. Missing or
-ambiguous profiles never select an arbitrary account.
+[PostOriginResolver](../lib/core/posts/post/src/data/post_origin_resolver.dart)
+immediately selects a profile if its ID uniquely matches the hint and its
+engine and normalized source match the Post. Otherwise, exactly one allowed
+candidate must match the engine and normalized source. With a hint present,
+other profiles are eligible only if the caller allows fallback. This rule
+does not apply to [saved Bookmark reads](bookmark_groups.md#bookmark-reader-selection)
+or to an already bound viewer.
 
 Profile-specific listing code must bind the full `BooruConfig` at the
 repository boundary, before a post reaches `PostScope`. Parser defaults know
@@ -354,11 +358,49 @@ must not accumulate after controller replacement. This keeps planning work
 bounded for large mixed-origin collections, independently of any claimed
 physical-device frame-time improvement.
 
+## Media identity, access and ownership
+
+Resolve these questions separately:
+
+- **Identity:** Which source item and, where applicable, which Work page
+  does this representation describe?
+- **Access:** Which current profile or permitted public reader may resolve
+  and display it?
+- **Ownership:** Is this a saved reference, a receiver-owned presentation
+  choice, a publisher-owned record or an original in the Local Media Library?
+- **Lifetime:** Who owns the bytes or file handle while a consumer uses
+  them, and when may that resource be released?
+
+The same content can occur more than once in a viewer or in several saved
+contexts. Keep occurrence state separate from content identity. A matching
+URL, cache key or local file does not establish account access, permission
+to mutate a record or ownership of an original.
+
+Local Media presentation resolves a library reference to metadata and an
+available file. Still images can use `FileImage` and videos can use a
+`LocalFileVideoSource`; neither path requires a network image-cache entry.
+A retained reference can remain meaningful when its file is unavailable.
+
+Trace grid previews, viewer media, playback and export separately when
+changing a source. Their required variants, credentials and resource
+lifetimes can differ. A cache lookup is not content verification, and
+obtaining a path does not pin the file. Use the concrete manager's read,
+write and lease contracts. In particular, the native video manager does
+not populate its cache through the generic `saveFile` method.
+
+Keep temporary files alive through their actual consumer's use, including
+asynchronous handoff or player disposal where applicable. A cache miss or
+failed admission must not be interpreted as deletion of a saved record.
+
 ## Shared image cache
 
-Ordinary posts, bookmark grids, group previews, viewers and preloading use the
-same temporary image cache. Entries use media URLs, so Thumbnail, Sample and
-Original have separate entries when their URLs differ. The old durable
+Ordinary network Post images in grids, Bookmark previews, viewers and
+preloading share the temporary image cache. The normal key is derived
+from the media URL, so Thumbnail, Sample and Original use separate entries
+when their effective URLs differ. Explicit custom keys follow the concrete
+cache manager's key contract.
+
+The old durable
 `bookmarks/images` directory is neither adopted, migrated nor removed. Removing
 bookmarks changes records and memberships without deleting shared media.
 

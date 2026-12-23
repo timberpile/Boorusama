@@ -46,6 +46,31 @@ For example, run affected application files with
 that package's directory. These checks establish local task confidence. State
 which checks ran and whether integration verification is still pending.
 
+### Verifying user journeys
+
+Choose checks that distinguish the intended outcome from a plausible regression:
+
+- **Appearance:** Render and inspect the candidate's production widget in
+  context under representative constraints. Check the affected layout,
+  legibility and available actions using the
+  [UI change review checklist](ui_style_guide.md#ui-change-review-checklist).
+- **Interaction:** Exercise the actual control from the user's entry point
+  without resetting state. Inspect the affected sequence (for a drag, before
+  movement, over the target and after release or cancellation) and the next
+  relevant action after completion, dismissal or return.
+- **Durable effects:** Check the resulting data or reopened state as well as
+  the visible feedback. Include a relevant contrasting path, such as a
+  cancelled save, a failed import or a deleted destination.
+- **Shared behavior:** Check representative consumers with materially
+  different constraints or capabilities.
+
+Host-rendered widgets can establish layout and many interaction states.
+Simulated insets do not verify native keyboard behavior, nor do synthetic
+media fixtures verify platform decoding or export. Use authorized platform
+or service checks when needed. Report what remains unverified.
+
+These checks complement the scope-appropriate verification requirements.
+
 ### Selecting a feature, file or package
 
 There is no separate test-module registry. Application features group tests in
@@ -157,6 +182,30 @@ It uses the pinned FVM SDK and concurrency one. These diagnostic workloads and
 loose duration guards do not replace functional regression tests or constitute
 stable performance budgets; compare repeated same-host measurements.
 
+## Architecture and data boundaries
+
+Start with the existing flow from source to consumer. Keep shared behavior
+in the common contract and site-specific behavior in the integration that
+owns it. A common interface does not guarantee identical capabilities,
+storage semantics or cancellation behavior across implementations.
+
+Identify the authority for each changed value. A saved record, a server
+resource, a received mirror and a cached representation can describe the
+same content without granting the same rights to edit, delete or publish it.
+Do not infer ownership or access from a matching identifier, URL or file.
+
+Bind work to its intended source and account. When that context can change
+during asynchronous work, check that the result still belongs to the current
+operation before publishing it or committing a mutation. Preserve unrelated
+consumers of shared work. Cancellation, disposal and failure must release
+resources owned by the operation.
+
+For persistent changes, distinguish local storage, transferable data and
+peer protocols. Trace each affected writer and reader, including recovery
+paths. Preserve the last valid state when validation or preparation fails.
+Follow [release compatibility](release_compatibility.md) for the applicable
+published contracts.
+
 ## Code style
 
 - For Riverpod, use `Notifier`/`AsyncNotifier` and manually declared
@@ -180,11 +229,23 @@ stable performance budgets; compare repeated same-host measurements.
 
 ## UI consistency
 
-Inspect comparable screens and interactions before implementing UI. Reuse existing
-application components and their spacing, typography, sizing, and behavior. Prefer
-`KurumiAnchor`, `KurumiPopupMenuItem`, and `KurumiContextMenu` for menus; keep row
-styling consistent within a popup rather than mixing Material and Kurumi items.
-Make deviations intentional and explain why they are needed.
+Start with the closest existing interaction, not an isolated component.
+Compare how users enter it, recognize the current state, complete the task
+and return. Reuse Kurumi's public components and established interaction
+patterns when they meet those needs. Explain exceptions in terms of behavior
+or constraints that the existing component cannot satisfy.
+
+Prefer `KurumiAnchor`, `KurumiPopupMenuItem` and `KurumiContextMenu` for
+application menus. Keep rows within one popup visually consistent. Preserve
+selection feedback, focus return, dismissal and disabled states when changing
+the presentation. See [Choosing a menu or editor](ui_style_guide.md#choosing-a-menu-or-editor)
+for component choices, routing and justified exceptions.
+
+Keep the user's current item and intent explicit across asynchronous work
+and navigation. A successful action may change which action is appropriate
+next. Re-evaluate that choice when returning from a screen that can change
+the underlying state. Do not equate an unavailable result with a confirmed
+deletion, or a visible preview with a completed save.
 
 Use `KurumiAppBar` and `KurumiSliverAppBar` for application toolbars. They fit
 plain `Text` titles to the existing toolbar height and available width, retaining
@@ -201,6 +262,14 @@ maximizing the fitting wrapped font size. These components are exported by Kurum
 ## Tests
 
 - Focus on observable behavior rather than implementation details.
+- Choose boundary cases that distinguish the expected behavior from a
+  plausible regression. Depending on the change, this may mean two profiles
+  on one site, repeated occurrences of one item, a late result after a
+  source change, or a cold read after a successful write.
+- Verify the relevant effect independently of its presentation. Inspect the
+  restored records, outgoing payload, retained membership, released resource
+  or absence of an unintended write when that is the behavior at risk.
+  A successful UI action alone does not establish those properties.
 - Keep functional tests independent of host speed and parallel scheduling. Use
   fake/injected clocks to assert exact timeout, cooldown, debounce or pacing
   behavior; use completers, events and explicit gates for async ordering.
@@ -238,10 +307,15 @@ for (final c in cases) {
 
 ## Persistent project knowledge
 
-Project knowledge belongs under `docs/`. Read relevant subsystem documentation
-when it materially affects the task. Update it within the requested scope when
-you discover non-obvious information that would save significant investigation:
-architectural constraints, unexpected framework behavior, important decisions
-and rationale, build/tooling quirks, or unsuccessful approaches worth avoiding.
-Do not store source-obvious facts, temporary debugging observations, or
-speculation.
+Before changing a non-obvious contract, read the relevant subsystem guide
+from the [domain index](README.md) or a nearby README.
+
+Keep durable decisions and their rationale in the relevant guide, not in
+multiple workflow documents. Update that guide within scope when a change
+invalidates its account of the current contract. Keep exact implementation
+details in code and observable invariants in regression tests.
+
+Distinguish current behavior and approved requirements from proposals,
+historical handoffs and dated verification results. Recheck historical
+assumptions against the relevant revision before relying on them. Do not
+turn temporary observations or speculative future needs into project rules.

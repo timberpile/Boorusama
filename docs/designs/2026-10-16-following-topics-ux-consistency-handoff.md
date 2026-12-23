@@ -37,7 +37,7 @@ Follow/Following behavior, trustworthy saves, and understandable state reporting
 Read current [AGENTS.md](../../AGENTS.md),
 [development workflow](../development_workflow.md),
 [engineering guidelines](../engineering_guidelines.md), and
-[execute-plan skill](../../.agents/skills/execute-plan/SKILL.md).
+[plan execution guidance](../../.agents/skills/implement-change/SKILL.md#when-working-from-a-plan).
 
 Continue this existing branch in its own local worktree. Inspect registered
 worktrees and local changes before creating anything. Do not modify, reset,

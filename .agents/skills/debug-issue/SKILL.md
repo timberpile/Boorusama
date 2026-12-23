@@ -1,29 +1,29 @@
 ---
 name: debug-issue
-description: Diagnose and fix a Boorusama failure with a known symptom but unestablished cause.
+description: Diagnose a Boorusama symptom whose cause is uncertain; fix only when authorized.
 ---
 
 # Debug an issue
 
-1. Reduce the report to a concrete failing behavior. Inspect its execution path,
-   state transitions, tests, and useful logs; prefer focused reproduction over
-   launching the app/emulator.
-2. Compare plausible causes using distinguishing evidence; suspicious code is
-   not proof. Check relevant async/lifecycle, stale state/cache, nullable data,
-   profile/site, persistence/migration, generated client/model, retry/HTTP,
-   and viewer/navigation boundaries.
-3. Fix the established cause with the smallest change, rather than masking the
-   symptom. Switch to `design-change` only if substantial design decisions arise.
-4. Add a focused regression test when practical. Observe failure before the fix
-   when inexpensive; avoid scaffolding solely to enforce RED/GREEN sequencing.
-   For parallel-only failures, check fixture clocks, fixed sleeps and wall-time
-   assumptions. Prefer controlled clocks and completion gates over larger sleeps,
-   retries or exclusions. Preserve actual timeout/backoff/cancellation contracts;
-   rerun affected tests at the parallel setting that exposed the failure.
-5. Check the original behavior or failure mechanism and apply scope-appropriate
-   verification from `AGENTS.md`. Expand to consumer tests across meaningful
-   boundaries; broad/unclear scope needs the full suite. Before develop
-   integration, require a complete pass on the final candidate, reusing a pass
-   on that same candidate across handoffs and report-only edits. Resolve failures
-   and re-verify relevant changes. Report root cause, fix, checks and remaining
-   uncertainty, without a debugging transcript.
+1. Reconstruct the shortest sequence that produces the reported outcome,
+   starting from the user's actual entry point. Identify the last correct state
+   and the first observable difference from a working path. Include the action
+   immediately before the symptom, even if it occurred on another screen.
+   For example, a broken Open action may originate in a deletion performed
+   before returning to the result screen. Separate observed behavior from
+   assumptions about its cause.
+
+2. Compare plausible causes using evidence that distinguishes them. Trace
+   the failing transition through the actual reader, provider or repository
+   and compare a working path. Where relevant, distinguish missing data,
+   incomplete metadata, filtering, denied access, stale state and failed
+   transport. A visible symptom or suspicious code is not proof of cause.
+   If the evidence is insufficient, report the remaining hypotheses and the
+   smallest check that would distinguish them.
+
+3. When authorized, fix the cause rather than masking the symptom. Add a focused
+   regression where practical; observe it fail first when inexpensive. For parallel
+   failures inspect fixture assumptions against the [test rules](../../../docs/engineering_guidelines.md#tests).
+   Replay the trigger and control, including [rendered behavior](../../../docs/engineering_guidelines.md#verifying-user-journeys)
+   for visible failures. Follow [AGENTS.md](../../../AGENTS.md); report the cause,
+   confidence, actual checks and remaining uncertainty.

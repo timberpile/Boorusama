@@ -6,15 +6,14 @@ Choose the applicable skill from `.agents/skills/<name>/SKILL.md`:
 
 | Skill | When to use |
 | --- | --- |
-| `research-ticket` | Investigate reports, check existing issues, and draft issues or handoffs |
-| `debug-issue` | Investigate bugs with an uncertain cause |
+| `research-ticket` | Check existing issues or prepare an issue or handoff |
+| `debug-issue` | Diagnose a reported failure with an uncertain cause |
 | `design-change` | Resolve significant architecture, persistence, or UX decisions |
-| `implement-change` | Implement a clear, scoped change |
-| `execute-plan` | Implement an existing plan or detailed design |
+| `implement-change` | Make a scoped change, including mechanical edits or work from an existing plan |
 | `verify-change` | Review or independently validate a change |
 | `prepare-release` | Prepare the next release or an explicitly requested release draft |
 
-Inspect relevant code, tests, and documentation first. Keep changes within
+Inspect relevant code, tests, and [domain guides](docs/README.md) first. Keep changes within
 the authorized scope; do not clean up unrelated work. Default implementation
 workflow: inspect → implement → scope-appropriate verification → review →
 final Flutter analysis → report.

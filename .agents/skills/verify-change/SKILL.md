@@ -1,30 +1,31 @@
 ---
 name: verify-change
-description: Review a Boorusama change when requested, for independent confidence, or for justified additional validation of a large cross-cutting change.
+description: Review a Boorusama change or independently verify its behavior and risks.
 ---
 
 # Verify a change
 
-Use the request and existing work item/design/plan as acceptance criteria; do not
-create missing artifacts. Inspect the diff and enough surrounding code to assess
-correctness, without reconstructing development history or auditing unrelated style.
+Derive the user's goal and observable criteria from the request and approved
+decisions. Compare the diff with callers and, when available, a working
+alternative. Check likely regressions in lifecycle, access, nullable data,
+invalidation, compatibility, localization and
+[test coverage](../../../docs/engineering_guidelines.md#tests).
 
-Check requested behavior, scope, async/lifecycle, nullable external data,
-cache/state invalidation, persistence/backup compatibility, localization,
-meaningful coverage, and likely regressions. Use focused checks to investigate
-findings and apply scope-appropriate verification from `AGENTS.md`; broad/unclear
-scope needs the full suite. Before develop integration, require a complete pass
-on the final candidate. Reuse an existing pass on that same candidate across
-handoffs and report-only edits; relevant changes require re-verification. Device
-validation still needs a concrete reason. Review timing-sensitive tests for
-controlled clocks, explicit completion boundaries and sensible hang guards;
-fixed sleeps and tight wall-clock caps need justification. Check relevant async
-changes under parallel execution without weakening meaningful timing contracts.
+Trace the changed behavior through its real consumers. Check whether the
+tests would fail for a plausible incorrect implementation, not merely whether
+they exercise the new code. For data changes, compare what is written with
+what another supported reader can recover. For shared or asynchronous state,
+check who may publish a result after the original context changes.
 
-For your own implementation, fix straightforward confirmed defects when fixes
-are allowed and rerun affected checks. For review-only requests, report findings
-without changes unless authorized. Distinguish defects from speculation; report
-verification and limits without inventing findings.
+For user-facing changes, follow the
+[affected journey](../../../docs/engineering_guidelines.md#verifying-user-journeys)
+through the controls available to the user. Check whether the intended action
+is discoverable and reachable, whether its result is clear and whether the
+next action still applies to the current item. Inspect rendered evidence for
+visual claims. Distinguish an observed defect from a plausible risk or an
+alternative design preference.
 
-Ordinary implementation already verifies its changes; this is not an automatic
-second workflow.
+Use [AGENTS.md](../../../AGENTS.md) for check scope. State what remains unverified.
+
+Review-only means no edits. For authorized fixes, recheck affected behavior.
+This is not a routine second pass after implementation.

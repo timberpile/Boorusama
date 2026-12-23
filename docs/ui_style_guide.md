@@ -8,6 +8,15 @@ See the [Kurumi component index](designs/2026-11-02-kurumi-component-inventory.m
 
 Boorusama is a compact, information-dense booru client. Prioritize fast search, browsing, multi-selection, and context actions without sacrificing readability, accessibility, responsive behavior, or platform input methods. Preserve established task flows and features. Do not trade density for ornamental spacing or introduce controls solely to match a mockup.
 
+### Design from the task
+
+Start with the user's goal and what they can see before acting. Choose controls
+by consequence, reversibility, input needs and available space. Show defaults,
+the current selection and when changes take effect. Distinguish Cancel, Back
+and dismissal from confirmation. Keep usable actions clear while waiting,
+preserve work on failure and allow retry. On return, check the destination,
+focus, scroll position and selection needed for the next action.
+
 ### Action labels and UI text
 
 Keep UI labels short and context-aware. Do not restate information already clear
@@ -234,20 +243,52 @@ acceptance cells; it does not replace the original evidence or Penpot imports.
 - Preserve the shared post/snapshot architecture and site/profile-specific capabilities. A common visual pattern must not merge different account, site, or data semantics.
 - Keep performance-sensitive image grids and viewer components specialized; avoid unnecessary widget wrappers, expensive rebuilds, or animated layout changes.
 
+### Choices, overflow and contextual actions
+
+Keep the current choice recognizable without requiring users to reopen a
+picker. When a control represents several mutually exclusive options, a
+single trigger reflecting the current value can preserve space for other
+tasks. Keep frequently repeated choices directly accessible when an extra
+step would materially slow the workflow.
+
+Make additional horizontal content discoverable. Consider a partially
+visible next item or a subtle directional fade where content remains hidden.
+Keep fixed navigation and actions outside the scrolling treatment. Do not
+obscure a fully visible item's meaning: a fade that makes a black color
+preset look gray is misleading. Remove overflow cues when the content fits.
+
+Group actions that resolve the same decision. Use a shared row when labels
+and usable targets fit; allow a stacked arrangement for constrained widths
+or enlarged text. Keep the primary action distinguishable and the safer
+dismissal path clear. Do not truncate a consequential action to preserve a
+particular arrangement.
+
+When direct manipulation temporarily replaces editing controls, keep the
+object under the pointer and the canvas stable. Hidden controls must not
+intercept input. Restore the relevant selection and editing context after a
+non-destructive release or cancellation. Provide an accessible alternative
+to actions that otherwise depend on a gesture.
+
 ## Design reference authority
 
-**Existing behavior:** production code and tests are authoritative until an explicit design change is approved. **New or redesigned visuals:** an approved Penpot reference (where available) plus this guide defines target appearance; approved interaction specs and tests define behavior. **Tokens and components:** Kurumi code owns runtime implementation; Penpot reflects approved semantic tokens and variants. If design and code disagree, report drift and resolve it; do not silently overwrite one with the other.
+- **Approved** decisions apply within their stated scope. An approved Penpot
+  reference can define appearance; an interaction specification can describe
+  behavior a static image cannot show.
+- **Observed** behavior describes the current app, not necessarily the intent.
+  Preserve established flows outside the change without copying defects.
+- **Proposed** designs and experiments illustrate options, not requirements.
+- **Historical** material explains earlier choices. Follow later corrections;
+  old captures cannot verify a new implementation.
 
-A Penpot screenshot is not a requirement to achieve identical pixels for every device, font scale, theme, language, content length, or platform. Specify invariants (hierarchy, spacing intent, component choice, interaction) and representative dimensions instead.
+Kurumi owns runtime component behavior and tokens. Resolve material conflicts
+explicitly; a passing test does not override an approved decision.
 
 ## UI change review checklist
 
-Name the existing reference screen in the acceptance criteria. For changed
-Flutter layouts, render the actual widgets at matching phone dimensions and
-theme. Inspect and share the comparison and the affected interaction states
-before handoff. A host-rendered capture can establish layout and hierarchy.
-Check platform input, system chrome, media, and live account behavior with the
-appropriate platform or service separately when those are in scope.
+Select checks for the [affected journey](engineering_guidelines.md#verifying-user-journeys).
+For a spacing adjustment, inspecting the actual rendered widget in a
+representative layout may suffice. The timeline capture matrix applies only
+when verifying that contract.
 
 - [ ] Existing similar screen and Kurumi API inspected; reuse/exception recorded.
 - [ ] No redundant widget abstraction or parallel styling implementation introduced.
@@ -256,7 +297,14 @@ appropriate platform or service separately when those are in scope.
 - [ ] Narrow layout, enlarged text, and keyboard-open layout checked where relevant.
 - [ ] Mouse/keyboard navigation and screen-reader semantics checked where relevant.
 - [ ] Light/dark/AMOLED/dynamic color effects considered where relevant.
-- [ ] Screenshots compared against representative approved references when available.
+- [ ] Inspect the rendered change in context. Where relevant, compare it with
+      the closest screen or approved reference at a similar size and theme.
+      Check hierarchy, grouping, spacing and content priority, not exact pixels.
+- [ ] For changed gestures or transitions, show the relevant sequence, including
+      any state hidden by the final frame.
+- [ ] Share only the sanitized evidence needed for independent UX review.
+      Identify the candidate and relevant conditions (viewport, text scale,
+      theme, simulated input or data).
 - [ ] Scope-specific tests performed; all untested device behavior reported explicitly.
 
 ## Repeatable audit
