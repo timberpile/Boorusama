@@ -438,9 +438,6 @@ void main() {
                 return repo;
               }),
               blacklistTagsProvider.overrideWith((_, _) => <String>{}),
-              contentEffectiveBlacklistProvider.overrideWith(
-                (_, _) => const AsyncData(<String>{}),
-              ),
             ],
             bookmarkProvider.overrideWith(_ViewerBookmarks.new),
             localMediaLibraryProvider.overrideWith((_) => library),
@@ -3140,6 +3137,7 @@ void main() {
               : PostQuality.high,
           mediaResolver: const SampleMediaUrlResolver(),
           configurations: [profile, _globalConfig],
+          effectiveRules: revoke,
           overrides: [
             originAwarePostRepoProvider.overrideWith((_, config) {
               expect(config.id, profile.id);
@@ -3149,11 +3147,7 @@ void main() {
             bookmarkProvider.overrideWith(_ViewerBookmarks.new),
             localMediaAvailableProvider.overrideWithValue(true),
             localMediaLibraryProvider.overrideWith((_) => library),
-            contentEffectiveBlacklistProvider.overrideWith(
-              (ref, _) => AsyncData(
-                ref.watch(revoke) ? {'artist_one'} : <String>{},
-              ),
-            ),
+
             contentMediaDioProvider.overrideWith((ref, key) {
               expect(key.profileId, profile.id);
               expect(key.siteNamespace, 'danbooru.example');
@@ -3321,9 +3315,10 @@ void main() {
             lookup.complete();
             await tester.pumpAndSettle();
             expect(
-              find.textContaining('This post is unavailable.'),
+              find.text('Hidden by Blacklist'),
               findsOneWidget,
             );
+            expect(find.text('Show Post'), findsNothing);
             expect(find.byType(MixedPostDetailsPage), findsNothing);
             await tester.binding.handlePopRoute();
             await tester.pumpAndSettle();
@@ -3667,6 +3662,7 @@ void main() {
             },
           );
         }),
+        effectiveRules: filtered,
         overrides: [
           bookmarkProvider.overrideWith(_ViewerBookmarks.new),
           appFileSystemProvider.overrideWithValue(fs),
@@ -3679,11 +3675,7 @@ void main() {
           gifSaveServiceProvider.overrideWithValue(
             GifSaveService(resolveDirectory: () async => directory.path),
           ),
-          contentEffectiveBlacklistProvider.overrideWith(
-            (ref, _) => AsyncData(
-              ref.watch(filtered) ? {'artist_one'} : <String>{},
-            ),
-          ),
+
           bypassDdosHeadersProvider.overrideWith((ref, _) => const {}),
           contentAccessScopesProvider.overrideWith(
             () => _RemixScopes(authLost, profile.id),
@@ -9868,7 +9860,7 @@ void main() {
       tester,
     ) async {
       _mobileViewport(tester);
-      final access = ContentAccessContext.profile(
+      var access = ContentAccessContext.profile(
         config: _configs[2],
         authEpoch: 1,
         policyEpoch: 1,
@@ -9928,10 +9920,15 @@ void main() {
           ),
         ],
         mediaState: state,
+
         postQuality: PostQuality.original,
         imageAdapter: _PageImageAdapter(),
         imageCache: TestImageCache({}),
       );
+      access = harness.container.read(
+        contentProfileAccessProvider(_configs[2].id),
+      )!;
+      harness.container.read(state.notifier).state = snapshot(updated: false);
       _disposeAfterUnmount(tester, harness.dispose);
       await tester.pumpWidget(
         harness.build(
@@ -10079,7 +10076,7 @@ void main() {
     (const Size(844, 390), 1.0),
   ]) {
     testWidgets(
-      'Work Pages reuse shared modes, retain holes and independent checkpoints ($size, $scale)',
+      'Work Pages skip unavailable slots and preserve independent checkpoints ($size, $scale)',
       (tester) async {
         _mobileViewport(tester);
         tester.view.physicalSize = size;
@@ -10138,22 +10135,15 @@ void main() {
         await tester.drag(media, Offset(-size.width * .8, 0));
         await tester.pumpAndSettle();
         expect(pager.page, 0);
-        expect(find.text('Page unavailable'), findsWidgets);
+        expect(find.text('Page unavailable'), findsNothing);
         expect(
           tester
               .widget<MediaGroupPage>(find.byType(MediaGroupPage).first)
               .checkpoint
               .memberKey,
-          'work-page:120:1',
+          'work-page:120:2',
         );
-        // A missing original slot exposes no neighboring Page as an action target.
-        expect(
-          find.byType(SimplePostActionToolbar<Post>).hitTestable(),
-          findsNothing,
-        );
-        await tester.drag(media, Offset(-size.width * .8, 0));
-        await tester.pumpAndSettle();
-        expect(pager.page, 0);
+        expect(find.text('2 / 2'), findsOneWidget);
         if (size.width == 400 && scale == 1) {
           double progress() => tester
               .widgetList<ViewerPresentationTransition>(
@@ -10280,7 +10270,7 @@ void main() {
                 find.byType(MediaGroupPageIndicator),
               )
               .page,
-          3,
+          2,
         );
         // Returning from Details preserves the normal overlay setting.
         if (size.width == 400 && scale == 1) {
@@ -10302,11 +10292,11 @@ void main() {
         }
         await tester.pumpAndSettle();
         expect(pager.overlay.value, isFalse);
-        expect(find.text('3 / 3'), findsOneWidget);
+        expect(find.text('2 / 2'), findsOneWidget);
         await tester.drag(media, Offset(size.width * .8, 0));
         await tester.pumpAndSettle();
-        expect(find.text('Page unavailable'), findsWidgets);
-        expect(find.byType(MediaGroupPageIndicator), findsNothing);
+        expect(find.text('1 / 2'), findsOneWidget);
+        expect(find.byType(MediaGroupPageIndicator), findsOneWidget);
         expect(pager.overlay.value, isFalse);
         expect(tester.takeException(), isNull);
       },
@@ -13417,6 +13407,9 @@ void main() {
                 initialConfigs: fallbackCase.configs,
               ),
             ),
+            contentEffectiveBlacklistProvider.overrideWith(
+              (_, _) => const AsyncData(<String>{}),
+            ),
             booruPostPresentationProvider.overrideWith(
               (ref, request) => fallbackCase.presentation,
             ),
@@ -13624,6 +13617,7 @@ class _Harness {
   _Harness({
     GoRouter? router,
     List<Override> overrides = const [],
+    StateProvider<bool>? effectiveRules,
     bool legacyVertical = false,
     this.direction = TextDirection.ltr,
     this.initialIndex = 0,
@@ -13704,6 +13698,13 @@ class _Harness {
              ),
            ),
            globalBlacklistedTagsProvider.overrideWith(_EmptyBlacklist.new),
+           contentEffectiveBlacklistProvider.overrideWith(
+             (ref, _) => AsyncData(
+               effectiveRules != null && ref.watch(effectiveRules)
+                   ? {'artist_one'}
+                   : <String>{},
+             ),
+           ),
            contentEffectivePolicyProvider.overrideWith(
              (ref, profileId) => const AsyncData('test-empty-policy'),
            ),

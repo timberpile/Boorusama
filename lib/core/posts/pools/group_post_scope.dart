@@ -1,9 +1,13 @@
+import 'src/types/indexed_rule_posts.dart';
+import '../../blacklists/session.dart';
+
 import 'dart:async';
 
 import '../../http/client/coordination.dart';
 import '../../content/groups/prepared_group_reads.dart';
 
-import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:flutter/foundation.dart'
+    show Listenable, ValueNotifier, mapEquals;
 
 import '../../blacklists/providers.dart';
 import '../../content/groups/related_group_counts.dart';
@@ -174,6 +178,13 @@ class _GroupPostScopeState extends ConsumerState<GroupPostScope> {
       _projectionRevision,
     );
 
+    final canFilter =
+        key != null &&
+        (widget.reference.sourceKey.startsWith('related:') ||
+            widget.reference.sourceKey.startsWith('pool:'));
+    final readingDisabled =
+        ref.watch(blacklistSessionProvider)[key]?.paused ?? const <String>{};
+
     GroupTimelineSession createSession(
       String? order, {
       bool preparing = false,
@@ -214,10 +225,22 @@ class _GroupPostScopeState extends ConsumerState<GroupPostScope> {
         perPage: perPage,
         pageMode: pageMode,
         sharedKey: sharedKey,
+        indexedRules:
+            readingEntry == null ||
+                source == null ||
+                metadata == null ||
+                preparing
+            ? null
+            : () => ref
+                  .read(groupReadingProvider(readingEntry).notifier)
+                  .indexedRules(
+                    source,
+                    ref.read(groupRefreshRevisionProvider(metadata)),
+                  ),
         nextInitialPage: preparing ? null : _peerInitialPage,
         filterSelection: preparing
             ? Map.of(_controller?.activeFilters.value ?? const {})
-            : const {},
+            : {for (final rule in readingDisabled) rule: false},
         accessIsCurrent: accessIsCurrent,
         onRefresh: (invalidated) {
           if (!invalidated || metadata == null || !mounted) return;
@@ -244,6 +267,34 @@ class _GroupPostScopeState extends ConsumerState<GroupPostScope> {
     }
     final session = _session!;
     _controller = session.controller;
+    if (canFilter) {
+      final controller = session.controller;
+      bool current() =>
+          mounted && identical(session, _session) && !session._retired;
+      bindGridBlacklist(
+        ref,
+        controller,
+        config,
+        key,
+        () => current() && _active && !_passive,
+      );
+      controller.displayChanges ??= Listenable.merge([
+        session._retirement,
+        controller.activeFilters,
+        controller.itemsNotifier,
+      ]);
+      controller.displayExceptions = (reader, post) {
+        if (!current() ||
+            key != reader ||
+            !controller.allItems.any((row) => identical(row, post))) {
+          return const {};
+        }
+        return ref
+                .read(blacklistSessionProvider)[reader]
+                ?.forPost(reader, post) ??
+            const {};
+      };
+    }
     if (readingEntry != _readingEntry) {
       _reader?.detachTimeline(_prepareTimeline);
       _readingEntry = readingEntry;
@@ -333,6 +384,7 @@ class GroupTimelineSession {
     required int perPage,
     required PageMode pageMode,
     required GroupLoadKey? sharedKey,
+    required IndexedRulePosts Function()? indexedRules,
     required int? nextInitialPage,
     required Map<String, bool> filterSelection,
     required bool Function() accessIsCurrent,
@@ -356,6 +408,7 @@ class GroupTimelineSession {
         perPage: perPage,
         isCurrent: () => !_retired && !_disposed && accessIsCurrent(),
         isPaginated: () => pageMode == PageMode.paginated,
+        indexedRules: indexedRules,
         relatedCounts: ref.read(relatedGroupCountsProvider.notifier),
         preparedReads: preparedReads,
         isForeground: () => !isPassive(),
@@ -421,7 +474,11 @@ class GroupTimelineSession {
         if (!isPassive()) onRefresh(_pager?.refresh() ?? false);
       },
       selectionKeysBuilder: _pager?.selectionKeys,
+      hasUnresolvedMembers: () => _pager?.unresolved ?? true,
     );
+    if (pageMode == PageMode.paginated) {
+      controller.collectionRulePosts = () => _pager?.knownPosts ?? const [];
+    }
     _blacklist = ref.listenManual(blacklistTagsProvider(config.filter), (
       previous,
       next,
@@ -451,12 +508,14 @@ class GroupTimelineSession {
   }
 
   GroupPostPager? _pager;
+
   late final PostGridController<Post> controller;
   ProviderSubscription<AsyncValue<GroupMembersState>>? _membership;
   VoidCallback? _retainShared;
   ProviderSubscription<AsyncValue<Set<String>>>? _blacklist;
   var _disposed = false;
-  var _retired = false;
+  final _retirement = ValueNotifier(false);
+  bool get _retired => _retirement.value;
   bool _active;
 
   void activate() => _active = true;
@@ -468,13 +527,15 @@ class GroupTimelineSession {
   }
 
   void retire() {
-    _retired = true;
+    _retirement.value = true;
     _active = false;
   }
 
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    retire();
+    _retirement.dispose();
     _blacklist?.close();
     _membership?.close();
     _pager?.dispose();

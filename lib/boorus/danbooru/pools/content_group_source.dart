@@ -34,11 +34,13 @@ final class DanbooruGroupSource extends ContentGroupSource
     this.fetchRelatedList,
     this.fetchRelatedCount,
     this.poolAccessibleCount,
+    bool Function(int)? poolDenied,
     this.consumeMembers,
   }) : _pools = GroupEnvelopeCache(access: access.key) {
     _poolMembers = PoolGroupMembers(
       access: access,
       accessibleTotal: poolAccessibleCount,
+      denied: poolDenied,
       fetchPosts: (ids) async {
         if (fetchPoolPosts != null) return fetchPoolPosts!(ids);
         final result = await posts

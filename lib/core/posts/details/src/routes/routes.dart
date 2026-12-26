@@ -1,3 +1,5 @@
+import '../types/viewer_entry.dart';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:foundation/foundation.dart';
@@ -153,6 +155,13 @@ class PostDetailsDataLoadingTransitionPage extends ConsumerWidget {
             final detailsContext = DetailsRouteContext(
               initialIndex: 0,
               posts: [post],
+              entries: [
+                PostViewerEntry(
+                  post: post,
+                  occurrenceId: 0,
+                  source: ViewerSourceBinding(config),
+                ),
+              ],
               scrollController: null,
               isDesktop: false,
               hero: false,

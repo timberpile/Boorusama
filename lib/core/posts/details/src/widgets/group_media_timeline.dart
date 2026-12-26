@@ -1,3 +1,5 @@
+import '../../../../blacklists/viewer_rules.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../configs/config/types.dart';
@@ -15,7 +17,7 @@ import '../../../listing/src/widgets/post_grid_item.dart';
 import '../../../links/share_group_link_button.dart';
 import '../../../../content/groups/group_members_provider.dart';
 
-/// Source Page slots remain visible even when their media is unavailable.
+/// Use the same navigable occurrences as Single.
 /// It uses the Single pager's membership observer and real Post media widgets.
 class GroupMediaTimeline extends ConsumerStatefulWidget {
   const GroupMediaTimeline({required this.entry, this.favorite, super.key});
@@ -53,6 +55,11 @@ class _GroupMediaTimelineState extends ConsumerState<GroupMediaTimeline> {
       slivers: [
         ViewerEntryNavigationHeader(
           actions: [
+            if (state.access != null && !state.filteredEmpty && !state.failed)
+              ViewerBlacklist(
+                access: state.access!.key,
+                posts: state.rulePosts,
+              ),
             ?widget.favorite?.call(state),
             GroupScopedBookmarkButton(entry: widget.entry, wholeGroup: true),
             const GroupLinkShareButton(),
@@ -73,19 +80,35 @@ class _GroupMediaTimelineState extends ConsumerState<GroupMediaTimeline> {
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                 const SizedBox(height: 8),
-                Text(
-                  context.t.content_viewer.page_counter(
-                    n:
-                        state.members?.sourceTotal ??
-                        details?.summary.memberCount ??
-                        members.length,
+                if (state.members != null &&
+                    (members.isNotEmpty || !state.incomplete))
+                  Text(
+                    state.incomplete
+                        ? context.t.content_viewer.partial_pages(
+                            n: members.length,
+                          )
+                        : context.t.content_viewer.page_counter(
+                            n: members.length,
+                          ),
                   ),
-                ),
               ],
             ),
           ),
         ),
-        if (state.failed || (state.members != null && members.isEmpty))
+        if (state.filteredEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: ViewerBlacklist(
+              access: state.access!.key,
+              posts: state.rulePosts,
+              hidden: true,
+            ),
+          )
+        else if (state.failed ||
+            (state.members != null &&
+                members.isEmpty &&
+                state.members?.next == null &&
+                state.members?.nextPageError == null))
           SliverFillRemaining(
             hasScrollBody: false,
             child: Center(
@@ -97,7 +120,7 @@ class _GroupMediaTimelineState extends ConsumerState<GroupMediaTimeline> {
             hasScrollBody: false,
             child: Center(child: CircularProgressIndicator()),
           )
-        else
+        else if (members.isNotEmpty)
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             sliver: SliverGrid.builder(
@@ -109,7 +132,7 @@ class _GroupMediaTimelineState extends ConsumerState<GroupMediaTimeline> {
               itemCount: members.length,
               itemBuilder: (context, index) {
                 final post = state.postAt(index);
-                final pageNumber = (members[index].sourcePosition ?? index) + 1;
+                final pageNumber = index + 1;
                 return Stack(
                   fit: StackFit.expand,
                   children: [

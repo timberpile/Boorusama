@@ -101,7 +101,7 @@ final feedMemberPreviewProvider = FutureProvider.autoDispose
               (!publicScope.isCurrent ||
                   ref
                           .watch(
-                            contentPostVisibilityProvider((
+                            sessionPostVisibilityProvider((
                               access: publicScope.key,
                               post: post,
                             )),

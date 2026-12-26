@@ -60,6 +60,7 @@ class BookmarkPostButton extends ConsumerWidget {
         splashRadius: 16,
         onPressed: state.isLoading ? null : showPicker,
         icon: Semantics(
+          toggled: isBookmarked,
           label: context.t.bookmark.groups.selector,
           value: (presentation?.namedGroupCount ?? 0) > 1
               ? '${presentation!.namedGroupCount}'

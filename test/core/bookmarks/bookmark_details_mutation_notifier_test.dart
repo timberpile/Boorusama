@@ -12,6 +12,7 @@ import 'package:boorusama/core/bookmarks/src/types/bookmark.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_group.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_library_state.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_target.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 
@@ -32,6 +33,82 @@ void main() {
         bookmarkIds: {bookmark.id},
       ),
     ],
+  );
+
+  test(
+    'received, ignored and pending groups respect the full Post identity',
+    () {
+      const received = '11111111-1111-4111-8111-111111111111';
+      final other = PostBookmark.empty.copyWith(
+        id: 20,
+        originalUrl: 'https://other.example.com/deferred.jpg',
+        sourceUrl: 'https://other.example.com',
+        postId: () => 1,
+      );
+      final state = BookmarkLibraryState(
+        bookmarks: [bookmark, other],
+        groups: [
+          BookmarkGroup(
+            id: received,
+            name: 'Received',
+            bookmarkIds: {bookmark.id},
+          ),
+          BookmarkGroup(
+            id: defaultBookmarkGroupId,
+            name: 'Default',
+            bookmarkIds: {bookmark.id, other.id},
+          ),
+        ],
+        mirrors: BookmarkMirrorState(
+          epoch: 1,
+          owners: {
+            received: BookmarkMirrorOwner(
+              publisher: '22222222-2222-4222-8222-222222222222',
+              source: '33333333-3333-4333-8333-333333333333',
+              revision: 1,
+              payloadDigest: 'a' * 64,
+              groupDigest: 'b' * 64,
+            ),
+          },
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(bookmarkDetailsMutationProvider.notifier)
+        ..begin();
+      BookmarkDetailsMutationState current() =>
+          container.read(bookmarkDetailsMutationProvider);
+      expect(
+        current().presentationFor(state, bookmark.uniqueId).namedGroupCount,
+        1,
+      );
+      expect(
+        current()
+            .presentationFor(
+              state,
+              bookmark.uniqueId,
+              ignoredGroupIds: {defaultBookmarkGroupId},
+            )
+            .isBookmarked,
+        isFalse,
+      );
+      expect(
+        notifier.toggle(config: config, post: post, library: state),
+        BookmarkToggleOutcome.removed,
+      );
+      expect(
+        current().presentationFor(state, bookmark.uniqueId).isBookmarked,
+        isFalse,
+      );
+      expect(
+        current().presentationFor(state, other.uniqueId).isBookmarked,
+        isTrue,
+      );
+      expect(state.membershipsFor(bookmark.uniqueId), {
+        received,
+        defaultBookmarkGroupId,
+      });
+    },
   );
 
   test(

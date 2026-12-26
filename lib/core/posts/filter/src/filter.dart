@@ -23,7 +23,7 @@ List<T> filterTags<T extends Post>(List<T> posts, Set<String> tags) =>
 
   for (final post in posts) {
     final patterns = post.origin.booruType == BooruType.rule34video
-        ? blacklistedTags.map((tag) => _rule34VideoPattern(tag, post))
+        ? blacklistedTags.map((tag) => rule34VideoPattern(tag, post.tags))
         : preprocessedBlacklist;
     // Check precomputed filter if there is a post Id, it means it has been checked before, so we can use the result instead of rechecking
     if (precomputedFilter.containsKey(post.id)) {
@@ -84,7 +84,7 @@ extension PostFilterX on Post {
       );
 }
 
-List<TagExpression> _rule34VideoPattern(String value, Post post) {
+List<TagExpression> rule34VideoPattern(String value, Set<String> tags) {
   final operation = value.startsWith('-') || value.startsWith('~')
       ? value[0]
       : '';
@@ -94,7 +94,7 @@ List<TagExpression> _rule34VideoPattern(String value, Post post) {
     return [TagExpression.parse(operation + normalizeRule34VideoTag(name))];
   }
   final name = normalizeRule34VideoTag(raw);
-  if (post.tags.any((tag) => normalizeRule34VideoTag(tag) == name)) {
+  if (tags.any((tag) => normalizeRule34VideoTag(tag) == name)) {
     return [TagExpression.parse(operation + name)];
   }
   return value.split(' ').map(TagExpression.parse).toList();

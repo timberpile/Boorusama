@@ -158,12 +158,13 @@ final class FakeBooruDetailsRequest {
 
 final class FakeBooruBackend {
   FakeBooruBackend({
+    String primaryUrl = siteUrl,
     this.strictPostScripts = false,
     this.additionalBoorus = const {},
   }) : config = BooruConfig.fromJson({
          ...BooruConfig.defaultConfig(
            booruType: BooruType.danbooru,
-           url: siteUrl,
+           url: primaryUrl,
            customDownloadFileNameFormat: null,
          ).toJson(),
          'id': '00000000-0000-4000-8000-000000000001',

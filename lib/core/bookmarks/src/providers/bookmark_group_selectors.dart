@@ -6,8 +6,10 @@ import 'package:equatable/equatable.dart';
 
 // Project imports:
 import '../../../local_media/local_media_reference.dart';
+import '../../../posts/post/types.dart';
 import '../types/bookmark.dart';
 import '../types/bookmark_library_state.dart';
+import '../types/bookmark_picker_request.dart';
 import '../types/bookmark_record_fields.dart';
 import '../types/bookmark_search_token.dart';
 import '../types/bookmark_view.dart';
@@ -405,17 +407,63 @@ class BookmarkMembershipPresentation extends Equatable {
   ];
 }
 
+/// Received groups keep the record visible but never count as local saves.
+Set<String> _localMemberships(
+  BookmarkLibraryState state,
+  Set<String> memberships,
+) => state.mirrors.owners.isEmpty
+    ? memberships
+    : memberships.where((id) => !state.mirrors.isReceived(id)).toSet();
+
+/// Only writable destinations count towards a saved indicator. The picker
+/// still needs the original record, even when all memberships are received.
+Set<String> selectLocalPickerMemberships(
+  BookmarkLibraryState? library,
+  BookmarkPickerRequest? request, {
+  Set<String> ignoredGroups = const {},
+}) {
+  if (library == null || request == null) return const {};
+  if (request case PostBookmarkPickerRequest(:final post)) {
+    return _localPostMemberships(library, post).difference(ignoredGroups);
+  }
+  if (request case ContentGroupBookmarkPickerRequest(:final draft)) {
+    final id = library.idByContent[draft.reference.identity];
+    return id == null
+        ? const {}
+        : _localMemberships(library, library.membershipsForId(id));
+  }
+  final identity = request.collectionIdentity;
+  if (identity == null) return const {};
+  final saved = library.pools.firstWhereOrNull(
+    (pool) => pool.identity == identity,
+  );
+  return _localMemberships(library, saved?.groupIds ?? const {});
+}
+
+Set<String> _localPostMemberships(BookmarkLibraryState state, Post post) {
+  if (state.hasUnifiedRecords) {
+    final saved = state.storedBookmarkForPost(post);
+    return saved == null
+        ? const {}
+        : _localMemberships(state, state.membershipsForId(saved.id));
+  }
+  return _localMemberships(
+    state,
+    state.membershipsFor(BookmarkUniqueId.fromPost(post)),
+  );
+}
+
 BookmarkMembershipPresentation selectBookmarkMembershipPresentation(
   BookmarkLibraryState state,
   BookmarkUniqueId bookmarkId, {
-  bool? bookmarked,
   Set<String>? groupMemberships,
 }) {
-  final isBookmarked =
-      bookmarked ?? state.bookmarksByUniqueId.containsKey(bookmarkId);
-  final memberships = groupMemberships ?? state.membershipsFor(bookmarkId);
+  final memberships = _localMemberships(
+    state,
+    groupMemberships ?? state.membershipsFor(bookmarkId),
+  );
   return BookmarkMembershipPresentation(
-    isBookmarked: isBookmarked,
+    isBookmarked: memberships.isNotEmpty,
     namedGroupCount: memberships.length,
   );
 }

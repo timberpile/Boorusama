@@ -69,7 +69,12 @@ class ProgressivePostImage extends ConsumerWidget {
     if (!ref.watch(automaticMediaLoadingEnabledProvider)) {
       return const BlockedMediaPlaceholder(borderRadius: BorderRadius.zero);
     }
-    final access = watchContentMediaAccess(ref, config, post: post);
+    final access = watchContentMediaAccess(
+      ref,
+      config,
+      post: post,
+      displayOnly: true,
+    );
     final publicSource = config.anonymousReadScope?.source;
     bool permitted(String? value) {
       if (value == null || value.isEmpty) return false;
@@ -208,7 +213,10 @@ class ProgressivePostImage extends ConsumerWidget {
                 post != null &&
                 ref
                         .read(
-                          contentPostVisibilityProvider((
+                          contentDisplayVisibilityProvider((
+                            disabled: ref.read(
+                              currentContentDisplayExceptionsProvider,
+                            )(key, post!),
                             access: key,
                             post: post!,
                           )),

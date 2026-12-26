@@ -189,7 +189,7 @@ class _RelatedGalleryState extends ConsumerState<RelatedGallery> {
                 builder: (context, _) =>
                     !controller.refreshing &&
                         !controller.hasMore &&
-                        controller.items.isEmpty &&
+                        controller.allItems.isEmpty &&
                         controller.errors.value == null
                     ? SliverFillRemaining(
                         hasScrollBody: false,
@@ -207,6 +207,9 @@ class _RelatedGalleryState extends ConsumerState<RelatedGallery> {
                         ),
                       )
                     : PostGridSliver<Post>(
+                        emptyBuilder: controller.allItems.isNotEmpty
+                            ? (_) => const SizedBox.shrink()
+                            : null,
                         postController: controller,
                         itemBuilder: itemBuilder,
                       ),
@@ -219,7 +222,8 @@ class _RelatedGalleryState extends ConsumerState<RelatedGallery> {
                     GroupScopedBookmarkButton(
                       entry: widget.entry,
                       wholeGroup: true,
-                      cachedMembers: controller.items.toList(),
+                      // The saved cover follows source order, independent of temporary visibility.
+                      cachedMembers: controller.allItems.take(40).toList(),
                     ),
                   ],
                 ),

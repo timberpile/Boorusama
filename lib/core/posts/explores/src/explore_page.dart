@@ -1,3 +1,6 @@
+import '../../filter/types.dart';
+import '../../../content/content_access_provider.dart';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:foundation/widgets.dart';
@@ -148,6 +151,9 @@ class ExploreList extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final height = context.screen.size == ScreenSize.small ? 200.0 : 250.0;
     final config = ref.watchConfigFilter;
+    final key = ref
+        .watch(contentProfileAccessProvider(ref.watchConfig.id))
+        ?.key;
 
     return ref
         .watch(blacklistTagsProvider(config))
@@ -155,8 +161,18 @@ class ExploreList extends ConsumerWidget {
           data: (blacklistedTags) {
             final filteredPosts = posts
                 .where(
-                  (post) =>
-                      !blacklistedTags.any((tag) => post.tags.contains(tag)),
+                  (post) => key == null
+                      ? filterTags([post], blacklistedTags).isNotEmpty
+                      : (ref
+                                .watch(
+                                  sessionPostVisibilityProvider((
+                                    access: key,
+                                    post: post,
+                                  )),
+                                )
+                                .asData
+                                ?.value ??
+                            false),
                 )
                 .toList();
 

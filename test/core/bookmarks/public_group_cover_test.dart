@@ -1,3 +1,6 @@
+import 'package:boorusama/core/content/groups/group_visibility.dart';
+import 'package:boorusama/boorus/nhentai/availability.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_grid_entry.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_native_group_card.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_local_group_card.dart';
@@ -141,6 +144,7 @@ BooruConfig _config(String id, String site, {String? login}) =>
     });
 
 PoolBookmark _pool({
+  BooruType engine = BooruType.danbooru,
   required String site,
   String? profileHint,
   bool proveSite = true,
@@ -148,8 +152,8 @@ PoolBookmark _pool({
 }) => PoolBookmark(
   localId: '33333333-3333-4333-8333-333333333333',
   origin: PostOrigin.fromSource(
-    booruType: BooruType.danbooru,
-    booruId: BooruType.danbooru.id,
+    booruType: engine,
+    booruId: engine.id,
     source: site,
     profileIdHint: profileHint,
   ),
@@ -486,6 +490,111 @@ void main() {
     expect(repaired.createdAt, old.createdAt);
     expect(repaired.addedAt, old.addedAt);
   });
+
+  test(
+    'unsupported expressions remain whole and cannot mask a proven cover match',
+    () {
+      final facts = _cover.visibility!;
+      expect(facts.postFacts, isNull);
+      for (final unknown in ['score:>20', 'status:deleted']) {
+        expect(groupCoverBlacklistMatch(facts, {unknown}), isNull);
+        expect(groupCoverBlacklistMatch(facts, {'visible $unknown'}), isNull);
+        expect(groupCoverBlacklistMatch(facts, {unknown, 'visible'}), isTrue);
+        expect(groupCoverBlacklistMatch(facts, {'visible', unknown}), isTrue);
+        expect(groupCoverPassesBlacklist(facts, {unknown}), isFalse);
+        expect(groupCoverBlacklistMatch(facts, {'other'}), isFalse);
+      }
+    },
+  );
+
+  for (final (engine, site, key) in [
+    (BooruType.pixiv, 'https://www.pixiv.net', 'work:1001'),
+    (BooruType.nhentai, 'https://nhentai.net', 'gallery:1001'),
+    (BooruType.szurubooru, 'https://szuru.example.test', 'pool:42'),
+    (BooruType.danbooru, 'https://danbooru.donmai.us', 'pool:42'),
+  ]) {
+    testWidgets(
+      '$key on $site keeps its designated cover across rule changes',
+      (tester) async {
+        final profile = BooruConfig.fromJson({
+          ...BooruConfig.empty.toJson(),
+          'id': _profileId,
+          'url': site,
+          'booruId': engine.id,
+          'booruIdHint': engine.id,
+        });
+        final pool = _pool(site: site, engine: engine, profileHint: _profileId);
+        final mounted = await _pumpCover(
+          tester,
+          pool: pool,
+          profiles: [profile],
+          additionalOverrides: [
+            if (engine == BooruType.nhentai)
+              nhentaiAvailableProvider.overrideWithValue(true),
+          ],
+          coverBuilder: key.startsWith('pool:')
+              ? null
+              : (_) => BookmarkNativeGroupCover(
+                  bookmark: ContentGroupBookmark(
+                    id: 1,
+                    createdAt: DateTime.utc(2024),
+                    observedAt: DateTime.utc(2024),
+                    snapshot: StoredGroupSnapshot(
+                      summary: ContentGroupSummary(
+                        reference: const ContentReferenceCodec().parse(
+                          engine: engine,
+                          site: Uri.parse(site),
+                          kind: ContentKind.group,
+                          sourceKey: key,
+                        ),
+                        cover: GroupCover(
+                          thumbnail: Uri.parse(
+                            engine == BooruType.nhentai
+                                ? 'https://t1.nhentai.net/galleries/7001/thumb.webp'
+                                : 'https://i.pximg.net/cover.jpg',
+                          ),
+                          visibility: GroupCoverVisibility(
+                            tags: const {'visible'},
+                            rating: 'g',
+                            deleted: false,
+                            banned: false,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+        );
+        addTearDown(() => _close(tester, mounted));
+        await tester.pumpAndSettle();
+        final url = tester.widget<BooruImage>(find.byType(BooruImage)).imageUrl;
+        for (final rules in <Set<String>>[
+          {'score:>20', 'visible'},
+          {},
+          {'visible', 'status:deleted'},
+          {},
+          {'visible'},
+        ]) {
+          final blocked = rules.isNotEmpty;
+          mounted.container.read(_currentBlacklist.notifier).state = rules;
+          await tester.pumpAndSettle();
+          expect(
+            find.byIcon(Symbols.visibility_off),
+            blocked ? findsOneWidget : findsNothing,
+          );
+          if (blocked) {
+            expect(find.byType(BooruImage), findsNothing);
+            expect(find.text('No cover image'), findsNothing);
+          } else {
+            expect(
+              tester.widget<BooruImage>(find.byType(BooruImage)).imageUrl,
+              url,
+            );
+          }
+        }
+      },
+    );
+  }
 
   testWidgets('a Pixiv Work and Pool use their positions among Posts', (
     tester,
@@ -949,7 +1058,18 @@ void main() {
       tester.widget<BooruImage>(find.byType(BooruImage)).imageUrl,
       selected.sample,
     );
-    expect(choices.selected(key), selected);
+    for (final blocked in [true, false, true]) {
+      mounted.container.read(_currentBlacklist.notifier).state = blocked
+          ? {'visible'}
+          : {};
+      await tester.pumpAndSettle();
+      expect(
+        find.byIcon(Symbols.visibility_off),
+        blocked ? findsOneWidget : findsNothing,
+      );
+      expect(find.byType(BooruImage), blocked ? findsNothing : findsOneWidget);
+      expect(choices.selected(key), selected);
+    }
     expect(
       identical(mounted.container.read(bookmarkProvider).requireValue, library),
       isTrue,

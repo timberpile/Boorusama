@@ -1,3 +1,5 @@
+import '../../../../blacklists/viewer_rules.dart';
+
 // Dart imports:
 import 'dart:async';
 
@@ -16,6 +18,7 @@ import '../../../../configs/config/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/network/providers.dart';
 import '../../../../content/content_media_access.dart';
+import '../../../../content/media_access_placeholder.dart';
 import '../../../../content/content_media_dio.dart';
 import '../../../../content/content_access_provider.dart';
 import '../../../../ddos/handler/providers.dart';
@@ -96,9 +99,28 @@ class PostMedia<T extends Post> extends ConsumerWidget {
     if (post.booruData case LocalMediaPostData(:final reference)) {
       return _buildLocalMedia(context, ref, reference);
     }
-    final access = watchContentMediaAccess(ref, config, post: post);
+    final access = watchContentMediaAccess(
+      ref,
+      config,
+      post: post,
+      displayOnly: true,
+    );
     if (!access.allowed) {
-      return const BlockedMediaPlaceholder(borderRadius: BorderRadius.zero);
+      if (isDisplayBlacklisted(
+        ref.watch,
+        access.key,
+        config,
+        post,
+        displayOnly: true,
+      )) {
+        return ViewerBlacklist(
+          access: access.key!,
+          posts: [post],
+          selected: post,
+          hidden: true,
+        );
+      }
+      return const MediaAccessPlaceholder();
     }
     final details = PostDetails.of(context);
     final heroTag = postHeroTag(post);

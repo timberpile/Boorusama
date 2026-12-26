@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:boorusama/boorus/danbooru/blacklist/providers.dart'
     as danbooru_blacklist;
 import 'package:boorusama/boorus/danbooru/danbooru.dart';
+import 'package:boorusama/boorus/danbooru/posts/post/types.dart' show kCensoredTags;
 import 'package:boorusama/boorus/danbooru/users/user/providers.dart';
 import 'package:boorusama/boorus/danbooru/users/user/src/types/user.dart';
 import 'package:boorusama/boorus/danbooru/users/user/src/types/user_level.dart';
@@ -136,6 +137,59 @@ void main() {
       );
     },
   );
+
+  for (final mode in [
+    BlacklistCombinationMode.merge,
+    BlacklistCombinationMode.replace,
+  ]) {
+    test(
+      'mandatory Danbooru rules survive $mode and personal overlap',
+      () async {
+        final profile = _profile(mode: mode);
+        final booru = DanbooruParser().parse() as Danbooru;
+        expect(booru.hasCensoredTagsBanned(profile.url), isTrue);
+        expect(booru.hasCensoredTagsBanned('${profile.url}/'), isTrue);
+        expect(booru.hasCensoredTagsBanned('https://unrelated.test/'), isFalse);
+        final container = ProviderContainer(
+          overrides: _overrides(
+            profile,
+            () => UserSelf(
+              id: 1,
+              level: UserLevel.member,
+              name: 'fixture',
+              blacklistedTags: {kCensoredTags.first, 'account_rule'},
+            ),
+          ),
+        );
+        addTearDown(container.dispose);
+        await container.read(danbooruCurrentUserProvider(profile.auth).future);
+        final entries = await container.read(
+          blacklistTagEntriesProvider(profile.filter).future,
+        );
+        final tags = await container.read(
+          blacklistTagsProvider(profile.filter).future,
+        );
+        expect(
+          entries
+              .where((e) => e.source == BlacklistSource.mandatory)
+              .map((e) => e.tag),
+          unorderedEquals(kCensoredTags),
+        );
+        expect(
+          entries.any(
+            (e) =>
+                e.tag == kCensoredTags.first &&
+                e.source == BlacklistSource.booruSpecific,
+          ),
+          mode == BlacklistCombinationMode.merge,
+        );
+        expect(
+          effectiveBlacklistTags(tags, entries, tags),
+          unorderedEquals(kCensoredTags),
+        );
+      },
+    );
+  }
 
   test('server rules join local rules when the source recovers', () async {
     final profile = _profile();

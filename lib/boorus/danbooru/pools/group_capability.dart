@@ -82,11 +82,19 @@ BooruGroupCapability createDanbooruGroupCapability(
               }
               return visible(rows);
             },
+      poolDenied: !safe
+          ? null
+          : (id) {
+              final row = evidence[id];
+              return row != null &&
+                  safebooruMemberEvidence(row, config.search, blacklist()) ==
+                      PoolMemberEvidence.denied;
+            },
       poolAccessibleCount: !safe
           ? null
           : (ids) {
               final values = [
-                for (final id in ids.toSet())
+                for (final id in ids)
                   evidence[id] == null
                       ? PoolMemberEvidence.unknown
                       : safebooruMemberEvidence(

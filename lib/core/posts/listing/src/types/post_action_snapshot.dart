@@ -97,6 +97,30 @@ class PostActionSnapshot {
       ? targets.first.config
       : null;
 
+  /// Subscribe while building controls and recheck at dispatch. A reader
+  /// that has not been initialized yet cannot grant transfer permission.
+  bool canTransfer(ProviderContainer container, {WidgetRef? ref}) {
+    final read = ref?.watch ?? container.read;
+    for (final target in targets) {
+      final config = target.config;
+      if (config == null) return false;
+      final key = accessRequired
+          ? access?.key
+          : read(contentProfileAccessProvider(config.id))?.key;
+      if (key == null ||
+          !(read(
+                contentPostVisibilityProvider((
+                  access: key,
+                  post: target.post,
+                )),
+              ).asData?.value ??
+              false)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Check the captured account and permission through the action owner's container.
   bool isCurrent(ProviderContainer container) {
     if (!accountsMatch(container.read(booruConfigProvider))) return false;

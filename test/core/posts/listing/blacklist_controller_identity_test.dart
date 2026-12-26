@@ -1,3 +1,6 @@
+import 'package:boorusama/core/content/content_access.dart';
+import 'package:boorusama/core/blacklists/session.dart';
+
 import 'dart:async';
 
 import 'package:boorusama/core/boorus/booru/types.dart';
@@ -12,6 +15,42 @@ import 'package:foundation/foundation.dart';
 import '../../../support/fakes/test_post.dart';
 
 void main() {
+  test('native query replacement preserves reader pause until Reset', () async {
+    final key = ContentAccessKey(
+      engine: BooruType.danbooru,
+      siteNamespace: 'a.example',
+      authEpoch: 1,
+      policyEpoch: 1,
+    );
+    final rows = [
+      _post('a.example', {'cat'}),
+    ];
+    final controller = _controller(
+      rows,
+      tags: () async => {'cat'},
+      counter: (posts, rules) async => countPostBlacklistMatches(posts, rules),
+    );
+    controller.applyDisabledRules = (tags) => tags;
+    await controller.refresh();
+    controller.synchronizeSession(
+      key,
+      const DisplayExceptions(paused: {'cat'}),
+      {},
+      true,
+    );
+    await controller.disableTag('cat');
+    expect(controller.items.single.id, 42);
+    rows[0] = TestPost(id: 43, origin: rows.first.origin, tags: const {'cat'});
+    await controller.replaceQuery(
+      filter: const PostMediaFilter(),
+      retainedFilter: const PostMediaFilter(minimumSeconds: 1),
+    );
+    expect(controller.activeFilters.value, {'cat': false});
+    expect(controller.items.single.id, 43);
+    controller.synchronizeSession(key, const DisplayExceptions(), {}, false);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.items, isEmpty);
+  });
   for (final holdUrls in [false, true]) {
     test(
       'append shares matching while waiting on ${holdUrls ? 'URLs' : 'matches'}',

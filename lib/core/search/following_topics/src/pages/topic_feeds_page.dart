@@ -689,7 +689,7 @@ class _TopicFeedPageState extends ConsumerState<TopicFeedPage> with RouteAware {
         final post = watch ? ref.watch(decode) : ref.read(decode);
         final access = _feedAccessForPost(ref, post, owners, watch: watch);
         if (access == null) continue;
-        final visibility = contentPostVisibilityProvider((
+        final visibility = sessionPostVisibilityProvider((
           access: access.key,
           post: post,
         ));

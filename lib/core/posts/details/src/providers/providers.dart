@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
 import '../../../../../foundation/riverpod/riverpod.dart';
-import '../../../../blacklists/providers.dart';
+import 'detail_strip.dart';
 import '../../../../boorus/engine/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../settings/providers.dart';
@@ -35,14 +35,14 @@ final detailsPostsProvider = FutureProvider.autoDispose
 
       final (filter, config, tag, query) = params;
 
-      final posts = await ref
-          .watch(originAwarePostRepoProvider(config))
-          .getPostsFromTagWithBlacklist(
-            tag: tag,
-            blacklist: ref.watch(blacklistTagsProvider(filter).future),
-            options: PostFetchOptions.raw,
-            softLimit: null,
-          );
+      final posts = await detailStripPosts(
+        ref,
+        filter,
+        config,
+        tag,
+        raw: true,
+        softLimit: null,
+      );
 
       return posts.where(query.shouldInclude).toList();
     });

@@ -19,7 +19,6 @@ import '../../../posts/post/types.dart';
 import '../../../posts/related/related_family.dart';
 import '../types/bookmark_group.dart';
 import '../types/pool_bookmark.dart';
-import '../types/pool_bookmark_cover.dart';
 import 'bookmark_provider.dart';
 import 'pool_bookmark_provider.dart';
 
@@ -83,9 +82,8 @@ final relatedBookmarkCachedDraftProvider = FutureProvider.autoDispose
           ?.value;
       if (blacklist == null) return draft;
       final members = input.cachedMembers.where(input.family.contains).toList();
-      final cover = eligiblePoolCover(
+      final cover = designatedPoolCover(
         input.config,
-        blacklist,
         members,
       )?.withMemberOrder(poolMemberOrderDigest(members));
       return cover == null
@@ -181,9 +179,7 @@ final relatedBookmarkRefreshProvider = FutureProvider.autoDispose
           data?.total != null &&
           data!.total == members.length &&
           members.length == visible.length;
-      final coverPost = visible
-          .where((p) => PoolBookmarkCover.isStatic(p.thumbnailImageUrl))
-          .firstOrNull;
+      final designated = designatedPoolCover(config, members);
       final dates = visible.map((p) => p.createdAt).nonNulls.toList()..sort();
       return RelatedCollectionBookmark(
         family: RelatedFamilyReference(
@@ -204,10 +200,7 @@ final relatedBookmarkRefreshProvider = FutureProvider.autoDispose
         total: data?.total,
         cover:
             existing?.cover ??
-            (coverPost == null
-                ? null
-                : PoolBookmarkCover.fromPost(coverPost)
-                      .withMemberOrder(poolMemberOrderDigest(members))),
+            designated?.withMemberOrder(poolMemberOrderDigest(members)),
         coverPolicy: poolCoverPolicy(config, blacklist),
         newestUpload:
             complete && dates.length == visible.length && dates.isNotEmpty

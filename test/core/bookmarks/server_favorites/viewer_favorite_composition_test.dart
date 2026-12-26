@@ -1,3 +1,4 @@
+import 'package:boorusama/core/content/media_access_placeholder.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import 'dart:async';
@@ -43,6 +44,7 @@ import 'package:boorusama/foundation/loggers.dart';
 import 'package:boorusama/foundation/platform.dart';
 import 'package:cache_manager/cache_manager.dart';
 import 'package:dio/dio.dart';
+import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:i18n/i18n.dart';
@@ -77,6 +79,9 @@ void main() {
             () => VisibilityDetectorController.instance.updateInterval =
                 previousInterval,
           );
+          final policy = StateProvider<AsyncValue<Set<String>>>(
+            (_) => const AsyncData(<String>{}),
+          );
           final h = FavoriteHarness();
           // Native-I/O completion signals must run outside the test's fake clock.
           final server = (await tester.runAsync(() async => _Server()))!;
@@ -92,6 +97,9 @@ void main() {
                 h.profile = profile;
                 h.profiles.profiles = [profile];
                 return [
+                  contentEffectiveBlacklistProvider.overrideWith(
+                    (ref, _) => ref.watch(policy),
+                  ),
                   danbooruClientProvider(profile.auth).overrideWithValue(
                     DanbooruClient(
                       baseUrl: profile.url,
@@ -213,6 +221,35 @@ void main() {
           }
           final favorite = find.byType(FavoritePostButton).hitTestable();
           expect(favorite, findsOneWidget);
+          if (mixed && gesture) {
+            final media = find.byType(InteractiveViewerExtended).hitTestable();
+            expect(media, findsOneWidget);
+            for (final blocked in <AsyncValue<Set<String>>>[
+              const AsyncLoading(),
+              AsyncError(StateError('Policy unavailable'), StackTrace.current),
+            ]) {
+              container.read(policy.notifier).state = blocked;
+              await tester.pumpAndSettle();
+              expect(favorite, findsNothing);
+              expect(
+                find.descendant(
+                  of: media,
+                  matching: find.byType(MediaAccessPlaceholder),
+                ),
+                findsOneWidget,
+              );
+              expect(
+                tester.widget<InteractiveViewerExtended>(media).onDoubleTap,
+                isNull,
+              );
+              expect(server.postStarted.isCompleted, isFalse);
+            }
+            container.read(policy.notifier).state = const AsyncData(<String>{});
+            await tester.pumpAndSettle();
+            expect(favorite, findsOneWidget);
+            expect(media, findsOneWidget);
+            expect(find.byType(MediaAccessPlaceholder), findsNothing);
+          }
           final toolbar = find.ancestor(
             of: favorite,
             matching: find.byType(DanbooruPostActionToolbar),

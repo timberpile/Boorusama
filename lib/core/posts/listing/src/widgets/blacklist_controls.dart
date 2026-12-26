@@ -6,7 +6,7 @@ import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../../../foundation/display.dart';
-import '../../../../../foundation/utils/flutter_utils.dart';
+
 import '../../../../../foundation/utils/int_utils.dart';
 import 'post_grid_controller.dart';
 
@@ -19,14 +19,20 @@ class BlacklistControls extends StatelessWidget {
     required this.onEnableAll,
     required this.onDisableAll,
     required this.axis,
+    this.labelFor,
+    this.canReset = false,
+    this.lockedTags = const {},
     super.key,
   });
 
+  final bool canReset;
   final List<HiddenData>? hiddenTags;
+  final Set<String> lockedTags;
   final void Function(String tag, bool value) onChanged;
   final VoidCallback onEnableAll;
   final VoidCallback onDisableAll;
   final Axis axis;
+  final String Function(String name)? labelFor;
 
   @override
   Widget build(BuildContext context) {
@@ -37,46 +43,53 @@ class BlacklistControls extends StatelessWidget {
       );
     }
 
+    final spellings = <String, Set<String>>{};
+    for (final tag in hiddenTags!) {
+      (spellings[tag.name.replaceAll('_', ' ')] ??= {}).add(tag.name);
+    }
+    String label(String rule) {
+      final text = rule.replaceAll('_', ' ');
+      return spellings[text]!.length > 1 ? rule : text;
+    }
+
     final tags = [
       for (final tag in hiddenTags!)
         _BadgedChip(
-          label: tag.name.replaceAll('_', ' '),
+          label: labelFor?.call(tag.name) ?? label(tag.name),
           count: tag.count,
           active: tag.active,
-          onChanged: (value) => onChanged(tag.name, value),
+          onChanged: lockedTags.contains(tag.name)
+              ? null
+              : (value) => onChanged(tag.name, value),
         ),
     ];
 
-    final allTagsHidden = hiddenTags?.every((e) => !e.active);
-
-    final tagsNonPaginated = [
-      ...tags,
-      if (allTagsHidden != null)
-        KurumiMaterialActionChip(
-          visualDensity: const ShrinkVisualDensity(),
-          side: BorderSide(
-            color: Kurumi.themeOf(context).colorScheme.outlineVariant,
-            width: 0.7,
-          ),
-          shape: StadiumBorder(
-            side: BorderSide(
-              color: Kurumi.themeOf(context).colorScheme.outlineVariant,
-              width: 0.7,
-            ),
-          ),
-          label: allTagsHidden
-              ? Text(context.t.blacklisted_tags.reenable_all)
-              : Text(context.t.blacklisted_tags.disable_all),
-          onPressed: allTagsHidden ? onEnableAll : onDisableAll,
-        ),
+    final personal = hiddenTags!.where((tag) => !lockedTags.contains(tag.name));
+    Widget action(String label, String hint, VoidCallback onPressed) => Tooltip(
+      message: hint,
+      excludeFromSemantics: true,
+      child: KurumiMaterialActionChip(
+        shape: const StadiumBorder(),
+        side: BorderSide(color: Theme.of(context).colorScheme.outline),
+        label: Semantics(hint: hint, child: Text(label)),
+        onPressed: onPressed,
+      ),
+    );
+    final labels = context.t.blacklisted_tags;
+    final actions = [
+      if (personal.any((tag) => tag.active))
+        action(labels.disable_all, labels.pause_all_hint, onDisableAll),
+      if (canReset || personal.any((tag) => !tag.active))
+        action(labels.reenable_all, labels.reset_hint, onEnableAll),
     ];
+    final tagsNonPaginated = [...tags, ...actions];
 
     return Padding(
       padding: EdgeInsets.only(
         left: 8,
         right: 8,
         top: kPreferredLayout.isMobile ? 4 : 0,
-        bottom: 12,
+        bottom: 2,
       ),
       child: axis == Axis.horizontal
           ? Builder(
@@ -86,12 +99,22 @@ class BlacklistControls extends StatelessWidget {
                   return _TagPages(
                     allTags: tags,
                     threshold: _tagThreshold,
-                    allTagsHidden: allTagsHidden ?? false,
-                    onEnableAll: onEnableAll,
-                    onDisableAll: onDisableAll,
+                    actions: actions,
                   );
                 } else {
+                  if (tags.length > 1) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Wrap(spacing: 8, runSpacing: 4, children: tags),
+                        if (actions.isNotEmpty)
+                          Wrap(spacing: 8, children: actions),
+                      ],
+                    );
+                  }
                   return Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     spacing: 4,
                     runSpacing: 4,
                     children: tagsNonPaginated,
@@ -119,16 +142,12 @@ class _TagPages extends StatefulWidget {
   const _TagPages({
     required this.allTags,
     required this.threshold,
-    required this.allTagsHidden,
-    required this.onEnableAll,
-    required this.onDisableAll,
+    required this.actions,
   });
 
   final List<Widget> allTags;
   final int threshold;
-  final bool allTagsHidden;
-  final void Function() onEnableAll;
-  final void Function() onDisableAll;
+  final List<Widget> actions;
 
   @override
   State<_TagPages> createState() => _TagPagesState();
@@ -149,6 +168,7 @@ class _TagPagesState extends State<_TagPages> {
   @override
   Widget build(BuildContext context) {
     final currentPage = _currentPage;
+
     final tags = widget.allTags
         .skip((currentPage - 1) * widget.threshold)
         .take(widget.threshold)
@@ -162,27 +182,7 @@ class _TagPagesState extends State<_TagPages> {
           children: tags,
         ),
         const SizedBox(height: 8),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            FilledButton(
-              onPressed: widget.allTagsHidden
-                  ? widget.onEnableAll
-                  : widget.onDisableAll,
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(
-                  vertical: 4,
-                  horizontal: 8,
-                ),
-              ),
-              child: Text(
-                widget.allTagsHidden
-                    ? context.t.blacklisted_tags.reenable_all
-                    : context.t.blacklisted_tags.disable_all,
-              ),
-            ),
-          ],
-        ),
+        Wrap(spacing: 4, children: widget.actions),
         PageSelector(
           pageInput: false,
           currentPage: currentPage,
@@ -226,13 +226,14 @@ class _BadgedChip extends StatelessWidget {
   final int count;
   final bool active;
   final String label;
-  final void Function(bool value) onChanged;
+  final void Function(bool value)? onChanged;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Kurumi.themeOf(context).colorScheme;
 
     return Badge(
+      isLabelVisible: count > 0,
       offset: switch (count.digitCount()) {
         < 2 => const Offset(0, -4),
         2 => const Offset(-4, -4),
@@ -249,15 +250,26 @@ class _BadgedChip extends StatelessWidget {
       ),
       child: KurumiMaterialChoiceChip(
         showCheckmark: false,
-        visualDensity: const ShrinkVisualDensity(),
+        avatar: active
+            ? null
+            : Icon(
+                Icons.pause,
+                size: 18,
+                semanticLabel: context.t.blacklisted_tags.paused,
+                color: colorScheme.onSurface,
+              ),
+        labelStyle: TextStyle(color: colorScheme.onSurface),
+
         selected: active,
         side: BorderSide(
-          color: active ? colorScheme.hintColor : Colors.transparent,
+          color: active ? colorScheme.hintColor : colorScheme.outline,
           width: 0.7,
         ),
         backgroundColor: colorScheme.surface,
-        label: Text(label),
-        onSelected: (value) => onChanged(value),
+        label: label.contains('\n')
+            ? Text(label, softWrap: true, maxLines: 5)
+            : Text(label),
+        onSelected: onChanged,
       ),
     );
   }

@@ -64,7 +64,20 @@ class _MediaGroupActionsState extends ConsumerState<MediaGroupActions> {
       );
 
   Future<bool> _download(Post post, ContentAccessContext access) async {
-    if (!_current(access)) return false;
+    bool allowed() =>
+        _current(access) &&
+        !_cancel &&
+        (ref
+                .read(
+                  contentPostVisibilityProvider((
+                    access: access.key,
+                    post: post,
+                  )),
+                )
+                .asData
+                ?.value ??
+            false);
+    if (!allowed()) return false;
     final config = access.config!;
     final params = ref.read(
       sourceDownloadNotifierParamsProvider((config.auth, config.download)),
@@ -74,7 +87,7 @@ class _MediaGroupActionsState extends ConsumerState<MediaGroupActions> {
               .read(downloadNotifierProvider(params).notifier)
               .download(
                 post,
-                isCurrent: () => _current(access) && !_cancel,
+                isCurrent: allowed,
               ) !=
           null;
     } catch (error, stack) {
@@ -201,6 +214,7 @@ class _MediaGroupActionsState extends ConsumerState<MediaGroupActions> {
         access: access,
         details: current ? retained?.details : widget.entry.storedDetails,
         members: current ? retained?.members : null,
+        rawMembers: current ? retained?.rawMembers : null,
       );
     }
     final presentation = ref
@@ -233,6 +247,9 @@ class _MediaGroupActionsState extends ConsumerState<MediaGroupActions> {
             details: state.details ?? widget.entry.storedDetails,
             page: page,
           );
+    // A personal rule must not turn a visible sibling into the saved cover.
+    // Use only the already-loaded, source-ordered metadata for the draft.
+    final raw = state.rawMembers;
     final strings = context.t.content_viewer;
     final download = _downloading
         ? () => setState(() => _cancel = true)
@@ -266,8 +283,16 @@ class _MediaGroupActionsState extends ConsumerState<MediaGroupActions> {
         wholeGroup: true,
         metadata: bookmarkData,
         cachedMembers: [
-          for (var i = 0; i < (state.members?.members.length ?? 0); i++)
-            ?state.postAt(i),
+          if (raw != null && !state.failed && state.details != null) ...[
+            for (final member in raw.members.take(40))
+              if (member.availability == MemberAvailability.available)
+                if (raw.resolved[member.reference.identity]
+                    case PostContentEntry(:final post))
+                  post,
+          ] else ...[
+            for (var i = 0; i < (state.members?.members.length ?? 0); i++)
+              ?state.postAt(i),
+          ],
         ],
       ),
       additionalButtons: [

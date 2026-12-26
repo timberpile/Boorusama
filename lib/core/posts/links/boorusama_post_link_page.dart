@@ -1,3 +1,5 @@
+import '../../content/content_media_access.dart';
+import '../../blacklists/viewer_rules.dart';
 import '../../configs/config/providers.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -165,10 +167,28 @@ class _BoorusamaPostLinkPageState extends ConsumerState<BoorusamaPostLinkPage> {
       data: (post) {
         if (post == null) return unavailable();
         final visible = ref.watch(
-          contentPostVisibilityProvider((access: access.key, post: post)),
+          sessionPostVisibilityProvider((access: access.key, post: post)),
         );
         if (visible.isLoading) return _loading();
-        if (visible.asData?.value != true) return unavailable();
+        if (visible.asData?.value != true) {
+          if (isDisplayBlacklisted(
+            ref.watch,
+            access.key,
+            selected.auth,
+            post,
+            displayOnly: true,
+          )) {
+            return Scaffold(
+              body: ViewerBlacklist(
+                access: access.key,
+                posts: [post],
+                selected: post,
+                hidden: true,
+              ),
+            );
+          }
+          return unavailable();
+        }
         return widget.postBuilder(context, post, selected);
       },
     );

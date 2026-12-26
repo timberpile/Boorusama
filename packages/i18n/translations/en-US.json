@@ -1876,8 +1876,18 @@
     "failed_to_add": "Failed to add tag",
     "failed_to_remove": "Failed to remove tag",
     "blacklisted_header_title": "Blacklisted",
-    "disable_all": "Disable All",
-    "reenable_all": "Re-Enable All",
+    "media_hidden": "Hidden by Blacklist",
+    "all_hidden": "All Posts Are Hidden",
+    "post_rules": "Blacklist Rules",
+    "temporary_exceptions": "Temporary exceptions active. Open rules to reset.",
+    "rules": "Rules",
+    "show_post": "Show Post",
+    "hide_again": "Hide Again",
+    "paused": "Paused",
+    "disable_all": "Pause All",
+    "pause_all_hint": "Pause the rules shown here that can be paused.",
+    "reset_hint": "Clear all temporary rule pauses and post reveals across the app. Your saved rules stay the same.",
+    "reenable_all": "Reset",
     "show_filters": "Show Filters",
     "hide_filters": "Hide Filters"
   },
@@ -2781,6 +2791,7 @@
       "group_related_posts": "Group Related Posts"
     },
     "hidden_count": "$hidden of $total",
+    "partial_count": "$n+ posts",
     "counter": {
       "one": "$n post",
       "other": "$n posts"
@@ -3553,6 +3564,7 @@
     "bookmark_unsaved": "Not saved",
     "parent_work": "Parent Work",
     "work_number": "Work #$id",
+    "partial_pages": "$n+ Pages",
     "page_counter": {"one": "$n Page", "other": "$n Pages"},
     "bookmark_work": "Entire Work",
     "bookmark_page": "Current Page",

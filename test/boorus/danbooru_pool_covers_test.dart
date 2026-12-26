@@ -4,6 +4,9 @@ import 'package:boorusama/boorus/danbooru/pools/pool/providers.dart';
 import 'package:boorusama/boorus/danbooru/pools/pool/types.dart';
 import 'package:boorusama/boorus/danbooru/pools/pool/src/widgets/pool_page_sliver_grid.dart';
 import 'package:boorusama/boorus/danbooru/posts/post/providers.dart';
+import 'package:boorusama/core/blacklists/providers.dart';
+import 'package:boorusama/core/images/booru_image.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/widgets.dart';
@@ -210,11 +213,13 @@ void main() {
   testWidgets(
     'changing listing order retries a failed cover through the real grid',
     (tester) async {
+      final rules = StateProvider<Set<String>>((ref) => {});
       final poolRepo = _Pools([
-        _pool(1, [10]),
+        _pool(1, [9, 10]),
       ]);
       final scope = ProviderContainer(
         overrides: [
+          blacklistTagsProvider.overrideWith((ref, _) => ref.watch(rules)),
           settingsProvider.overrideWithValue(Settings.defaultSettings),
           booruConfigProvider.overrideWith(
             () => BooruConfigNotifier(initialConfigs: [_config]),
@@ -262,9 +267,34 @@ void main() {
       await tester.pumpAndSettle();
       expect(poolRepo.calls, 2);
       expect(lookups.calls, hasLength(2));
-      lookups.pending[1].complete([TestPost(id: 10)].toResult());
+      lookups.pending[1].complete(
+        [
+          TestPost(
+            id: 10,
+            tags: const {'cat'},
+            sampleImageUrl: 'https://example.test/10.jpg',
+          ),
+        ].toResult(),
+      );
       await tester.pumpAndSettle();
       expect(scope.read(danbooruPoolCoversProvider(_config.search))[1]?.id, 10);
+      expect(find.byType(BooruImage), findsOneWidget);
+      for (final blocked in [true, false, true]) {
+        scope.read(rules.notifier).state = blocked ? {'cat'} : {};
+        await tester.pumpAndSettle();
+        expect(
+          find.byType(BooruImage),
+          blocked ? findsNothing : findsOneWidget,
+        );
+        expect(
+          find.byIcon(Symbols.visibility_off),
+          blocked ? findsOneWidget : findsNothing,
+        );
+        expect(lookups.calls, [
+          ['id:10'],
+          ['id:10'],
+        ]);
+      }
       expect(tester.takeException(), isNull);
     },
   );

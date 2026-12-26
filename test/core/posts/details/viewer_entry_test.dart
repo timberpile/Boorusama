@@ -1,3 +1,6 @@
+import 'package:boorusama/core/configs/manage/providers.dart';
+import 'package:boorusama/core/posts/details/src/providers/viewer_source_access_provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/content/types.dart';
@@ -38,6 +41,23 @@ void main() {
     occurrenceId: occurrence,
     source: source,
   );
+
+  test('a revoked saved reader is terminal, not a pending filter', () {
+    final container = ProviderContainer(
+      overrides: [
+        booruConfigProvider.overrideWith(
+          () => BooruConfigNotifier(initialConfigs: []),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final entry = PostViewerEntry(
+      post: testPoolPost(1).post,
+      occurrenceId: 'saved',
+      source: ViewerSourceBinding(profile, bookmarkId: 1),
+    );
+    expect(container.read(savedViewerPostVisibleProvider(entry)), isFalse);
+  });
 
   test(
     'display indices map explicitly across Posts, Series and Collections',

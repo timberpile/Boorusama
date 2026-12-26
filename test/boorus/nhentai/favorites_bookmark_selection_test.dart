@@ -40,6 +40,9 @@ import 'package:boorusama/core/posts/pools/pool_grid_item.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/foundation/data_mutation_coordinator.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:boorusama/core/content/groups/group_capability.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/scoped_bookmark_button.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:kurumi/material.dart';
@@ -59,6 +62,94 @@ const _receivedId = '22222222-2222-4222-8222-222222222222';
 const _favoriteIds = {101, 102};
 
 void main() {
+  testWidgets('received collection Gallery remains separate from its Pages', (
+    tester,
+  ) async {
+    final (coordinator, repository, groups) = await _openBookmarkLibrary();
+    final access = galleryAccess();
+    final config = access.config!;
+    final reference = const ContentReferenceCodec().parse(
+      engine: BooruType.nhentai,
+      site: Uri.parse(config.url),
+      kind: ContentKind.group,
+      sourceKey: 'gallery:101',
+    );
+    final summary = ContentGroupSummary(reference: reference);
+    final at = DateTime.utc(2026);
+    final id = await _storeReceivedGallery(
+      repository,
+      ContentGroupBookmark(
+        id: 0,
+        snapshot: StoredGroupSnapshot(summary: summary),
+        createdAt: at,
+        observedAt: at,
+      ),
+    );
+    final harness = FollowingTopicHarness(
+      profiles: [config],
+      overrides: [
+        dataMutationCoordinatorProvider.overrideWithValue(coordinator),
+        currentReadOnlyBooruConfigProvider.overrideWithValue(config),
+        contentProfileAccessProvider.overrideWith(() => _ProfileAccess(access)),
+        contentAccessContextProvider(access.key).overrideWithValue(access),
+        bookmarkRepoProvider.overrideWith((_) => repository),
+        bookmarkGroupRepoProvider.overrideWith((_) => groups),
+        bookmarkUrlResolverProvider.overrideWith(
+          (_, _) => const DefaultImageUrlResolver(),
+        ),
+      ],
+    );
+    addTearDown(harness.dispose);
+    await harness.pump(
+      tester,
+      Scaffold(
+        body: Builder(
+          builder: (context) =>
+              const NhentaiGroupPresentation().buildScopedBookmarkButton(
+                context,
+                GroupBookmarkPresentationData(access: access, summary: summary),
+                wholeGroup: true,
+              ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final initial = harness.container.read(bookmarkProvider).requireValue;
+    for (final saved in [false, true]) {
+      expect(
+        tester
+            .widget<ScopedBookmarkIcon>(find.byType(ScopedBookmarkIcon))
+            .saved,
+        saved,
+      );
+      await tester.tap(find.byType(ScopedBookmarkButton));
+      await tester.pumpAndSettle();
+      expect(find.text(_receivedName), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey(('bookmark-picker-group', _targetId))).first,
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(
+      tester.widget<ScopedBookmarkIcon>(find.byType(ScopedBookmarkIcon)).saved,
+      isFalse,
+    );
+    expect((await repository.readAll()).single.id, id);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    final restored = harness.container.read(bookmarkProvider).requireValue;
+    expect(restored.records.single, initial.records.single);
+    expect(restored.mirrors, initial.mirrors);
+    expect(restored.membershipsForId(id), {_targetId, _receivedId});
+    expect(
+      tester.widget<ScopedBookmarkIcon>(find.byType(ScopedBookmarkIcon)).saved,
+      isTrue,
+    );
+    expect((await groups.getGroup(_receivedId))!.bookmarkIds, {id});
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+  });
+
   for (final (label, selection, previouslySavedId, narrow) in [
     ('one Gallery', [101], 102, false),
     ('multiple Galleries', [101, 102], 101, false),

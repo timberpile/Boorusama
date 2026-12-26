@@ -24,7 +24,6 @@ import 'package:uuid/uuid.dart';
 import '../../../blacklists/providers.dart';
 import '../../../boorus/engine/providers.dart';
 import '../../../configs/config/types.dart';
-import '../../../posts/filter/types.dart';
 import '../../../posts/post/providers.dart';
 import '../../../posts/post/types.dart';
 import '../../../posts/rating/types.dart';
@@ -93,9 +92,8 @@ final poolBookmarkDraftProvider = FutureProvider.autoDispose
           : ref.read(blacklistTagsProvider(config.filter)).asData?.value;
       final cover = blacklist == null
           ? null
-          : eligiblePoolCover(
+          : designatedPoolCover(
               config,
-              blacklist,
               pool.cachedMembers,
             )?.withMemberOrder(pool.memberOrderDigest);
       final now = DateTime.now().toUtc();
@@ -158,7 +156,7 @@ final poolBookmarkRefreshProvider = FutureProvider.autoDispose
       if (existing != null && index.hasFailedRequests) {
         throw StateError('Pool metadata unavailable');
       }
-      final cover = eligiblePoolCover(config, blacklist, index.members);
+      final cover = designatedPoolCover(config, index.members);
       final digest = pool.memberOrderDigest;
       final freshCover = cover?.withMemberOrder(digest);
       final oldCover = existing?.cover;
@@ -242,17 +240,16 @@ final legacyPoolBookmarkCoverProvider = FutureProvider.autoDispose
       return draft.cover;
     });
 
-PoolBookmarkCover? eligiblePoolCover(
+/// Choose a descriptor in source order before applying personal rules.
+/// This retains identity only. Display always needs the current reader's gate.
+PoolBookmarkCover? designatedPoolCover(
   BooruConfig config,
-  Set<String> blacklist,
   Iterable<Post> posts,
 ) {
   final origin = postOriginFromConfig(config);
-  final eligible =
-      filterTags(
-        posts.take(PoolSummaryIndexer.memberBudget).toList(),
-        blacklist,
-      ).where(
+  final eligible = posts
+      .take(PoolSummaryIndexer.memberBudget)
+      .where(
         (post) =>
             post.origin.booruType == origin.booruType &&
             post.origin.sourceHost == origin.sourceHost &&
@@ -300,7 +297,7 @@ Future<PoolBookmarkCover?> discoverBookmarkCover(
   CollectionBookmark pool, {
   RelatedPostsOrder? order,
 }) async {
-  final blacklist = await ref.read(blacklistTagsProvider(config.filter).future);
+  await ref.read(blacklistTagsProvider(config.filter).future);
   final query = pool.family == null
       ? 'pool:${pool.referenceId}'
       : '${pool.family!.query} ${(order ?? RelatedPostsOrder.oldest).queryOrder}';
@@ -313,9 +310,8 @@ Future<PoolBookmarkCover?> discoverBookmarkCover(
       .take(40)
       .where((post) => pool.family?.contains(post) ?? true)
       .toList();
-  return eligiblePoolCover(
+  return designatedPoolCover(
     config,
-    blacklist,
     members,
   )?.withMemberOrder(
     pool.family == null ? null : poolMemberOrderDigest(members),

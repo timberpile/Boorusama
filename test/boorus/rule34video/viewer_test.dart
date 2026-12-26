@@ -1,3 +1,5 @@
+import 'package:boorusama/core/blacklists/providers.dart';
+import 'package:boorusama/core/blacklists/session.dart';
 import 'package:boorusama/core/posts/post/src/widgets/image_grid_item.dart';
 import 'package:boorusama/core/images/booru_image.dart';
 import 'package:boorusama/core/widgets/date_tooltip.dart';
@@ -36,7 +38,7 @@ import 'package:boorusama/core/posts/details_parts/src/toolbars/customizable_pos
 import 'package:boorusama/core/posts/votes/widgets.dart';
 import 'package:boorusama/core/comments/types.dart';
 import 'package:boorusama/core/comments/widgets.dart';
-import 'package:boorusama/core/developer_options/blocked_media_placeholder.dart';
+import 'package:boorusama/core/content/media_access_placeholder.dart';
 import 'package:boorusama/core/posts/details/routes.dart'
     show DetailsRouteContext;
 import 'package:boorusama/core/posts/details/src/types/viewer_entry.dart';
@@ -276,6 +278,9 @@ void main() {
   ) async {
     final harness = _Harness(
       overrides: [
+        contentEffectiveBlacklistProvider.overrideWith(
+          (_, _) => const AsyncData(<String>{}),
+        ),
         booruRepoProvider.overrideWith((_, _) => null),
         dioForWidgetProvider.overrideWith((_, _) => Dio()),
         automaticMediaLoadingEnabledProvider.overrideWithValue(true),
@@ -879,6 +884,7 @@ void main() {
       subscription.read().failure,
       Rule34VideoViewerFailure.contentBlocked,
     );
+    expect(subscription.read().blacklisted, isTrue);
     expect(subscription.read().presentation, isNull);
     expect(subscription.read().variant, isNull);
   });
@@ -935,7 +941,12 @@ void main() {
       await tester.pump(Duration.zero);
       await tester.pump(Duration.zero);
       expect(harness.adapter.requests.single.cancelled, isTrue);
-      expect(find.byType(BlockedMediaPlaceholder), findsOneWidget);
+      expect(
+        tester
+            .widget<MediaAccessPlaceholder>(find.byType(MediaAccessPlaceholder))
+            .blacklisted,
+        isFalse,
+      );
       expect(find.text('Fixture poster'), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1802,6 +1813,88 @@ void main() {
     expect(harness.container.read(harness.provider).detail, isNull);
     expect(find.text('Fixture poster'), findsOneWidget);
   });
+
+  testWidgets(
+    'Related strip responds to session pause, Reset and mandatory promotion without fetching again',
+    (tester) async {
+      const rule = '-example_tag';
+      final mandatory = StateProvider<bool>((_) => false);
+      final harness = _Harness(
+        overrides: [
+          contentEffectiveBlacklistProvider.overrideWith(
+            (_, _) => const AsyncData({rule}),
+          ),
+          blacklistTagEntriesProvider.overrideWith(
+            (ref, _) => {
+              const BlacklistedTagEntry(
+                tag: rule,
+                source: BlacklistSource.global,
+              ),
+              if (ref.watch(mandatory))
+                const BlacklistedTagEntry(
+                  tag: rule,
+                  source: BlacklistSource.mandatory,
+                ),
+            },
+          ),
+          automaticMediaLoadingEnabledProvider.overrideWithValue(false),
+        ],
+      );
+      await harness.container.read(
+        blacklistTagEntriesProvider(harness.config.filter).future,
+      );
+      final access = harness.container.read(
+        contentProfileAccessProvider(harness.config.id),
+      )!;
+      final provider = rule34VideoViewerProvider(
+        rule34VideoViewerRequest(
+          harness.post,
+          harness.config,
+          access: access.key,
+        )!,
+      );
+      await tester.pumpWidget(
+        harness.app(
+          CurrentBooruConfigScope(
+            config: harness.config,
+            accessKey: access.key,
+            requireAccess: true,
+            child: InheritedPost(
+              presentationContext: PostPresentationContext.generic(
+                harness.post,
+              ),
+              child: const CustomScrollView(
+                slivers: [Rule34VideoRelatedSection()],
+              ),
+            ),
+          ),
+        ),
+      );
+      harness.container.read(provider.notifier).activate(Object());
+      await tester.pump(Duration.zero);
+      harness.adapter.requests.single.respond(
+        200,
+        markup: _page + _detailsMarkup,
+      );
+      await tester.pumpAndSettle();
+      final title = find.text('First related clip');
+      expect(title, findsNothing);
+      final store = harness.container.read(blacklistSessionProvider.notifier);
+      store.pause(access.key, [rule], true);
+      await tester.pumpAndSettle();
+      expect(title, findsOneWidget);
+      store.reset();
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+      store.pause(access.key, [rule], true);
+      await tester.pumpAndSettle();
+      expect(title, findsOneWidget);
+      harness.container.read(mandatory.notifier).state = true;
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+      expect(harness.adapter.requests, hasLength(1));
+    },
+  );
 
   testWidgets('Related strip and grid open bound child entries', (
     tester,

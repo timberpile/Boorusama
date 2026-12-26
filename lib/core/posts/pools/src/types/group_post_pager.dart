@@ -1,3 +1,5 @@
+import 'indexed_rule_posts.dart';
+import '../../../cross_profile_lookup/src/data/post_lookup_visibility.dart';
 import '../../../../content/groups/prepared_group_reads.dart';
 
 import 'package:foundation/foundation.dart';
@@ -30,6 +32,7 @@ final class GroupPostPager {
     this.currentRefreshRevision,
     this.isForeground,
     this.loadSharedPage,
+    this.indexedRules,
   });
 
   final PreparedGroupReads? preparedReads;
@@ -50,6 +53,9 @@ final class GroupPostPager {
     relatedCounts?.publish(relatedCounts?.begin(key), prepared.count);
   }
 
+  final IndexedRulePosts Function()? indexedRules;
+  IndexedRulePosts? _known;
+  Iterable<Post> get knownPosts => _known?.posts ?? const [];
   final RelatedGroupCounts? relatedCounts;
   final Future<GroupMemberBatch> Function(int page)? loadSharedPage;
   final ContentGroupSource source;
@@ -64,6 +70,8 @@ final class GroupPostPager {
   var _generation = 0;
   var _initialRequested = false;
   int? _lastPage;
+  var _unresolved = false;
+  bool get unresolved => _unresolved;
   var _disposed = false;
 
   Future<PostResult<Post>> fetch(int page) async {
@@ -148,13 +156,18 @@ final class GroupPostPager {
               for (final member in entry.value) member.key,
           };
     for (final member in batch.page.items) {
-      if (member.availability == MemberAvailability.unavailable ||
+      if (member.availability != MemberAvailability.available ||
           previousKeys.contains(member.memberKey)) {
         continue;
       }
       if (resolved[member.reference.identity] case PostContentEntry(
         :final post,
       )) {
+        final config = source.access.config;
+        if (config == null ||
+            !isExactLookupPostVisible(post, config, const {})) {
+          continue;
+        }
         visible.add(post);
         rows.add((key: member.memberKey, post: post));
       }
@@ -179,9 +192,24 @@ final class GroupPostPager {
       source.didConsumeMembers(visible);
       relatedCounts?.publish(countRead, batch.page.total);
     }
+    if (isPaginated?.call() ?? false) {
+      _known = indexedRules?.call() ?? _known ?? IndexedRulePosts();
+      _known!.observe(source, batch.page.items, resolved);
+    }
+    _unresolved =
+        batch.page.incompleteManifest ||
+        batch.page.items.any(
+          (m) =>
+              m.availability == MemberAvailability.unknown ||
+              m.availability == MemberAvailability.available &&
+                  resolved[m.reference.identity] is! PostContentEntry,
+        ) ||
+        (page > 1 && !(isPaginated?.call() ?? false) && _unresolved);
     return PostResult(
       posts: visible,
-      total: batch.page.total,
+      // Indexed pages follow raw occurrences, including denied positions.
+      total: batch.page.sourceTotal ?? batch.page.total,
+      exactResultCount: batch.page.total,
       pageSize: perPage,
       maxPage: (batch.page.sourceTotal ?? batch.page.total) == null
           ? null
@@ -200,6 +228,8 @@ final class GroupPostPager {
     _members.clear();
     _preparedConsumption = null;
     _lastPage = null;
+    _known = null;
+    _unresolved = false;
     if (_initialRequested) {
       preparedReads?.invalidate(
         reference,
@@ -266,6 +296,7 @@ Future<GroupMemberBatch> readSharedGroupPostPage({
     page: ContentPage(
       items: rows,
       total: snapshot.sourceTotal,
+      incompleteManifest: snapshot.incompleteManifest,
       next: snapshot.pageEnds.length > page || snapshot.next != null
           ? ContentCursor('shared-page:${page + 1}')
           : null,

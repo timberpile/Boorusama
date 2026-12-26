@@ -1,3 +1,5 @@
+import '../../../blacklists/session.dart';
+
 import 'package:flutter/rendering.dart' show RenderAbstractViewport, RenderBox;
 
 import '../../../blacklists/providers.dart';
@@ -139,6 +141,7 @@ class _BookmarkLocalGroupCardState
       config,
       key: access.key,
       post: bookmark.post,
+      displayOnly: true,
     ).allowed) {
       return null;
     }
@@ -216,7 +219,13 @@ class _BookmarkLocalGroupCardState
     if (blacklist.isLoading ||
         !blacklist.hasValue ||
         blacklist.hasError ||
-        !nativeGroupCoverAllowed(cover, config, blacklist.requireValue) ||
+        !nativeGroupCoverAllowed(
+          cover,
+          config,
+          displayRulesFor(ref.watch, config, blacklist.requireValue)(
+            nativeCoverPostId(cover),
+          ),
+        ) ||
         ![cover.thumbnail, ?cover.sample].any(
           (url) => _allowsCoverUrl(config, url.toString()),
         )) {

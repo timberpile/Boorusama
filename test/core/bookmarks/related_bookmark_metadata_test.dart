@@ -304,27 +304,63 @@ void main() {
     );
   }
 
-  test('blacklist and rating restrictions exclude tags and covers without proving absence', () async {
-    final safe = BooruConfig.fromJson({
-      ...config.toJson(),
-      'ratingFilter': BooruConfigRatingFilter.hideNSFW.index,
-    });
-    final value = await draft(
-      source: safe,
-      rows: [
-        row(10, tags: 'blocked'),
-        row(11, parent: 10, tags: 'secret', rating: 'e'),
-        row(12, parent: 10, ext: 'gif'),
-      ],
-      count: 3,
-      blacklist: {'blocked'},
-    );
-    expect(value.tags, {'visible'});
-    expect(value.cover, isNull);
-    expect(value.coverage, PoolTagCoverage.partial);
-    expect(value.total, 3);
-    expect(value.coverPolicy, poolCoverPolicy(safe, {'blocked'}));
-  });
+  test(
+    'Related retains the blocked parent descriptor without indexing its tags or requesting media',
+    () async {
+      final safe = BooruConfig.fromJson({
+        ...config.toJson(),
+        'ratingFilter': BooruConfigRatingFilter.hideNSFW.index,
+      });
+      final calls = <RequestOptions>[];
+      final value = await draft(
+        source: safe,
+        rows: [
+          row(10, tags: 'blocked'),
+          row(11, parent: 10, tags: 'secret', rating: 'e'),
+          row(12, parent: 10, ext: 'gif'),
+          row(13, parent: 10),
+        ],
+        count: 4,
+        blacklist: {'blocked'},
+        calls: calls,
+      );
+      expect(calls.map((r) => r.path), ['/posts.json', '/counts/posts.json']);
+      expect(value.tags, {'visible'});
+      expect(value.coverage, PoolTagCoverage.partial);
+      expect(value.total, 4);
+      expect(value.coverPolicy, poolCoverPolicy(safe, {'blocked'}));
+      final cover = value.cover!;
+      expect(cover.postId, 10);
+      expect(cover.visibility?.tags, {'blocked'});
+      expect(bookmarkCoverAllowed(cover, safe, {'blocked'}), isFalse);
+      expect(bookmarkCoverAllowed(cover, safe, {}), isTrue);
+      expect(bookmarkCoverAllowed(cover, safe, {'blocked'}), isFalse);
+    },
+  );
+
+  test(
+    'Related cannot designate a rating-denied, deleted, banned or animated cover',
+    () async {
+      final safe = BooruConfig.fromJson({
+        ...config.toJson(),
+        'ratingFilter': BooruConfigRatingFilter.hideNSFW.index,
+      });
+      final value = await draft(
+        source: safe,
+        rows: [
+          row(10, tags: 'secret', rating: 'e'),
+          {...row(11, parent: 10, tags: 'removed'), 'is_deleted': true},
+          {...row(12, parent: 10, tags: 'banned'), 'is_banned': true},
+          row(13, parent: 10, ext: 'gif'),
+        ],
+        count: 4,
+      );
+      expect(value.tags, {'visible'});
+      expect(value.cover, isNull);
+      expect(value.coverUrl, isNull);
+      expect(value.coverage, PoolTagCoverage.partial);
+    },
+  );
 
   test('failed refresh preserves the last known summary and new offline references remain unknown', () async {
     await expectLater(

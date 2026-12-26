@@ -1,3 +1,6 @@
+import '../../../blacklists/viewer_rules.dart';
+import '../../../blacklists/session.dart';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
@@ -60,7 +63,28 @@ class CommonPostButtonsBuilder extends ConsumerWidget {
       ),
     );
 
+    final access = viewerPostAccess(ref, post);
+    final rules = access == null
+        ? null
+        : ViewerRules.read(ref.watch, access, [post], selected: post);
     final commonButtons = [
+      if (access != null && rules != null && rules.matches.isNotEmpty) ...[
+        SimpleButtonData(
+          icon: Icons.visibility_off_outlined,
+          title: context.t.blacklisted_tags.post_rules,
+          placement: ButtonPlacement.menuOnly,
+          onPressed: () => showViewerRules(context, ref, access, [post]),
+        ),
+        if (rules.exceptions.reveals(access, post))
+          SimpleButtonData(
+            icon: Icons.undo,
+            title: context.t.blacklisted_tags.hide_again,
+            placement: ButtonPlacement.menuOnly,
+            onPressed: () => ref
+                .read(blacklistSessionProvider.notifier)
+                .show(access, post, const {}),
+          ),
+      ],
       ?remoteRemixAction(context, ref, post, config, configViewer),
       if (post.origin.booruType != BooruType.pixiv ||
           canFindOnOtherProfiles(ref, post))

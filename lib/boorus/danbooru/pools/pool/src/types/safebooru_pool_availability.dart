@@ -38,11 +38,6 @@ PoolMemberEvidence safebooruMemberEvidence(
       const {'swf', '.swf'}.contains(dto.fileExt?.toLowerCase())) {
     return PoolMemberEvidence.denied;
   }
-  if (dto.tagString != null &&
-      blacklist != null &&
-      filterTags([postDtoToPost(dto, null)], blacklist).isEmpty) {
-    return PoolMemberEvidence.denied;
-  }
   if (dto.rating != 'g' ||
       dto.fileExt == null ||
       dto.tagString == null ||
@@ -64,10 +59,12 @@ class PoolAssessment {
     required this.availability,
     this.accessibleCount,
     this.covers = const [],
+    this.coverBlacklisted = false,
   });
   final PoolAvailability availability;
   final int? accessibleCount;
   final List<PoolCover> covers;
+  final bool coverBlacklisted;
 }
 
 PoolAssessment assessSafebooruPool(
@@ -87,14 +84,25 @@ PoolAssessment assessSafebooruPool(
           ? PoolMemberEvidence.unknown
           : safebooruMemberEvidence(posts[id]!, config, blacklist),
   };
-  final accessible = evidence.values
-      .where((e) => e == PoolMemberEvidence.accessible)
+  final accessible = (manifest ?? const <int>[])
+      .where((id) => evidence[id] == PoolMemberEvidence.accessible)
       .length;
   final allKnown =
       complete && evidence.values.every((e) => e != PoolMemberEvidence.unknown);
   final covers = <PoolCover>[];
-  for (final id in poolAvailabilityCandidates(pool)) {
-    if (evidence[id] != PoolMemberEvidence.accessible) continue;
+  // Availability can be proven by another member. A matching rule on the
+  // designated cover must still suppress every alternate thumbnail.
+  final candidates = poolAvailabilityCandidates(pool);
+  final designated = posts[candidates.firstOrNull];
+  bool blocked(int id) =>
+      evidence[id] == PoolMemberEvidence.accessible &&
+      blacklist != null &&
+      filterTags([postDtoToPost(posts[id]!, null)], blacklist).isEmpty;
+  final coverBlacklisted =
+      designated != null && designated.id != null && blocked(designated.id!);
+  for (final id in candidates) {
+    if (coverBlacklisted) break;
+    if (evidence[id] != PoolMemberEvidence.accessible || blocked(id)) continue;
     final post = postDtoToPost(posts[id]!, null);
     final candidate = PoolCover.fromPost(post);
     final uri = Uri.tryParse(candidate.url ?? '');
@@ -117,5 +125,6 @@ PoolAssessment assessSafebooruPool(
         : PoolAvailability.unknown,
     accessibleCount: allKnown ? accessible : null,
     covers: List.unmodifiable(covers),
+    coverBlacklisted: coverBlacklisted,
   );
 }

@@ -180,6 +180,8 @@ class Rule34VideoViewerState {
     this.detail,
     this.qualityIndex,
     this.failure,
+    this.blacklisted = false,
+    this.hiddenPost,
     this.loading = false,
     this.revision = 0,
   });
@@ -188,6 +190,8 @@ class Rule34VideoViewerState {
   final Rule34VideoDetail? detail;
   final int? qualityIndex;
   final Rule34VideoViewerFailure? failure;
+  final bool blacklisted;
+  final Post? hiddenPost;
   final bool loading;
   final int revision;
 
@@ -377,6 +381,8 @@ class Rule34VideoViewerController
         state = Rule34VideoViewerState(
           presentation: _presentation,
           failure: failure,
+          blacklisted: keepContentFailure && state.blacklisted,
+          hiddenPost: keepContentFailure ? state.hiddenPost : null,
           revision: revision,
         );
       }
@@ -464,7 +470,7 @@ class Rule34VideoViewerController
       if (!current()) return;
       final presentation = Rule34VideoViewerPresentation(detail);
       if (!await _authorize(presentation, cancellation) || !current()) {
-        if (current()) _blockContent();
+        if (current()) _blockContent(presentation);
         return;
       }
       final selected = _manualQuality == null
@@ -519,7 +525,7 @@ class Rule34VideoViewerController
       tags: presentation.tags,
       profileId: _request.profileId,
     );
-    return contentPostVisibilityProvider((access: access, post: post));
+    return sessionPostVisibilityProvider((access: access, post: post));
   }
 
   bool _visible(Rule34VideoViewerPresentation presentation) =>
@@ -534,7 +540,7 @@ class Rule34VideoViewerController
       _visibility = ref.listen(policy, (_, value) {
         if (value.asData?.value != true &&
             identical(_presentation, presentation)) {
-          _blockContent();
+          _blockContent(presentation);
         } else if ((value.asData?.value ?? false) &&
             state.failure == Rule34VideoViewerFailure.contentBlocked &&
             _owner != null &&
@@ -570,13 +576,29 @@ class Rule34VideoViewerController
     }
   }
 
-  void _blockContent() {
+  void _blockContent(Rule34VideoViewerPresentation presentation) {
     _presentation = null;
     _manualQuality = null;
     _cache?.forgetProfile(_request.profileId);
     _pending?.cancel();
+    final post = rule34VideoPostFromItem(
+      presentation.item,
+      tags: presentation.tags,
+      profileId: _request.profileId,
+    );
+    final blacklisted =
+        _liveProfile &&
+        isDisplayBlacklisted(
+          ref.read,
+          _request.access,
+          _request.auth,
+          post,
+          displayOnly: true,
+        );
     state = Rule34VideoViewerState(
       failure: Rule34VideoViewerFailure.contentBlocked,
+      blacklisted: blacklisted,
+      hiddenPost: blacklisted ? post : null,
       revision: ++_revision,
     );
   }

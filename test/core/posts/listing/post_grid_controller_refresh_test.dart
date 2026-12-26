@@ -16,6 +16,35 @@ import '../../../support/fakes/test_post.dart';
 
 void main() {
   test(
+    'bound Timeline keeps personal choice across pages and refresh',
+    () async {
+      final controller = PostGridController<Post>(
+        fetcher: (page) => TaskEither.right(
+          testPostResult([
+            TestPost(id: page, tags: const {'family'}),
+          ]),
+        ),
+        blacklistedTagsFetcher: () async => {'family'},
+        mountedChecker: () => true,
+        duplicateTracker: PostDuplicateTracker(),
+        onError: fail,
+        pageMode: PageMode.paginated,
+      )..applyDisabledRules = (rules) => rules;
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      expect(controller.items, isEmpty);
+      await controller.disableTag('family');
+      await controller.jumpToPage(2);
+      expect(controller.items.single.id, 2);
+      await controller.goToPreviousPage();
+      expect(controller.items.single.id, 1);
+      await controller.enableTag('family');
+      await controller.refresh();
+      expect(controller.items, isEmpty);
+    },
+  );
+
+  test(
     'initial paginated ordinal is used once, then refresh resets normally',
     () async {
       final pages = <int>[];

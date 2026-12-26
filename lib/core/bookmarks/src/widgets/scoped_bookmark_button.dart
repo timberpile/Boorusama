@@ -3,10 +3,9 @@ import 'package:kurumi/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../navigation/destination_activity.dart';
-import '../data/bookmark_convert.dart';
+import '../providers/bookmark_group_selectors.dart';
 import '../providers/bookmark_button_state_provider.dart';
 import '../providers/bookmark_provider.dart';
-import '../types/bookmark_library_state.dart';
 import 'bookmark_group_picker.dart';
 
 enum BookmarkTargetScope { member, group }
@@ -65,38 +64,16 @@ class ScopedBookmarkButton extends ConsumerWidget {
   final String label;
   final bool authorized;
 
-  Set<String> _memberships(BookmarkLibraryState? library) {
-    if (library == null) return const {};
-    final target = request;
-    if (target case ContentGroupBookmarkPickerRequest(:final draft)) {
-      final id = library.idByContent[draft.reference.identity];
-      return id == null ? const {} : library.membershipsForId(id);
-    }
-    if (target case PostBookmarkPickerRequest(:final post)) {
-      if (library.hasUnifiedRecords) {
-        final saved = library.storedBookmarkForPost(post);
-        return saved == null ? const {} : library.membershipsForId(saved.id);
-      }
-      return library.membershipsFor(
-        bookmarkIdentityForPost(post, target.config.booruIdHint),
-      );
-    }
-    return library.pools
-            .where((p) => p.identity == target?.collectionIdentity)
-            .firstOrNull
-            ?.groupIds ??
-        const {};
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final library = ref.watch(bookmarkProvider);
-    final actualMemberships = _memberships(library.valueOrNull);
-    final memberships = request is PostBookmarkPickerRequest
-        ? actualMemberships.difference(
-            ref.watch(ignoredFavoritesBookmarkGroupsProvider),
-          )
-        : actualMemberships;
+    final memberships = selectLocalPickerMemberships(
+      library.valueOrNull,
+      request,
+      ignoredGroups: request is PostBookmarkPickerRequest
+          ? ref.watch(ignoredFavoritesBookmarkGroupsProvider)
+          : const {},
+    );
     Widget button(VoidCallback? show) => IconButton(
       tooltip: label,
       constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -107,18 +84,10 @@ class ScopedBookmarkButton extends ConsumerWidget {
               NavigationActivity.of(context)
           ? show
           : null,
-      icon: Semantics(
+      icon: ScopedBookmarkBadge(
         label: label,
-        value: memberships.isEmpty ? null : '${memberships.length}',
-        excludeSemantics: true,
-        child: Badge(
-          isLabelVisible: memberships.length > 1,
-          label: Text('${memberships.length}'),
-          child: ScopedBookmarkIcon(
-            scope: scope,
-            saved: memberships.isNotEmpty,
-          ),
-        ),
+        count: memberships.length,
+        scope: scope,
       ),
     );
     return request == null
@@ -129,4 +98,31 @@ class ScopedBookmarkButton extends ConsumerWidget {
             builder: (context, show) => button(show),
           );
   }
+}
+
+class ScopedBookmarkBadge extends StatelessWidget {
+  const ScopedBookmarkBadge({
+    required this.label,
+    required this.count,
+    required this.scope,
+    super.key,
+  });
+  final String label;
+  final int count;
+  final BookmarkTargetScope scope;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: label,
+    value: count == 0 ? null : '$count',
+    excludeSemantics: true,
+    child: Badge(
+      isLabelVisible: count > 1,
+      label: Text('$count'),
+      child: ScopedBookmarkIcon(
+        scope: scope,
+        saved: count > 0,
+      ),
+    ),
+  );
 }

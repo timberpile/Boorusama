@@ -1,3 +1,5 @@
+import 'package:boorusama/core/content/content_access_provider.dart';
+
 // Dart imports:
 import 'dart:collection';
 
@@ -563,11 +565,22 @@ Widget _preloadApp({
   overrides: [
     settingsProvider.overrideWithValue(Settings.defaultSettings),
     initialSettingsBooruConfigProvider.overrideWithValue(_config),
+    contentEffectiveBlacklistProvider.overrideWith(
+      (_, _) => const AsyncData(<String>{}),
+    ),
     automaticMediaLoadingEnabledProvider.overrideWithValue(true),
     zoomStudyEnabledProvider.overrideWithValue(false),
     booruConfigProvider.overrideWith(
       () => BooruConfigNotifier(
-        initialConfigs: configs ?? [_config, _otherConfig],
+        initialConfigs:
+            configs ??
+            [
+              for (final (i, profile) in [_config, _otherConfig].indexed)
+                BooruConfig.fromJson({
+                  ...profile.toJson(),
+                  'id': '00000000-0000-4000-8000-00000000000$i',
+                }),
+            ],
       ),
     ),
     booruRepoProvider.overrideWith((ref, config) => null),

@@ -143,6 +143,7 @@ class PostGridItem extends ConsumerWidget {
             ref,
             imageConfig ?? config,
             post: post,
+            displayOnly: true,
           );
     if (!access.allowed) return const KurumiImagePlaceholder();
     final publicSource = (imageConfig ?? config).anonymousReadScope?.source;
@@ -608,7 +609,12 @@ class PostGridImage extends ConsumerWidget {
         ),
       );
     }
-    final access = watchContentMediaAccess(ref, config, post: post);
+    final access = watchContentMediaAccess(
+      ref,
+      config,
+      post: post,
+      displayOnly: true,
+    );
     if (!access.allowed ||
         (cachedImageBytes != null && access.key != cachedImageAccessKey)) {
       return const KurumiImagePlaceholder();

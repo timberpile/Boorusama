@@ -18,6 +18,7 @@ final class ContentPage<T> extends Equatable {
     this.next,
     this.total,
     this.sourceTotal,
+    this.incompleteManifest = false,
   }) : items = List.unmodifiable(items) {
     if (total != null && total! < 0) {
       throw const FormatException('Invalid content total');
@@ -29,6 +30,15 @@ final class ContentPage<T> extends Equatable {
 
   /// Raw manifest extent, independent of the optional authorized count.
   final int? sourceTotal;
+
+  /// The supplied IDs are only a prefix, even after the last local cursor.
+  final bool incompleteManifest;
   @override
-  List<Object?> get props => [items, next, total, sourceTotal];
+  List<Object?> get props => [
+    items,
+    next,
+    total,
+    sourceTotal,
+    incompleteManifest,
+  ];
 }

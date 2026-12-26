@@ -1,3 +1,5 @@
+import '../../../../../../core/blacklists/session.dart';
+
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
@@ -5,7 +7,12 @@ import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
+import '../../../../../../core/blacklists/providers.dart';
+import '../../../../../../core/configs/manage/providers.dart';
+import '../../../../../../core/content/media_access_placeholder.dart';
+import '../../../../../../core/posts/filter/types.dart';
 import '../../../../../../core/configs/config/providers.dart';
+import '../../../../../../core/configs/config/types.dart';
 import '../../../../../../core/images/booru_image.dart';
 import '../../../../../../core/settings/providers.dart';
 import '../../types.dart';
@@ -27,15 +34,51 @@ class PoolImage extends ConsumerWidget {
     final safe = isDonmaiSafebooru(config.auth.url);
     final PoolAssessment? assessment;
     final PoolCover? cover;
+    final reader = ref.watch(currentReadOnlyBooruConfigProvider);
+    final strict = reader.anonymousReadScope == null
+        ? ref.watch(blacklistTagsProvider(reader.filter)).asData?.value
+        : ref
+              .watch(globalBlacklistedTagsProvider)
+              .asData
+              ?.value
+              .map((e) => e.name)
+              .toSet();
+    final rules = strict == null
+        ? null
+        : displayRulesFor(ref.watch, reader, strict)(pool.postIds?.lastOrNull);
     if (safe) {
       ref.watch(danbooruPoolCoversProvider(config));
       assessment = ref
           .read(danbooruPoolCoversProvider(config).notifier)
           .assessment(pool);
-      cover = assessment?.covers.firstOrNull;
+      if (assessment?.coverBlacklisted ?? false) {
+        cover = rules == null
+            ? null
+            : ref
+                  .read(danbooruPoolCoversProvider(config).notifier)
+                  .designatedCover(pool, rules);
+        if (cover == null) {
+          return const MediaAccessPlaceholder.blacklistedCover();
+        }
+      } else {
+        cover = assessment?.covers.firstOrNull;
+      }
     } else {
       assessment = null;
-      cover = ref.watch(danbooruPoolCoverProvider(pool.id));
+      final candidate = ref.watch(danbooruPoolCoverProvider(pool.id));
+      final facts = candidate?.filterData;
+      if (facts != null &&
+          facts.id == pool.postIds?.lastOrNull &&
+          rules != null) {
+        if (rules.any(
+          (rule) => checkIfTagsContainsRawTagExpression(facts, rule),
+        )) {
+          return const MediaAccessPlaceholder.blacklistedCover();
+        }
+        cover = candidate;
+      } else {
+        cover = candidate?.url == null ? candidate : null;
+      }
     }
     final alternatives = assessment?.covers ?? const <PoolCover>[];
     final imageBorderRadius = ref.watch(

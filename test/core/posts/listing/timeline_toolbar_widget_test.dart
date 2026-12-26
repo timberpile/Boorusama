@@ -1,5 +1,6 @@
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:boorusama/core/posts/listing/src/widgets/blacklist_controls.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_list_configuration_header.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/timeline_count.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -41,6 +42,37 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  for (final size in [1, 31]) {
+    testWidgets('locked rules do not block restore with $size restrictions', (
+      tester,
+    ) async {
+      var restored = false;
+      Future<void> showRules(bool personal) => pump(
+        tester,
+        BlacklistControls(
+          axis: Axis.horizontal,
+          lockedTags: {for (var i = 0; i < size; i++) 'm$i'},
+          hiddenTags: [
+            for (var i = 0; i < size; i++)
+              (name: 'm$i', count: 1, active: true),
+            if (personal) (name: 'personal', count: 1, active: false),
+          ],
+          onChanged: (_, _) => fail('locked rule toggled'),
+          onEnableAll: () => restored = true,
+          onDisableAll: () => fail('only locked rules are active'),
+        ),
+      );
+      await showRules(true);
+      expect(find.text('Reset'), findsOneWidget);
+      await tester.tap(find.text('Reset'));
+      expect(restored, isTrue);
+      await tester.tap(find.text('m0'), warnIfMissed: false);
+      await showRules(false);
+      expect(find.text('Pause All'), findsNothing);
+      expect(find.text('Reset'), findsNothing);
+    });
   }
 
   for (final scale in [1.0, 2.0]) {

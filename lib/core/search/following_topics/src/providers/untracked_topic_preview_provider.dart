@@ -174,7 +174,7 @@ final untrackedTopicPreviewProvider = FutureProvider.autoDispose
                           scope.source.allowsMedia(uri) &&
                           (ref
                                   .watch(
-                                    contentPostVisibilityProvider((
+                                    sessionPostVisibilityProvider((
                                       access: scope.key,
                                       post: post,
                                     )),

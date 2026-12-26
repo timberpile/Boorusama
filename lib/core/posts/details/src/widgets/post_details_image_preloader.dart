@@ -1,3 +1,4 @@
+import '../../../../blacklists/session.dart';
 import '../../../../boorus/booru/types.dart';
 import '../../../../../boorus/pixiv/works/work_creator_avatar.dart';
 import '../../../../../boorus/pixiv/ugoira/ugoira_media.dart';
@@ -209,7 +210,7 @@ class _MixedPostDetailsImagePreloaderState
         (access == null ||
             ref
                     .read(
-                      contentPostVisibilityProvider((
+                      sessionPostVisibilityProvider((
                         access: access.key,
                         post: post,
                       )),
@@ -227,13 +228,22 @@ class _MixedPostDetailsImagePreloaderState
         (binding == null && profiles.contains(widget.fallbackConfig)
             ? widget.fallbackConfig
             : null);
-    final request = config == null
+    final request = config == null || !_canPrepare(config, binding, post)
         ? null
         : rule34VideoViewerRequest(
             post,
             config,
             viewer: ref.read(rule34VideoViewerScopeProvider),
-            access: access?.key,
+            access:
+                access?.key ??
+                ((ref
+                            .read(contentEffectiveBlacklistProvider(config.id))
+                            .asData
+                            ?.value
+                            .isEmpty ??
+                        false)
+                    ? null
+                    : ref.read(contentProfileAccessProvider(config.id))?.key),
           );
     if (request != _preparationRequest) {
       final settled = _settled?.value;
@@ -361,6 +371,48 @@ class _MixedPostDetailsImagePreloaderState
     };
   }
 
+  // Observe only readers encountered in the bounded preparation window.
+  final _observedProfiles = <String>{};
+
+  bool _canPrepare(
+    BooruConfig? config,
+    ViewerSourceBinding? binding,
+    Post post,
+  ) {
+    if (config == null) return false;
+    if (binding == null && _observedProfiles.add(config.id)) {
+      ref.listenManual(
+        contentProfileAccessProvider(config.id),
+        (_, _) => _scheduleRefresh(),
+      );
+    }
+    final access = binding == null
+        ? ref.read(contentProfileAccessProvider(config.id))
+        : ref.read(viewerSourceAccessProvider(binding));
+    if (access == null ||
+        access.config?.auth != config.auth ||
+        !(binding?.occurrenceCurrent?.call(access.key) ?? true)) {
+      return false;
+    }
+    final grant = binding?.displayExceptions;
+    return ref
+            .read(
+              grant == null
+                  ? sessionPostVisibilityProvider((
+                      access: access.key,
+                      post: post,
+                    ))
+                  : contentDisplayVisibilityProvider((
+                      access: access.key,
+                      post: post,
+                      disabled: grant(access.key, post),
+                    )),
+            )
+            .asData
+            ?.value ??
+        false;
+  }
+
   PixivUgoiraRequest? _ugoiraRequestAt(int index) {
     if (index < 0 || index >= widget.pageCount) return null;
     final post = widget.postAt(index);
@@ -378,6 +430,7 @@ class _MixedPostDetailsImagePreloaderState
             ),
             _ => null,
           };
+    if (!_canPrepare(access?.config, binding, post)) return null;
     return watchPixivUgoiraRequest(ref, post, access);
   }
 
@@ -463,19 +516,7 @@ class _MixedPostDetailsImagePreloaderState
       final accessKey = binding == null
           ? null
           : ref.read(viewerSourceAccessProvider(binding))?.key;
-      if (accessKey != null &&
-          ref
-                  .read(
-                    contentPostVisibilityProvider((
-                      access: accessKey,
-                      post: post,
-                    )),
-                  )
-                  .asData
-                  ?.value !=
-              true) {
-        continue;
-      }
+      if (!_canPrepare(config, binding, post)) continue;
       if (config != null) {
         final repository = ref.read(booruRepoProvider(config.auth));
         if (repository case final ViewerPreloadMetadataResolver resolver) {
@@ -497,7 +538,7 @@ class _MixedPostDetailsImagePreloaderState
                     result.origin.sourceHost != post.origin.sourceHost) {
                   return null;
                 }
-                return result;
+                return _canPrepare(config, binding, result) ? result : null;
               },
             ));
           }
@@ -556,19 +597,7 @@ class _MixedPostDetailsImagePreloaderState
           };
           final resolved = _metadata.peek((input, config, accessKey));
           final post = resolved ?? input;
-          if (accessKey != null &&
-              ref
-                      .read(
-                        contentPostVisibilityProvider((
-                          access: accessKey,
-                          post: post,
-                        )),
-                      )
-                      .asData
-                      ?.value !=
-                  true) {
-            return null;
-          }
+          if (!_canPrepare(config, binding, post)) return null;
           final auth = config.auth;
           final resolver = ref.read(mediaUrlResolverProvider(auth));
           final thumbnail = needsMetadata || post.isVideo
@@ -618,7 +647,12 @@ class _MixedPostDetailsImagePreloaderState
         ) ||
         ref
                 .read(
-                  contentPostVisibilityProvider((
+                  contentDisplayVisibilityProvider((
+                    disabled:
+                        ref
+                            .read(blacklistSessionProvider)[access.key]
+                            ?.forPost(access.key, post) ??
+                        const <String>{},
                     access: access.key,
                     post: post,
                   )),
@@ -696,9 +730,17 @@ class _MixedPostDetailsImagePreloaderState
           if (memberIndex != null) landingPost = state.postAt(memberIndex);
         }
         if (state.access case final access? when landingPost != null) {
-          final visibility = (access: access.key, post: landingPost);
+          final visibility = (
+            access: access.key,
+            post: landingPost,
+            disabled:
+                ref
+                    .watch(blacklistSessionProvider)[access.key]
+                    ?.forPost(access.key, landingPost) ??
+                const <String>{},
+          );
           ref.listen(
-            contentPostVisibilityProvider(visibility),
+            contentDisplayVisibilityProvider(visibility),
             (_, _) => _scheduleRefresh(),
           );
         }
@@ -727,7 +769,13 @@ class _MixedPostDetailsImagePreloaderState
           final post = widget.postAt(index);
           if (access != null && post != null) {
             ref.listen(
-              contentPostVisibilityProvider((access: access.key, post: post)),
+              contentDisplayVisibilityProvider((
+                access: access.key,
+                post: post,
+                disabled:
+                    binding.displayExceptions?.call(access.key, post) ??
+                    const {},
+              )),
               (_, _) => _scheduleRefresh(),
             );
           }
@@ -738,6 +786,7 @@ class _MixedPostDetailsImagePreloaderState
         }
       }
     }
+    ref.listen(blacklistSessionProvider, (_, _) => _scheduleRefresh());
     ref.listen(booruConfigProvider, (_, _) => _scheduleRefresh());
     _scheduleRule34Preparation();
     ref.listen(

@@ -1,3 +1,4 @@
+import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:boorusama/boorus/danbooru/posts/details/providers.dart';
 import 'package:boorusama/boorus/e621/posts/providers.dart';
 import 'package:boorusama/boorus/e621/downloads/providers.dart';
@@ -254,18 +255,27 @@ void main() {
         PostQuality.original,
       );
       final profiles = [
-        first,
+        BooruConfig.fromJson({
+          ...first.toJson(),
+          'id': '00000000-0000-4000-8000-000000000001',
+        }),
         BooruConfig.fromJson({
           ...second.toJson(),
           'id': '00000000-0000-4000-8000-000000000002',
           'imageDetaisQuality': 'original',
         }),
-        highest,
+        BooruConfig.fromJson({
+          ...highest.toJson(),
+          'id': '00000000-0000-4000-8000-000000000003',
+        }),
       ];
       final calls = <(BooruConfigAuth, String)>[];
       final managers = <PreloadManager>[];
       final container = ProviderContainer(
         overrides: [
+          contentEffectiveBlacklistProvider.overrideWith(
+            (_, _) => const AsyncData(<String>{}),
+          ),
           initialSettingsBooruConfigProvider.overrideWithValue(first),
           automaticMediaLoadingEnabledProvider.overrideWithValue(true),
           settingsProvider.overrideWithValue(

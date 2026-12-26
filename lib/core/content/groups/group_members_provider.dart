@@ -23,6 +23,7 @@ final class GroupMembersState extends Equatable {
     required Map<ContentIdentity, ContentEntry> resolved,
     this.next,
     this.sourceTotal,
+    this.incompleteManifest = false,
     this.firstPageLoaded = false,
     Iterable<int> pageEnds = const [],
     this.loadingMore = false,
@@ -35,6 +36,7 @@ final class GroupMembersState extends Equatable {
   final Map<ContentIdentity, ContentEntry> resolved;
   final ContentCursor? next;
   final int? sourceTotal;
+  final bool incompleteManifest;
   final bool firstPageLoaded;
 
   /// Source-page boundaries include empty/filtered pages; grids must not crawl
@@ -51,6 +53,7 @@ final class GroupMembersState extends Equatable {
     resolved: resolved,
     next: next,
     sourceTotal: sourceTotal,
+    incompleteManifest: incompleteManifest,
     firstPageLoaded: firstPageLoaded,
     pageEnds: pageEnds,
     loadingMore: loadingMore ?? this.loadingMore,
@@ -63,6 +66,7 @@ final class GroupMembersState extends Equatable {
     resolved,
     next,
     sourceTotal,
+    incompleteManifest,
     firstPageLoaded,
     pageEnds,
     loadingMore,
@@ -408,6 +412,7 @@ class GroupMembersController
       resolved: resolved,
       next: next,
       sourceTotal: batch.page.total ?? before.sourceTotal,
+      incompleteManifest: batch.page.incompleteManifest,
       firstPageLoaded: true,
       pageEnds: List.unmodifiable([...before.pageEnds, members.length]),
       generation: _generation,

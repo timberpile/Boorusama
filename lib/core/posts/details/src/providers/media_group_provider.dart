@@ -1,6 +1,11 @@
+import '../../../cross_profile_lookup/src/data/post_lookup_visibility.dart';
+import '../../../../content/content_access_provider.dart';
+import '../../../../blacklists/session.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../boorus/booru/types.dart';
+import '../../../../blacklists/providers.dart';
 
 import '../../../../content/groups/group_capability.dart';
 import '../../../../content/groups/group_members_provider.dart';
@@ -41,11 +46,11 @@ final mediaGroupProvider = Provider.autoDispose
         final details = ref.watch(groupDetailsProvider(metadata));
         // The indexed Timeline owns its page stride. Opening a member will
         // start the continuous Single prefix using the applied order.
-        final indexedTimeline =
-            reading.layout == GroupLayout.memberGrid &&
+        final indexed =
             listing.pageMode == PageMode.paginated &&
-            entry.contentReference.engine == BooruType.danbooru;
-        final key = indexedTimeline
+            (entry.contentReference.engine == BooruType.danbooru ||
+                entry.contentReference.engine == BooruType.szurubooru);
+        final key = indexed && reading.layout == GroupLayout.memberGrid
             ? null
             : GroupLoadKey(
                 reference: entry.contentReference,
@@ -56,17 +61,52 @@ final mediaGroupProvider = Provider.autoDispose
         final members = key == null
             ? null
             : ref.watch(groupMembersProvider(key));
+        var snapshot = members?.asData?.value;
+        List<Post>? indexedPosts;
+        if (snapshot != null) {
+          final policy = memberPolicy(ref.watch, access.key);
+          if (policy.isLoading || policy.asData == null) {
+            return MediaGroupState(access: access, failed: policy.hasError);
+          }
+          final raw = snapshot;
+          if (indexed) {
+            final known = ref
+                .read(groupReadingProvider(entry).notifier)
+                .indexedRules(
+                  source.requireValue,
+                  ref.read(groupRefreshRevisionProvider(metadata)),
+                );
+            known.observe(source.requireValue, raw.members, raw.resolved);
+            indexedPosts = known.posts.toList(growable: false);
+          }
+          final config = access.config!;
+          snapshot = projectGroupMembers(
+            raw,
+            config,
+            displayRulesFor(ref.watch, config, policy.requireValue),
+            selected: reading.layout == GroupLayout.mediaPager
+                ? reading.checkpoint.memberKey
+                : null,
+          );
+        }
         return MediaGroupState(
           access: access,
           loadKey: key,
           details: details.isLoading || details.hasError
               ? null
               : details.valueOrNull,
-          members: members?.asData?.value,
+          members: snapshot,
+          rawMembers: members?.asData?.value,
+          indexedPosts: indexedPosts,
           failed: details.hasError || (members?.hasError ?? false),
         );
       },
       dependencies: [
+        contentEffectiveBlacklistProvider,
+        globalBlacklistedTagsProvider,
+        blacklistTagEntriesProvider,
+        contentProfileAccessProvider,
+        contentAccessContextProvider,
         viewerSourceAccessProvider,
         groupReadingProvider,
         listingSettingsForAccessProvider,
@@ -82,12 +122,50 @@ class MediaGroupState {
     this.loadKey,
     this.details,
     this.members,
+    this.rawMembers,
+    this.indexedPosts,
     this.failed = false,
   });
   final ContentAccessContext? access;
   final GroupLoadKey? loadKey;
   final ContentGroupDetails? details;
   final GroupMembersState? members;
+  final GroupMembersState? rawMembers;
+  final List<Post>? indexedPosts;
+  List<Post> get rulePosts => incomplete && indexedPosts != null
+      ? indexedPosts!
+      : [
+          for (final member in rawMembers?.members ?? const <GroupMember>[])
+            if (member.availability == MemberAvailability.available)
+              if (rawMembers?.resolved[member.reference.identity]
+                  case PostContentEntry(:final post))
+                if (isExactLookupPostVisible(post, access!.config!, const {}))
+                  post,
+        ];
+
+  bool get incomplete {
+    final raw = rawMembers;
+    return failed ||
+        raw == null ||
+        !raw.firstPageLoaded ||
+        raw.incompleteManifest ||
+        raw.next != null ||
+        raw.nextPageError != null ||
+        raw.members.any(
+          (m) =>
+              m.availability == MemberAvailability.unknown ||
+              m.availability == MemberAvailability.available &&
+                  raw.resolved[m.reference.identity] is! PostContentEntry,
+        ) ||
+        (raw.sourceTotal ?? 0) > raw.members.length;
+  }
+
+  bool get filteredEmpty =>
+      !failed &&
+      !incomplete &&
+      members != null &&
+      members!.members.isEmpty &&
+      rulePosts.isNotEmpty;
   final bool failed;
 
   Post? postAt(int index) {

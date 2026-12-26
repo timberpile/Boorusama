@@ -1,7 +1,13 @@
+import 'package:boorusama/core/bookmarks/src/types/bookmark.dart' show Bookmark;
+import 'package:boorusama/boorus/pixiv/works/bookmark_targets.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_group.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_record_fields.dart';
 import 'package:boorusama/boorus/pixiv/posts/types.dart';
 import 'package:boorusama/boorus/pixiv/works/bookmark_actions.dart';
 import 'package:boorusama/boorus/pixiv/works/work_presentation.dart';
 import 'package:boorusama/core/bookmarks/providers.dart';
+import 'package:boorusama/core/bookmarks/src/providers/bookmark_button_state_provider.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/scoped_bookmark_button.dart';
 import 'package:boorusama/core/bookmarks/src/types/content_group_bookmark.dart';
 import 'package:boorusama/core/bookmarks/src/types/post_bookmark.dart';
@@ -18,6 +24,159 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'work_bookmark_widget_fixture.dart';
 
 void main() {
+  testWidgets('Page choice and marker both ignore excluded Favorites groups', (
+    tester,
+  ) async {
+    final ignored = StateProvider<Set<String>>((_) => const {});
+    final fixture = await mountWorkBookmarks(
+      tester,
+      overrides: [
+        ignoredFavoritesBookmarkGroupsProvider.overrideWith(
+          (ref) => ref.watch(ignored),
+        ),
+      ],
+    );
+    await tester.longPress(find.byTooltip('Entire Work'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Current Page'));
+    await tester.pumpAndSettle();
+    await saveBookmark(tester, fixture);
+    final marker = find.byKey(const ValueKey('pixiv-bookmark-page-marker'));
+    expect(marker, findsOneWidget);
+    fixture.container.read(ignored.notifier).state = {fixture.destinationId};
+    await tester.pumpAndSettle();
+    expect(marker, findsNothing);
+    await tester.longPress(find.byTooltip('Entire Work'));
+    await tester.pumpAndSettle();
+    expect(_choiceIcon(tester, 'pixiv-bookmark-page-choice').fill, 0);
+    expect(
+      fixture.container.read(bookmarkProvider).requireValue.records,
+      hasLength(1),
+    );
+  });
+
+  for (final (whole, direct) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
+    testWidgets(
+      'received collection Work=$whole direct=$direct follows local save, removal and Undo',
+      (tester) async {
+        final fixture = await mountWorkBookmarks(tester, directTargets: direct);
+        final repo = fixture.repository;
+        const received = '11111111-1111-4111-8111-111111111111';
+        final at = DateTime.utc(2026);
+        final data = fixture.data.value!;
+        Bookmark draft() => switch (whole) {
+          true => PixivWorkBookmarkTarget(
+            access: fixture.access,
+            summary: data.summary,
+            details: data.details,
+          ).draft(currentAccess: fixture.access, at: at),
+          false => PixivPageBookmarkTarget(
+            access: fixture.access,
+            post: data.page!,
+          ).draft(currentAccess: fixture.access, at: at),
+        };
+        await workBookmarkIO(tester, () async {
+          final id = (await repo.reserveIds(1)).single;
+          final group = BookmarkGroup(
+            id: received,
+            name: 'Received',
+            bookmarkIds: {id},
+            addedAt: {id: at},
+          );
+          final before = await repo.readMirrorState();
+          await repo.commitMirrorOrganization(
+            expected: before,
+            next: BookmarkMirrorState(
+              epoch: before.epoch + 1,
+              owners: {
+                received: BookmarkMirrorOwner(
+                  publisher: '22222222-2222-4222-8222-222222222222',
+                  source: '33333333-3333-4333-8333-333333333333',
+                  revision: 1,
+                  payloadDigest: 'a' * 64,
+                  groupDigest: bookmarkMirrorGroupDigest(group),
+                ),
+              },
+            ),
+            records: [bookmarkWithId(draft(), id)],
+            groups: [group],
+          );
+          await fixture.container.read(bookmarkProvider.notifier).refresh();
+        });
+        await tester.pumpAndSettle();
+        final marker = find.byKey(const ValueKey('pixiv-bookmark-page-marker'));
+        void check(bool saved) {
+          if (direct) {
+            final icons = tester.widgetList<ScopedBookmarkIcon>(
+              find.byType(ScopedBookmarkIcon),
+            );
+            expect(
+              icons
+                  .singleWhere((i) => i.scope == BookmarkTargetScope.group)
+                  .saved,
+              whole && saved,
+            );
+            expect(
+              icons
+                  .singleWhere((i) => i.scope == BookmarkTargetScope.member)
+                  .saved,
+              !whole && saved,
+            );
+          } else {
+            expect(_mainIcon(tester).fill, whole && saved ? 1 : 0);
+            expect(marker, !whole && saved ? findsOneWidget : findsNothing);
+          }
+        }
+
+        for (final saved in [false, true]) {
+          check(saved);
+          if (direct) {
+            await tester.tap(
+              find.byTooltip(
+                whole ? 'Bookmark: Entire Work' : 'Bookmark: Current Page',
+              ),
+            );
+          } else {
+            await tester.longPress(find.byTooltip('Entire Work'));
+            await tester.pumpAndSettle();
+            expect(
+              _choiceIcon(tester, 'pixiv-bookmark-work-choice').fill,
+              whole && saved ? 1 : 0,
+            );
+            expect(
+              _choiceIcon(tester, 'pixiv-bookmark-page-choice').fill,
+              !whole && saved ? 1 : 0,
+            );
+            await tester.tap(
+              find.text(whole ? 'Entire Work' : 'Current Page').last,
+            );
+          }
+          await tester.pumpAndSettle();
+          expect(find.text('Received'), findsNothing);
+          await saveBookmark(tester, fixture, keepUndo: saved);
+        }
+        check(false);
+        await commitBookmarkInteraction(
+          tester,
+          fixture,
+          () => tester.tap(find.text('Undo')),
+        );
+        check(true);
+        final library = fixture.container.read(bookmarkProvider).requireValue;
+        expect(library.membershipsForId(library.records.single.id), {
+          received,
+          fixture.destinationId,
+        });
+        expect(library.items, hasLength(whole ? 0 : 1));
+      },
+    );
+  }
+
   for (final narrow in [false, true]) {
     testWidgets(
       'direct viewer buttons save and remove independent Page and Work targets, narrow=$narrow',

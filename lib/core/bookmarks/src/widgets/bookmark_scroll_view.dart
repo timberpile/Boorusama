@@ -1,3 +1,7 @@
+import '../../../blacklists/session.dart';
+import '../../../content/content_access.dart';
+import '../../../content/content_media_access.dart';
+import 'bookmark_blacklist.dart';
 import '../../../search/options/media_format_catalog.dart';
 import '../../../local_media/local_media_providers.dart';
 import '../../../posts/filter/src/types/post_media_filter.dart';
@@ -98,6 +102,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
   final _selectionModeController = OrderedSelectionController<Object>(
     exitWhenSelectionRemoved: true,
   );
+  final _blacklist = BookmarkBlacklist();
   final _refreshGate = BookmarkViewRefreshGate();
   final _relatedGeometry = <Object, RelatedGridGeometry>{};
   var _refreshScheduled = false;
@@ -338,9 +343,32 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
         },
       ),
     ),
-    builder: (context, controller) => Consumer(
+    builder: (context, controller) => ValueListenableBuilder(
+      valueListenable: controller.itemsNotifier,
+      builder: (_, posts, _) => _buildListing(controller, posts),
+    ),
+  );
+
+  Widget _buildListing(
+    PostGridController<Post> controller,
+    List<Post> posts,
+  ) {
+    return Consumer(
       builder: (context, ref, child) {
-        _updateSeenProjection(ref.watch(bookmarkProvider));
+        _blacklist.watch(
+          ref,
+          posts.where((post) => post.booruData is! LocalMediaPostData),
+        );
+        final library = ref.watch(bookmarkProvider);
+        _updateSeenProjection(library);
+        final writableGroupId =
+            widget.view.kind == BookmarkViewKind.group &&
+                (library.valueOrNull?.localGroupIds.contains(
+                      widget.view.groupId,
+                    ) ??
+                    false)
+            ? widget.view.groupId
+            : null;
         ref
           ..listen(bookmarkReadProfilesProvider, (_, _) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -411,7 +439,9 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
         final toolbarSurface = Kurumi.themeOf(context).colorScheme.surface;
 
         final media = MediaFilterScope.maybeOf(context);
-        final source = ref.watch(effectiveBookmarkSourceProvider(widget.view));
+        final source = ref.watch(
+          effectiveBookmarkSourceProvider(widget.view),
+        );
         return PostGrid(
           selectionModeController: _selectionModeController,
           selectionScope: widget.view,
@@ -425,7 +455,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
               media?.localFilter ?? const PostMediaFilter(),
             );
           },
-          body: _mixedGrid(controller),
+          body: _mixedGrid(controller, writableGroupId),
           scrollController: widget.scrollController,
           controller: controller,
           enablePullToRefresh: true,
@@ -485,9 +515,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                       pools: pools,
                       records: records,
                       config: auth,
-                      currentGroupId: widget.view.kind == BookmarkViewKind.group
-                          ? widget.view.groupId
-                          : null,
+                      currentGroupId: writableGroupId,
                       onCompleted: () async {},
                     ),
                   ],
@@ -553,6 +581,13 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                       return BookmarkListControls(
                         view: widget.view,
                         count: ready ? _entries.length : null,
+                        hiddenCount: _blacklist.hidden,
+                        blacklistControls: ready
+                            ? _blacklist.controls(context, () {
+                                _selectionModeController.disable();
+                                setState(() {});
+                              })
+                            : null,
                         countLoading: controller.errors.value == null && !ready,
                         seenFilter: _seenProjection?.supportsReadState ?? false
                             ? BookmarkSeenFilterButton(
@@ -583,8 +618,8 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
           ],
         );
       },
-    ),
-  );
+    );
+  }
 
   void _updateSeenProjection(AsyncValue<BookmarkLibraryState> state) {
     final library = state.unwrapPrevious().valueOrNull;
@@ -605,9 +640,13 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
     );
     final seen = _seenProjection;
     final filterBySeen = seen != null && seen.supportsReadState;
+    _blacklist.beginProjection();
     final filtered = [
       for (final entry in _currentReceivedEntries(visible.entries))
-        if (!filterBySeen || seen.includes(entry, _seenFilter)) entry,
+        if ((!filterBySeen || seen.includes(entry, _seenFilter)) &&
+            (entry is! BookmarkPostEntry ||
+                _blacklist.include(entry.listingPost)))
+          entry,
     ];
     if (!const ListEquality<BookmarkGridEntry>().equals(
       _entries,
@@ -623,10 +662,11 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
   // a committed library. Check its occurrences against current membership
   // without using the optional reading projection.
   List<BookmarkGridEntry> _currentReceivedEntries(
-    List<BookmarkGridEntry> entries,
-  ) {
+    List<BookmarkGridEntry> entries, {
+    BookmarkLibraryState? original,
+  }) {
     final root = widget.view.groupId;
-    final fetched = _fetchedLibrary;
+    final fetched = original ?? _fetchedLibrary;
     if (root == null || fetched == null || entries.isEmpty) return entries;
 
     final current = ref.read(bookmarkProvider).valueOrNull;
@@ -841,7 +881,10 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
     });
   }
 
-  Widget _mixedGrid(PostGridController<Post> controller) => ListenableBuilder(
+  Widget _mixedGrid(
+    PostGridController<Post> controller,
+    String? writableGroupId,
+  ) => ListenableBuilder(
     listenable: Listenable.merge([_selectionModeController, controller]),
     builder: (context, _) {
       _reportRendered(controller);
@@ -856,6 +899,10 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
       return SliverPostGrid<Post>(
         postController: controller,
         displayItemCount: _entries.length,
+        emptyBuilder: _blacklist.hidden > 0
+            ? (context) =>
+                  Center(child: Text(context.t.blacklisted_tags.media_hidden))
+            : null,
         errorTranslator: ref.watch(
           appErrorTranslatorProvider(ref.watchConfigAuth),
         ),
@@ -877,9 +924,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
               ? BookmarkNativeGroupCard(
                   bookmark: native,
                   index: index,
-                  groupId: widget.view.kind == BookmarkViewKind.group
-                      ? widget.view.groupId
-                      : null,
+                  groupId: writableGroupId,
                   onOpen: () => _openEntry(item.key, controller),
                 )
               : pool != null
@@ -893,9 +938,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                   pool: pool,
                   index: index,
                   onOpen: () => _openEntry(item.key, controller),
-                  groupId: widget.view.kind == BookmarkViewKind.group
-                      ? widget.view.groupId
-                      : null,
+                  groupId: writableGroupId,
                 )
               : _buildItem(
                   _rawPostIndices[item.key]!,
@@ -947,7 +990,40 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
     );
   }
 
+  Set<String> Function(ContentAccessKey, Post) _displayExceptions(
+    Object? key,
+    Post post, {
+    BookmarkGridEntry? occurrence,
+  }) {
+    final original = _fetchedLibrary;
+    return (access, candidate) {
+      if (!mounted ||
+          !identical(post, candidate) ||
+          // A successful Seen acknowledgement removes the tile from Unseen,
+          // but the open viewer still owns its original membership.
+          !_currentReceivedEntries(
+            occurrence == null ? _entries : [occurrence],
+            original: original,
+          ).any((entry) => entry.key == key) ||
+          ref
+                  .read(
+                    bookmarkReadAccessProvider(
+                      BookmarkReaderRequest(post.origin),
+                    ),
+                  )
+                  ?.key !=
+              access) {
+        return const {};
+      }
+      return ref
+              .read(blacklistSessionProvider)[access]
+              ?.forPost(access, post) ??
+          const {};
+    };
+  }
+
   List<ViewerEntry> _viewerEntries(List<BookmarkGridEntry> entries) {
+    final original = _fetchedLibrary;
     return List.unmodifiable(
       entries.map(
         (entry) => switch (entry) {
@@ -960,6 +1036,26 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                         ref,
                         BookmarkReaderRequest(bookmark.post.origin),
                         bookmarkId: bookmark.id,
+                        occurrenceCurrent: (key) =>
+                            mounted &&
+                            _currentReceivedEntries([
+                              entry,
+                            ], original: original).isNotEmpty &&
+                            ref
+                                    .read(
+                                      bookmarkReadAccessProvider(
+                                        BookmarkReaderRequest(
+                                          bookmark.post.origin,
+                                        ),
+                                      ),
+                                    )
+                                    ?.key ==
+                                key,
+                        displayExceptions: _displayExceptions(
+                          entry.key,
+                          bookmark.post,
+                          occurrence: entry,
+                        ),
                       ) ??
                       const ViewerSourceBinding(BooruConfig.empty),
           ),
@@ -1014,57 +1110,68 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
             ),
           );
         }
-        final access = ref.watch(
-          bookmarkReadAccessProvider(BookmarkReaderRequest(post.origin)),
-        );
+        final target = BookmarkReaderRequest(post.origin);
+        final access = ref.watch(bookmarkReadAccessProvider(target));
+        if (_blacklist.readerMounted(target)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() {});
+          });
+        }
         final config = access?.config;
         if (config == null) return const SizedBox.shrink();
         final effectiveAuth = config.auth;
 
-        return CurrentBooruConfigScope(
-          config: config,
-          accessKey: access!.key,
-          requireAccess: true,
-          bookmarkId: ref
-              .watch(bookmarkProvider)
-              .valueOrNull
-              ?.storedBookmarkForPost(post)
-              ?.id,
-          child: PostGridContextMenu(
-            index: index,
-            selectionIndex: selectionIndex,
-            controller: controller,
-            child: DefaultImageGridItem(
+        return ProviderScope(
+          overrides: [
+            currentContentDisplayExceptionsProvider.overrideWithValue(
+              _displayExceptions(key, post),
+            ),
+          ],
+          child: CurrentBooruConfigScope(
+            config: config,
+            accessKey: access!.key,
+            requireAccess: true,
+            bookmarkId: ref
+                .watch(bookmarkProvider)
+                .valueOrNull
+                ?.storedBookmarkForPost(post)
+                ?.id,
+            child: PostGridContextMenu(
               index: index,
               selectionIndex: selectionIndex,
-              autoScrollController: widget.scrollController,
               controller: controller,
-              useHero: false,
-              showRelatedBadge: false,
-              config: effectiveAuth,
-              imageConfig: config.auth,
-              leadingIcons: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: ConfigAwareWebsiteLogo.fromConfig(
-                    config.auth,
-                    customIconUrl: config.profileIcon?.url,
-                    fit: BoxFit.contain,
+              child: DefaultImageGridItem(
+                index: index,
+                selectionIndex: selectionIndex,
+                autoScrollController: widget.scrollController,
+                controller: controller,
+                useHero: false,
+                showRelatedBadge: false,
+                config: effectiveAuth,
+                imageConfig: config.auth,
+                leadingIcons: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: ConfigAwareWebsiteLogo.fromConfig(
+                      config.auth,
+                      customIconUrl: config.profileIcon?.url,
+                      fit: BoxFit.contain,
+                    ),
                   ),
+                ],
+                onTap: () => _openEntry(
+                  key,
+                  controller,
+                  thumbnailUrl: () => ref
+                      .read(gridThumbnailUrlGeneratorProvider(effectiveAuth))
+                      .resolve(
+                        post,
+                        settings: ref.read(
+                          gridThumbnailSettingsProvider(effectiveAuth),
+                        ),
+                      )
+                      .url,
                 ),
-              ],
-              onTap: () => _openEntry(
-                key,
-                controller,
-                thumbnailUrl: () => ref
-                    .read(gridThumbnailUrlGeneratorProvider(effectiveAuth))
-                    .resolve(
-                      post,
-                      settings: ref.read(
-                        gridThumbnailSettingsProvider(effectiveAuth),
-                      ),
-                    )
-                    .url,
               ),
             ),
           ),

@@ -1,3 +1,5 @@
+import 'package:boorusama/core/posts/details/src/providers/media_group_provider.dart';
+import 'package:boorusama/core/content/groups/group_members_provider.dart';
 import 'package:dio/dio.dart';
 import 'package:boorusama/core/content/groups/prepared_group_reads.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -188,6 +190,113 @@ void main() {
     },
   );
 
+  test('indexed rules remember accessible posts across pages until withdrawal or refresh', () async {
+    final source = _Source();
+    final pager = GroupPostPager(
+      source: source,
+      reference: _group,
+      perPage: 2,
+      isCurrent: () => true,
+      isPaginated: () => true,
+    );
+    addTearDown(pager.dispose);
+    final first = pager.fetch(1);
+    (await source.request(0)).complete(
+      _batch(
+        [_member(3, 'a'), _member(3, 'b')],
+        posts: [_post(3)],
+        next: 'next',
+      ),
+    );
+    await first;
+    expect(pager.knownPosts.map((p) => p.id), [3]);
+    final second = pager.fetch(2);
+    (await source.request(1))
+        .complete(_batch([_member(4, 'c')], posts: [_post(4)]));
+    expect((await second).posts.single.id, 4);
+    expect(pager.knownPosts.map((p) => p.id), [3, 4]);
+    final prefix = GroupMembersState(
+      generation: 1,
+      firstPageLoaded: true,
+      members: [_member(3, 'a')],
+      resolved: {
+        for (final e in _batch([_member(3, 'a')], posts: [_post(3)]).resolved)
+          e.reference.identity: e,
+      },
+      next: ContentCursor('next'),
+    );
+    final single = MediaGroupState(
+      access: source.access,
+      rawMembers: prefix,
+      members: prefix,
+      indexedPosts: pager.knownPosts.toList(),
+    );
+    expect(single.incomplete, isTrue);
+    expect(single.rulePosts.map((post) => post.id), [3, 4]);
+    expect(single.members!.members.single.memberKey, 'a');
+    final back = pager.fetch(1);
+    (await source.request(2)).complete(
+      _batch([
+        GroupMember(
+          reference: _member(3, 'a').reference,
+          memberKey: 'a',
+          availability: MemberAvailability.unavailable,
+        ),
+      ], next: 'next'),
+    );
+    await back;
+    expect(pager.knownPosts.map((p) => p.id), [4]);
+    pager.refresh();
+    expect(pager.knownPosts, isEmpty);
+  });
+
+  test(
+    'terminal count requires a settled response and known member availability',
+    () {
+      final member = _member(3, 'a');
+      final entry = PostContentEntry(
+        reference: member.reference,
+        post: _post(3),
+      );
+      bool partial({
+        MemberAvailability availability = MemberAvailability.available,
+        bool resolved = true,
+        bool failed = false,
+        int? total,
+        BooruError? error,
+      }) => MediaGroupState(
+        failed: failed,
+        rawMembers: GroupMembersState(
+          generation: 1,
+          firstPageLoaded: true,
+          sourceTotal: total,
+          nextPageError: error,
+          members: [
+            GroupMember(
+              reference: member.reference,
+              memberKey: 'a',
+              availability: availability,
+            ),
+          ],
+          resolved: {if (resolved) member.reference.identity: entry},
+        ),
+      ).incomplete;
+      expect(partial(), isFalse);
+      expect(
+        partial(availability: MemberAvailability.unavailable, resolved: false),
+        isFalse,
+      );
+      expect(
+        partial(availability: MemberAvailability.unknown, resolved: false),
+        isTrue,
+      );
+      expect(partial(total: 2), isTrue);
+      expect(partial(error: RequestCancelledError()), isTrue);
+      expect(partial(resolved: false), isTrue);
+      expect(partial(failed: true), isTrue);
+    },
+  );
+
   test('raw cursor advances over unresolved page and projects duplicate occurrences', () async {
     final source = _Source();
     final pager = _pager(source);
@@ -197,7 +306,13 @@ void main() {
     expect(r1.query.cursor, isNull);
     expect(r1.query.requestedLimit, 2);
     expect(r1.query.orderKey, 'order');
-    r1.complete(_batch([_member(2, '0')], next: 'page2', total: 3));
+    r1.complete(
+      _batch(
+        [GroupMember(reference: _member(2, '0').reference, memberKey: '0')],
+        next: 'page2',
+        total: 3,
+      ),
+    );
     final empty = await first;
     expect(empty.posts, isEmpty);
     expect(empty.hasMore, isTrue);
@@ -343,6 +458,7 @@ GroupPostPager _pager(
 GroupMember _member(int id, String key) => GroupMember(
   reference: _reference(ContentKind.post, 'id:$id'),
   memberKey: key,
+  availability: MemberAvailability.available,
 );
 Post _post(int id) => testPoolPost(id).post.copyWith(
   origin: PostOrigin.fromSource(

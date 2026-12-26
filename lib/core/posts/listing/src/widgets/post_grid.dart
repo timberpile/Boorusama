@@ -21,7 +21,6 @@ import 'package:scroll_to_index/scroll_to_index.dart';
 import 'package:selection_mode/selection_mode.dart';
 
 // Project imports:
-import '../../../../../foundation/html.dart';
 import '../../../../boorus/booru/types.dart';
 import '../../../../boorus/engine/providers.dart';
 import '../../../../configs/config/providers.dart';
@@ -31,7 +30,6 @@ import '../../../../configs/manage/providers.dart';
 import '../../../../configs/manage/widgets.dart';
 import '../../../../content/content_media_access.dart';
 import '../../../../content/content_access_provider.dart';
-import '../../../../configs/search/types.dart';
 import '../../../../errors/providers.dart';
 import '../../../../settings/providers.dart';
 import '../../../post/types.dart';
@@ -43,7 +41,7 @@ import '../_internal/sliver_post_grid.dart';
 import '../providers/providers.dart';
 import '../types/post_action_snapshot.dart';
 import '../types/grid_thumbnail_url_generator.dart';
-import '../types/active_blacklist_count.dart';
+
 import 'post_grid_prefetch.dart';
 import 'post_grid_controller.dart';
 
@@ -621,10 +619,7 @@ class PostGridCountPopup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasBlacklist = controller.hasBlacklist.value;
-    final hidden = countActiveBlacklistPosts(
-      controller.tagCounts.value,
-      controller.activeFilters.value,
-    );
+    final hidden = controller.hiddenCount;
     return TimelineCountPopup(
       count: count,
       loading: loading,
@@ -672,9 +667,11 @@ class _GridBlacklistControls extends StatelessWidget {
       ValueListenableBuilder(
         valueListenable: controller.visibleHiddenTags,
         builder: (_, hiddenTags, _) => BlacklistControls(
+          lockedTags: controller.lockedBlacklistRules,
           hiddenTags: hiddenTags,
           onDisableAll: controller.disableAllTags,
-          onEnableAll: controller.enableAllTags,
+          canReset: controller.canReset,
+          onEnableAll: controller.resetSession ?? controller.enableAllTags,
           onChanged: (tag, hide) {
             if (hide) {
               controller.enableTag(tag);
@@ -685,7 +682,6 @@ class _GridBlacklistControls extends StatelessWidget {
           axis: axis,
         ),
       ),
-      const _BlacklistedTagsInterceptedNotice(),
     ],
   );
 }
@@ -731,6 +727,9 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
       builder: (context, _) {
         final hasBlacklist = controller.hasBlacklist.value;
         if (blacklistOnly && !hasBlacklist) return const SizedBox.shrink();
+        final collection = controller.collectionCount;
+        final partial = collection?.partial ?? false;
+        final known = collection?.count ?? controller.total;
         return Padding(
           padding: EdgeInsets.symmetric(horizontal: imageGridPadding),
           child: PostListConfigurationHeader(
@@ -743,11 +742,14 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
             ),
             countPopup: countPopup,
             axis: axis,
-            postCount: controller.total,
-            counterLabel: controller.hasLocalMediaFilter
+            postCount: known,
+            inheritCounterStyle: collection != null,
+            counterLabel: partial
+                ? context.t.posts.partial_count(n: known)
+                : controller.hasLocalMediaFilter
                 ? context.t.posts.counter(n: controller.visibleCount)
                 : counterLabel?.call(controller),
-            showCounter: showCounter,
+            showCounter: showCounter && (!partial || known > 0),
             initiallyExpanded: axis == Axis.vertical || (expand ?? false),
             onExpansionChanged: axis == Axis.vertical
                 ? (value) => expandNotifier.state = value
@@ -760,63 +762,10 @@ class PostGridConfigurationHeader<T extends Post> extends ConsumerWidget {
                         selectionModeController: selectionModeController,
                       )
                 : null,
-            hiddenCount: countPopup == null
-                ? countActiveBlacklistPosts(
-                    controller.tagCounts.value,
-                    controller.activeFilters.value,
-                  )
-                : null,
+            hiddenCount: countPopup == null ? controller.hiddenCount : null,
           ),
         );
       },
-    );
-  }
-}
-
-class _BlacklistedTagsInterceptedNotice extends ConsumerWidget {
-  const _BlacklistedTagsInterceptedNotice();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final colorScheme = Kurumi.themeOf(context).colorScheme;
-    final config = ref.watchConfig;
-    final enable = config.blacklistConfigs?.enable;
-    final mode = config.blacklistConfigs?.combinationMode;
-
-    if (enable != true) {
-      return const SizedBox.shrink();
-    }
-
-    if (mode == null) {
-      return const SizedBox.shrink();
-    }
-
-    final blacklistConfigsMode = BlacklistCombinationMode.fromString(mode);
-
-    return Padding(
-      padding: const EdgeInsets.only(
-        left: 12,
-        right: 12,
-        bottom: 12,
-      ),
-      child: AppHtml(
-        data: switch (blacklistConfigsMode) {
-          BlacklistCombinationMode.replace =>
-            context.t.booru.search.blacklist_overridden.replace_notice,
-          BlacklistCombinationMode.merge =>
-            context.t.booru.search.blacklist_overridden.merge_notice,
-        },
-        style: AppHtml.hintStyle(colorScheme),
-        onLinkTap: (url, _, _) {
-          if (url == 'booru-profiles') {
-            goToUpdateBooruConfigPage(
-              ref,
-              config: config,
-              initialTab: 'search',
-            );
-          }
-        },
-      ),
     );
   }
 }

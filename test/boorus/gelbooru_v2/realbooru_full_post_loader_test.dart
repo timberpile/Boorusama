@@ -1,3 +1,4 @@
+import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:flutter/services.dart';
 import 'package:cache_manager/cache_manager.dart';
 import 'package:dio/dio.dart';
@@ -588,6 +589,9 @@ class _Harness extends StatelessWidget {
         ColorScheme.fromSeed(seedColor: Colors.blue),
       ),
       initialSettingsBooruConfigProvider.overrideWithValue(_config),
+      contentEffectiveBlacklistProvider.overrideWith(
+        (_, _) => const AsyncData(<String>{}),
+      ),
       booruConfigProvider.overrideWith(
         () => BooruConfigNotifier(initialConfigs: [_config]),
       ),

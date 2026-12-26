@@ -1,3 +1,28 @@
+import 'package:boorusama/core/posts/details/src/widgets/media_group_page.dart';
+import 'package:boorusama/core/posts/details/src/widgets/content_group_page.dart';
+
+import '../../../application/support/fake_image_dio.dart';
+
+import 'package:boorusama/foundation/info/package_info.dart';
+import 'package:boorusama/foundation/platform.dart';
+import 'package:boorusama/foundation/url_launcher.dart';
+
+import '../../../support/fakes/test_platform_services.dart';
+
+import 'package:boorusama/core/posts/details/src/widgets/post_details_item.dart';
+import 'package:boorusama/core/posts/pools/group_post_scope.dart';
+
+import '../../../support/fakes/test_post.dart';
+
+import 'package:boorusama/core/posts/details/src/widgets/mixed_post_details_page.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:extended_image/src/image/raw_image.dart';
+import 'package:boorusama/core/blacklists/providers.dart';
+import 'package:boorusama/core/router.dart' show GoRouter;
+import 'package:boorusama/core/posts/details/src/routes/details_route_context.dart';
+import 'package:boorusama/core/posts/details/src/types/viewer_entry.dart';
+import 'package:boorusama/core/posts/details/src/providers/viewer_source_access_provider.dart';
+import 'package:boorusama/core/content/types.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 import 'package:booru_clients/szurubooru.dart' as szuru;
 import 'package:boorusama/boorus/danbooru/pools/details/src/widgets/danbooru_infinite_post_id_list.dart';
@@ -178,6 +203,266 @@ void main() {
     },
   );
 
+  for (final (peerRefresh, shared) in [
+    (true, false),
+    (false, false),
+    (false, true),
+  ]) {
+    testWidgets(
+      'Szuru Pool passes only current display grants to the pushed viewer (peer refresh: $peerRefresh, shared: $shared)',
+      (tester) async {
+        final config = BooruConfig.fromJson({
+          ...testProfile.toJson(),
+          'booruId': BooruType.szurubooru.id,
+          'booruIdHint': BooruType.szurubooru.id,
+        });
+        final requests = <Uri>[];
+        final detector = VisibilityDetectorController.instance;
+        final interval = detector.updateInterval;
+        detector.updateInterval = Duration.zero;
+        addTearDown(() => detector.updateInterval = interval);
+        final mandatory = StateProvider<bool>((_) => false);
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final harness = FollowingTopicHarness(
+          loadImages: true,
+          profiles: [config],
+          overrides: [
+            deterministicImageDioOverride(onRequest: requests.add),
+            deterministicFaviconDioOverride(),
+            appPlatformProvider.overrideWithValue(AppPlatform.android),
+            isDevEnvironmentProvider.overrideWithValue(false),
+            externalUrlLauncherProvider.overrideWithValue(
+              RecordingExternalUrlLauncher(),
+            ),
+            szurubooruPostRepoProvider.overrideWith(
+              (_, _) => _Posts(blocked: true),
+            ),
+            szurubooruPoolRepoProvider(config.auth)
+                .overrideWithValue(_SzuruRepository()),
+            booruGroupCapabilityProvider.overrideWith(
+              (ref, type) => type == BooruType.szurubooru
+                  ? createSzurubooruGroupCapability(ref)
+                  : null,
+            ),
+            blacklistTagsProvider.overrideWith((ref, config) => {'blocked'}),
+            blacklistTagEntriesProvider.overrideWith(
+              (ref, config) => {
+                const BlacklistedTagEntry(
+                  tag: 'blocked',
+                  source: BlacklistSource.booruSpecific,
+                ),
+                if (ref.watch(mandatory))
+                  const BlacklistedTagEntry(
+                    tag: 'blocked',
+                    source: BlacklistSource.mandatory,
+                  ),
+              },
+            ),
+          ],
+        );
+        addTearDown(harness.dispose);
+        final router = _CaptureRouter();
+        harness.router = router;
+        harness.container
+            .read(selectedTestProfileProvider.notifier)
+            .select(config);
+        await harness.pump(
+          tester,
+          Scaffold(
+            body: shared
+                ? const SzurubooruPoolDetailPage(
+                    poolId: 1,
+                    initialPool: _szuruPool,
+                  )
+                : ContentGroupPage(
+                    embedded: false,
+                    entry: GroupViewerEntry(
+                      occurrenceId: 'direct',
+                      summary: ContentGroupSummary(
+                        reference: const ContentReferenceCodec().parse(
+                          engine: BooruType.szurubooru,
+                          site: Uri.parse(config.url),
+                          kind: ContentKind.group,
+                          sourceKey: 'pool:1',
+                        ),
+                      ),
+                      source: ViewerSourceBinding(config),
+                    ),
+                  ),
+          ),
+        );
+        Future<PostGridController<Post>> filteredGrid({
+          bool paused = false,
+        }) async {
+          final grid = tester
+              .widget<PostGrid<Post>>(find.byType(PostGrid<Post>))
+              .controller;
+          for (var i = 0; i < 80 && !grid.hasBlacklist.value; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(grid.items.map((p) => p.id), paused ? _ids : [2, 1]);
+          return grid;
+        }
+
+        final grid = await filteredGrid();
+        final button = find
+            .byKey(const ValueKey('timeline-blacklist-button'))
+            .hitTestable();
+        await tester.pumpAndSettle();
+        expect(requests.where((url) => url.path.endsWith('-3.jpg')), isEmpty);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('blocked').hitTestable().last);
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(20, 800));
+        await tester.pumpAndSettle();
+        expect(grid.items.map((p) => p.id), _ids);
+        await tester.tap(find.byType(PostGridItem).at(2));
+        if (shared) {
+          await tester.pumpAndSettle();
+          final page = tester.widget<MediaGroupPage>(
+            find.byType(MediaGroupPage),
+          );
+          expect(page.checkpoint.memberKey, endsWith(':2'));
+          expect(find.text('3 / 4'), findsOneWidget);
+          final decoded = find
+              .descendant(
+                of: find.byWidgetPredicate(
+                  (w) => w is PostDetailsItem<Post> && w.post?.id == 3,
+                ),
+                matching: find.byWidgetPredicate(
+                  (w) => w is ExtendedRawImage && w.image != null,
+                ),
+              )
+              .hitTestable();
+          for (var i = 0; i < 80 && decoded.evaluate().isEmpty; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(decoded, findsWidgets);
+          harness.container.read(mandatory.notifier).state = true;
+          await tester.pumpAndSettle();
+          expect(find.text('Hidden by Blacklist'), findsOneWidget);
+          expect(find.text('Show Post'), findsNothing);
+          expect(
+            find.byWidgetPredicate(
+              (w) => w is PostDetailsItem<Post> && w.post?.id == 3,
+            ),
+            findsNothing,
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+          return;
+        }
+        final route = router.opened!;
+        expect(route.initialIndex, 2);
+        final entry = route.entries![2] as PostViewerEntry;
+        expect(entry.post.id, 3);
+        final source = entry.source!;
+        expect(source.bookmarkId, isNull);
+        expect(source.requiresPostVisibility, isTrue);
+        final key = harness.container
+            .read(viewerSourceAccessProvider(source))!
+            .key;
+        final grant = source.displayExceptions!;
+        expect(grant(key, entry.post), {'blocked'});
+        expect(grant(key, testPoolPost(3, tags: {'blocked'}).post), isEmpty);
+        expect(
+          grant(
+            ContentAccessKey(
+              engine: key.engine,
+              siteNamespace: key.siteNamespace,
+              profileId: key.profileId,
+              authEpoch: key.authEpoch,
+              policyEpoch: key.policyEpoch + 1,
+            ),
+            entry.post,
+          ),
+          isEmpty,
+        );
+        final reference = tester
+            .widget<GroupPostScope>(find.byType(GroupPostScope))
+            .reference;
+        final refresh = groupRefreshRevisionProvider(
+          GroupMetadataKey(reference: reference, access: key),
+        );
+        final withdrawn = find.byWidgetPredicate(
+          (w) => w is PostDetailsItem<Post> && w.post?.id == 3,
+        );
+        final decoded = find
+            .descendant(
+              of: withdrawn,
+              matching: find.byWidgetPredicate(
+                (w) => w is ExtendedRawImage && w.image != null,
+              ),
+            )
+            .hitTestable();
+        // Mount the captured detail payload above the real grid. Its access
+        // callback must expire even when the profile and rule text stay equal.
+        Future<void> openMember() async {
+          Navigator.of(tester.element(find.byType(PostGrid<Post>).first)).push(
+            MaterialPageRoute<void>(
+              builder: (_) => MixedPostDetailsPage(
+                posts: route.posts,
+                initialIndex: route.initialIndex,
+                initialThumbnailUrl: null,
+                scrollController: route.scrollController,
+                disclaimer: null,
+                entries: route.entries,
+                entrySource: route.entrySource,
+                fallbackConfig: route.config,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          for (var i = 0; i < 80 && decoded.evaluate().isEmpty; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 60));
+          }
+          expect(decoded, findsWidgets);
+          expect(
+            requests.any((url) => url.path.endsWith('sample-3.jpg')),
+            isTrue,
+          );
+        }
+
+        await openMember();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(grid.items.map((p) => p.id), _ids);
+        await openMember();
+        if (peerRefresh) {
+          harness.container.read(refresh.notifier).advance();
+        } else {
+          harness.container.read(mandatory.notifier).state = true;
+        }
+        await tester.pump();
+        expect(decoded, findsNothing);
+        await tester.pumpAndSettle();
+        expect(withdrawn.hitTestable(), findsNothing);
+        expect(decoded, findsNothing);
+        expect(
+          harness.container.read(savedViewerPostVisibleProvider(entry)),
+          isFalse,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(grant(key, entry.post), isEmpty);
+        await filteredGrid(paused: peerRefresh);
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(grant(key, entry.post), isEmpty);
+      },
+    );
+  }
+
   for (final engine in [BooruType.danbooru, BooruType.szurubooru]) {
     for (final embedded in [false, true]) {
       testWidgets(
@@ -281,7 +566,18 @@ void main() {
   }
 }
 
+class _CaptureRouter extends Fake implements GoRouter {
+  DetailsRouteContext? opened;
+  @override
+  Future<T?> push<T extends Object?>(String location, {Object? extra}) async {
+    opened = extra! as DetailsRouteContext;
+    return null;
+  }
+}
+
 class _Posts implements PostRepository<Post> {
+  _Posts({this.blocked = false});
+  final bool blocked;
   @override
   PostsOrError<Post> getPosts(
     String tags,
@@ -291,7 +587,17 @@ class _Posts implements PostRepository<Post> {
   }) => TaskEither.right(
     PostResult<Post>(
       posts: [
-        for (final id in [1, 2, 3]) testPoolPost(id).post,
+        for (final id in [1, 2, 3])
+          if (!blocked)
+            testPoolPost(id).post
+          else
+            TestPost(
+              id: id,
+              tags: id == 3 ? {'blocked'} : const {},
+              thumbnailImageUrl: 'https://active.example/thumb-$id.jpg',
+              sampleImageUrl: 'https://active.example/sample-$id.jpg',
+              originalImageUrl: 'https://active.example/file-$id.jpg',
+            ),
       ],
       total: null,
     ),

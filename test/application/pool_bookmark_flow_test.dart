@@ -1,11 +1,41 @@
+import 'package:boorusama/core/posts/details/src/widgets/media_group_page_indicator.dart';
+import 'package:foundation/widgets.dart' show PageSelector;
+import 'package:boorusama/core/posts/listing/src/widgets/post_grid_controller.dart';
+import 'package:boorusama/core/posts/details/src/providers/group_reading_provider.dart';
+import 'package:boorusama/core/content/groups/group_members_provider.dart';
+import 'package:boorusama/core/posts/filter/types.dart';
+import 'package:boorusama/boorus/danbooru/pools/pool/src/providers/pool_covers_notifier.dart';
+import 'package:boorusama/boorus/danbooru/pools/pool/src/types/pool_cover.dart';
+import 'package:boorusama/boorus/danbooru/pools/pool/src/widgets/pool_image.dart';
+import 'package:boorusama/core/blacklists/session.dart';
+
+import 'package:boorusama/boorus/nhentai/galleries/capability.dart'
+    show createNhentaiGroupCapability;
+
+import 'package:boorusama/core/backups/mitemite/protocol.dart';
+import 'package:boorusama/core/backups/mitemite/seen_state.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/bookmark_native_group_card.dart';
 import 'package:boorusama/core/posts/details/src/widgets/group_reading_controls.dart';
 import 'package:boorusama/core/posts/details/src/widgets/post_details_page_view_scope.dart';
 import 'package:boorusama/core/posts/details/src/widgets/media_group_page.dart';
 
 import 'support/group_view_driver.dart';
 
+import 'package:boorusama/core/developer_options/providers.dart';
+import 'package:boorusama/core/developer_options/widgets.dart';
+import 'package:boorusama/core/developer_options/blocked_media_placeholder.dart';
+import 'package:boorusama/foundation/info/package_info.dart';
+import 'package:boorusama/core/images/providers.dart';
+import 'package:boorusama/core/http/client/providers.dart';
+
+import '../core/posts/details/progressive_image_test_utils.dart'
+    show TestImageCache, lowerPng, targetPng, originalPng, pumpUntil;
+
 import 'package:boorusama/core/bookmarks/src/types/pool_bookmark_cover.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
+import 'package:extended_image/src/image/raw_image.dart';
+import 'package:boorusama/core/content/content_access_provider.dart';
+import 'package:boorusama/core/posts/details/src/providers/media_group_provider.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_folder_picker_contents.dart';
 import 'package:boorusama/core/posts/related/related_posts_order.dart';
 import 'package:boorusama/core/settings/src/types/settings_repository.dart';
@@ -71,6 +101,7 @@ import 'package:boorusama/core/bookmarks/src/widgets/bookmark_pool_card.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_scroll_view.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_search_bar.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/pool_bookmark_button.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/scoped_bookmark_button.dart';
 import 'package:boorusama/core/bookmarks/providers.dart';
 import 'package:boorusama/core/bookmarks/types.dart';
 import 'package:boorusama/core/content/types.dart';
@@ -92,15 +123,397 @@ import 'package:oktoast/oktoast.dart';
 import 'package:selection_mode/selection_mode.dart';
 import 'package:i18n/i18n.dart';
 
+import '../boorus/nhentai/fixtures.dart' show galleryAccess;
 import '../core/bookmarks/pool_bookmark_test_utils.dart';
 import '../support/fakes/memory_repositories.dart';
 import 'support/app_flow_driver.dart';
 import 'support/app_flow_finders.dart';
+import 'support/blacklist_evidence.dart';
 import 'support/fake_booru_backend.dart';
 import 'support/fake_image_dio.dart';
 import 'support/headless_app_harness.dart';
 
+enum _ReceivedCollection { pool, related, gallery }
+
+Future<void> _waitForTile(
+  WidgetTester tester,
+  HeadlessAppHarness harness,
+  int id,
+) async {
+  final image = find.descendant(
+    of: postTile(id).hitTestable(),
+    matching: find.byWidgetPredicate(
+      (w) => w is ExtendedRawImage && w.image != null,
+    ),
+  );
+  await tester.runAsync(
+    () => pumpUntil(
+      tester,
+      () => image.evaluate().isNotEmpty,
+      reason: 'collection tile $id decoded',
+    ),
+  );
+  await harness.settle(tester);
+  expect(image, findsWidgets);
+}
+
+Finder _decodedMember(int id) => find
+    .descendant(
+      of: find.byWidgetPredicate(
+        (w) => w is PostDetailsItem<Post> && w.post?.id == id,
+      ),
+      matching: find.byWidgetPredicate(
+        (w) => w is ExtendedRawImage && w.image != null,
+      ),
+    )
+    .hitTestable();
+
+final _boundary = GlobalKey();
+Finder get _viewerRules =>
+    find.byKey(const ValueKey('viewer-blacklist-button')).hitTestable();
+
+Size _badgeSize(WidgetTester tester, String label, {bool popup = false}) {
+  final badges = find.descendant(
+    of: popup ? find.byType(BlacklistControls) : _viewerRules,
+    matching: find.byType(Badge),
+  );
+  final badge = tester
+      .widgetList<Badge>(badges)
+      .singleWhere(
+        (b) => switch (b.label) {
+          Text(:final data) => data == label,
+          Icon(:final icon) => icon == Icons.pause && label == 'pause',
+          _ => false,
+        },
+      );
+  final surface = find
+      .ancestor(
+        of: find.byWidget(badge.label!),
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is Container &&
+              w.decoration is ShapeDecoration &&
+              (w.decoration! as ShapeDecoration).shape is StadiumBorder,
+        ),
+      )
+      .first;
+  final size = tester.getSize(surface);
+  final target = popup ? null : tester.getSize(_viewerRules);
+  debugPrint(
+    'Blacklist badge $label popup=$popup surface=$size target=$target',
+  );
+  if (target != null) {
+    expect(target.width, greaterThanOrEqualTo(48));
+    expect(target.height, greaterThanOrEqualTo(48));
+  }
+  return size;
+}
+
+Future<void> _showChrome(
+  WidgetTester tester,
+  HeadlessAppHarness harness,
+) async {
+  final pager = PostDetailsPageViewScope.of(
+    tester.element(find.byType(MediaGroupPage).first),
+  );
+  pager.showAllUI(immediately: true);
+  await harness.settle(tester);
+}
+
+Future<void> _openViewerRules(
+  WidgetTester tester,
+  HeadlessAppHarness harness,
+) async {
+  await _showChrome(tester, harness);
+  await tester.tap(_viewerRules);
+  await harness.settle(tester);
+}
+
 void main() {
+  setUpBlacklistEvidence();
+
+  for (final related in [true, false]) {
+    testWidgets(
+      'received collection local status and picker related=$related',
+      (tester) async {
+        final setup = await _mount(
+          tester,
+          seedRelated: related,
+          receivedCollection: related
+              ? _ReceivedCollection.related
+              : _ReceivedCollection.pool,
+        );
+        final harness = setup.harness;
+        BookmarkLibraryState library() =>
+            setup.container.read(bookmarkProvider).requireValue;
+        Navigator.of(tester.element(postTile(101).first)).push(
+          MaterialPageRoute<void>(
+            builder: (_) => const BookmarkGroupBrowserPage(
+              groupId: _receivedRelatedGroupId,
+            ),
+          ),
+        );
+        final card = find.byType(BookmarkPoolCard);
+        await harness.pumpUntilFound(tester, card);
+        await harness.settle(tester);
+        final initial = library();
+        final record = initial.records.single;
+        expect(initial.localBookmarkIds, isEmpty);
+        await tester.tap(card);
+        await showGroupTimeline(
+          tester,
+          harness,
+          related
+              ? find.byType(RelatedGallery)
+              : find.byType(PoolDetailContent),
+        );
+        await harness.settle(tester);
+        final button = related
+            ? find.byTooltip('Bookmark Related')
+            : find.byType(PoolBookmarkButton);
+        void check(Set<String> local) {
+          expect(library().membershipsForId(record.id), {
+            _receivedRelatedGroupId,
+            ...local,
+          });
+          expect(
+            library().groupsById[_receivedRelatedGroupId],
+            initial.groupsById[_receivedRelatedGroupId],
+          );
+          expect(library().mirrors, initial.mirrors);
+          expect(library().records.single, record);
+          expect(setup.postRows.values, isEmpty);
+          final icon = find.descendant(
+            of: button,
+            matching: find.byIcon(Symbols.bookmark),
+          );
+          expect(tester.widget<Icon>(icon).fill, local.isEmpty ? 0 : 1);
+          final badge = tester.widget<Badge>(
+            find.descendant(of: button, matching: find.byType(Badge)),
+          );
+          expect(
+            tester.getSemantics(icon).value,
+            local.isEmpty ? '' : '${local.length}',
+          );
+          expect(badge.isLabelVisible, local.length > 1);
+          if (local.length > 1) expect((badge.label! as Text).data, '2');
+        }
+
+        Future<void> toggle(String id) async {
+          await tester.tap(button);
+          await harness.settle(tester);
+          expect(find.text('Received'), findsNothing);
+          await tester.tap(
+            find.byKey(ValueKey(('bookmark-picker-group', id))).first,
+          );
+          await harness.settle(tester);
+        }
+
+        check({});
+        await toggle(poolGroupA);
+        check({poolGroupA});
+        await toggle(defaultBookmarkGroupId);
+        check({poolGroupA, defaultBookmarkGroupId});
+        await toggle(defaultBookmarkGroupId);
+        check({poolGroupA});
+        await _drainNotifications(tester);
+        await toggle(poolGroupA);
+        check({});
+        await tester.tap(find.text('Undo'));
+        await harness.settle(tester);
+        check({poolGroupA});
+        await setup.container.read(bookmarkProvider.notifier).refresh();
+        await harness.settle(tester);
+        check({poolGroupA});
+        await _drainNotifications(tester);
+      },
+    );
+  }
+
+  testWidgets(
+    'received collection reused by new group outside the received folder',
+    (tester) async {
+      final setup = await _mount(
+        tester,
+        receivedCollection: _ReceivedCollection.pool,
+      );
+      final harness = setup.harness;
+      final button = find.byType(PoolBookmarkButton);
+      Future<void> open() async {
+        unawaited(
+          setup.container
+              .read(routerProvider)
+              .push(
+                '/danbooru/pools/10',
+                extra: (pool: _pool(), config: harness.booruBackend.config),
+              ),
+        );
+        await showGroupTimeline(
+          tester,
+          harness,
+          find.byType(PoolDetailContent),
+        );
+        await harness.settle(tester);
+      }
+
+      await open();
+      BookmarkLibraryState library() =>
+          setup.container.read(bookmarkProvider).requireValue;
+      final initial = library();
+      final record = initial.records.single;
+      final icon = find.descendant(
+        of: button,
+        matching: find.byIcon(Symbols.bookmark),
+      );
+      expect(tester.widget<Icon>(icon).fill, 0);
+      await tester.longPress(button);
+      await harness.pumpUntilFound(tester, find.byType(BookmarkGroupPicker));
+      await harness.settle(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('bookmark-picker-create-group')),
+      );
+      await harness.pumpUntilFound(tester, find.byType(TextField));
+      await tester.enterText(find.byType(TextField), 'Own pool');
+      await harness.settle(tester);
+      await tester.tap(find.text('Save'));
+      await harness.settle(tester);
+      await _drainNotifications(tester);
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      expect(button, findsNothing);
+      await open();
+      final local = library().groups.singleWhere((g) => g.name == 'Own pool');
+      expect(library().membershipsForId(record.id), {
+        _receivedRelatedGroupId,
+        local.id,
+      });
+      expect(library().records.single, record);
+      expect(library().mirrors, initial.mirrors);
+      expect(tester.widget<Icon>(icon).fill, 1);
+      expect(setup.postRows.values, isEmpty);
+      await _drainNotifications(tester);
+    },
+  );
+
+  for (final target in [
+    _ReceivedCollection.pool,
+    _ReceivedCollection.gallery,
+  ]) {
+    testWidgets(
+      'received collection menu excludes publisher operations for $target',
+      (
+        tester,
+      ) async {
+        final setup = await _mount(tester, receivedCollection: target);
+        final harness = setup.harness;
+        Navigator.of(tester.element(postTile(101).first)).push(
+          MaterialPageRoute<void>(
+            builder: (_) => const BookmarkGroupBrowserPage(
+              groupId: _receivedRelatedGroupId,
+            ),
+          ),
+        );
+        final card = find.byType(
+          target == _ReceivedCollection.gallery
+              ? BookmarkNativeGroupCard
+              : BookmarkPoolCard,
+        );
+        await harness.pumpUntilFound(tester, card);
+        await harness.settle(tester);
+        BookmarkLibraryState library() =>
+            setup.container.read(bookmarkProvider).requireValue;
+        final initial = library();
+        final record = initial.records.single;
+        Future<void> menu({bool local = false}) async {
+          await tester.tap(
+            card,
+            kind: PointerDeviceKind.mouse,
+            buttons: kSecondaryMouseButton,
+          );
+          await harness.settle(tester);
+          expect(find.text('Bookmark'), findsOneWidget);
+          expect(find.text('Refresh metadata'), findsNothing);
+          expect(find.text('Remove'), local ? findsOneWidget : findsNothing);
+        }
+
+        Future<void> bulk(String action) async {
+          await menu();
+          await tester.tap(find.text('Select'));
+          await harness.settle(tester);
+          await tester.tap(find.byType(MultiSelectPopupButton).first);
+          await harness.settle(tester);
+          expect(
+            find.byKey(const Key('bookmark-remove-current-group')),
+            findsNothing,
+          );
+          expect(find.text('Add To'), findsOneWidget);
+          expect(find.text('Remove From'), findsOneWidget);
+          await tester.tap(find.text(action));
+          await harness.settle(tester);
+          Finder row(String id) =>
+              find.byKey(ValueKey(('bookmark-picker-group', id)));
+          expect(row(_receivedRelatedGroupId), findsNothing);
+          await tester.tap(row(poolGroupA));
+          await harness.settle(tester);
+          await _drainNotifications(tester);
+          expect(library().mirrors, initial.mirrors);
+          expect(library().records.single, record);
+        }
+
+        await menu();
+        await tester.tap(find.text('Bookmark'));
+        await harness.settle(tester);
+        expect(find.byType(BookmarkGroupPicker), findsOneWidget);
+        expect(
+          find.byKey(
+            const ValueKey(('bookmark-picker-group', _receivedRelatedGroupId)),
+          ),
+          findsNothing,
+        );
+        await tester.binding.handlePopRoute();
+        await harness.settle(tester);
+        expect(library().membershipsForId(record.id), {
+          _receivedRelatedGroupId,
+        });
+        await bulk('Add To');
+        expect(library().membershipsForId(record.id), {
+          _receivedRelatedGroupId,
+          poolGroupA,
+        });
+        Navigator.of(tester.element(card)).push(
+          MaterialPageRoute<void>(
+            builder: (_) => const BookmarkGroupBrowserPage(groupId: poolGroupA),
+          ),
+        );
+        await harness.settle(tester);
+        await menu(local: true);
+        await tester.tap(find.text('Remove'));
+        await harness.settle(tester);
+        expect(library().membershipsForId(record.id), {
+          _receivedRelatedGroupId,
+        });
+        await tester.tap(find.text('Undo'));
+        await harness.settle(tester);
+        await _drainNotifications(tester);
+        Navigator.of(tester.element(card)).pop();
+        await harness.settle(tester);
+        await tester.tap(find.byKey(const Key('bookmark-group-view-mode')));
+        await harness.settle(tester);
+        expect(
+          tester
+              .widget<BookmarkScrollView>(find.byType(BookmarkScrollView))
+              .view,
+          BookmarkView.subtree(_receivedRelatedGroupId),
+        );
+        await bulk('Remove From');
+        expect(library().membershipsForId(record.id), {
+          _receivedRelatedGroupId,
+        });
+        expect(library().localBookmarkIds, isEmpty);
+      },
+    );
+  }
+
   testWidgets('bookmark group badges appear only on saved groups', (
     tester,
   ) async {
@@ -146,6 +559,88 @@ void main() {
     }
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'received collection changes Refresh on an already mounted local subtree',
+    (tester) async {
+      late _SavedRelatedOrderNotifier notifier;
+      late BookmarkLibraryState mixed;
+      final setup = await _mount(
+        tester,
+        seedRelated: true,
+        bookmarkNotifierFactory: (config) {
+          final snapshot = _savedRelatedState(
+            config: config,
+            firstOrder: RelatedPostsOrder.oldest,
+            secondOrder: RelatedPostsOrder.oldest,
+            withReceivedMembership: true,
+          );
+          BookmarkLibraryState scope(bool received) => BookmarkLibraryState(
+            bookmarks: const [],
+            records: snapshot.records,
+            groups: [
+              snapshot.groupsById[poolGroupA]!,
+              BookmarkGroup(
+                id: poolGroupB,
+                name: 'Child',
+                parentGroupId: poolGroupA,
+                bookmarkIds: const {},
+              ),
+              if (received) snapshot.groupsById[_receivedRelatedGroupId]!,
+            ],
+            mirrors: received
+                ? snapshot.mirrors
+                : const BookmarkMirrorState.empty(),
+          );
+          mixed = scope(true);
+          return notifier = _SavedRelatedOrderNotifier(scope(false));
+        },
+      );
+      final harness = setup.harness;
+      Navigator.of(tester.element(postTile(101).first)).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const BookmarkGroupBrowserPage(groupId: poolGroupA),
+        ),
+      );
+      await harness.settle(tester);
+      await tester.tap(find.byKey(const Key('bookmark-group-view-mode')));
+      await harness.settle(tester);
+      final card = find.byWidgetPredicate(
+        (widget) => widget is BookmarkPoolCard && widget.pool.referenceId == 10,
+      );
+      await harness.pumpUntilFound(tester, card);
+      expect(tester.widget<BookmarkPoolCard>(card).pool.groupIds, {poolGroupA});
+      notifier.replaceSnapshot(mixed);
+      await harness.settle(tester);
+      expect(
+        setup.container
+            .read(bookmarkProvider)
+            .requireValue
+            .membershipsForId(901),
+        {poolGroupA, _receivedRelatedGroupId},
+      );
+      await tester.tap(
+        card,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await harness.settle(tester);
+      expect(find.text('Bookmark'), findsOneWidget);
+      expect(find.text('Refresh metadata'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await harness.settle(tester);
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is BookmarkPoolCard && widget.pool.referenceId == 11,
+        ),
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await harness.settle(tester);
+      expect(find.text('Refresh metadata'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'Related order on a received record stays with the open viewer',
@@ -743,12 +1238,90 @@ void main() {
   );
 
   testWidgets(
+    'a complete hidden Related family recovers through Rules without a selected post',
+    (tester) async {
+      final rules = StateProvider<Set<String>>((_) => {});
+      final setup = await _mount(
+        tester,
+        seedRelated: true,
+        seriesMembers: const [10, 11],
+        memberRules: rules,
+        mandatoryRule: StateProvider<bool>((_) => false),
+        viewportSize: const Size(390, 844),
+      );
+      final harness = setup.harness;
+      setup.container.read(rules.notifier).state = {'blocked'};
+      await harness.settle(tester);
+      await AppFlowDriver(tester: tester, harness: harness).openBookmarks();
+      await harness.pumpUntilFound(tester, find.byType(BookmarkPoolCard));
+      await harness.settle(tester);
+      await tester.tap(find.byType(BookmarkPoolCard));
+      await harness.settle(tester);
+      final hidden = find.text('All Posts Are Hidden');
+      expect(hidden, findsOneWidget);
+      expect(find.text('Show Post'), findsNothing);
+      final entry = tester
+          .widget<MediaGroupPage>(find.byType(MediaGroupPage).first)
+          .entry;
+      final state = setup.container.read(mediaGroupProvider(entry));
+      expect(state.filteredEmpty, isTrue);
+      expect(state.rulePosts.map((post) => post.id), [10, 11]);
+      await captureBlacklist(tester, _boundary, 'family-hidden');
+      await tester.tapAt(const Offset(165, 240));
+      await harness.settle(tester);
+      expect(
+        find.byIcon(Symbols.arrow_back_ios_new).hitTestable(),
+        findsOneWidget,
+      );
+      Future<void> tap(String label) async {
+        await tester.tap(find.text(label).hitTestable().last);
+        await harness.settle(tester);
+      }
+
+      await tap('Rules (1)');
+      await captureBlacklist(tester, _boundary, 'family-popup');
+      await tap('Pause All');
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      expect(hidden, findsNothing);
+      final id = currentDetailPost(tester).id;
+      final decoded = _decodedMember(id);
+      await tester.runAsync(
+        () => pumpUntil(
+          tester,
+          () => decoded.evaluate().isNotEmpty,
+          reason: 'recovered Related member',
+        ),
+      );
+      await harness.settle(tester);
+      await captureBlacklist(tester, _boundary, 'family-recovered');
+      await _openViewerRules(tester, harness);
+      await tap('Reset');
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      expect(find.text('Hidden by Blacklist'), findsOneWidget);
+      expect(
+        tester
+            .widget<MediaGroupPage>(find.byType(MediaGroupPage).first)
+            .checkpoint
+            .memberKey,
+        'post:id:$id',
+      );
+      expect(decoded, findsNothing);
+      await captureBlacklist(tester, _boundary, 'family-rehidden');
+      await tap('Show Post');
+      expect(currentDetailPost(tester).id, id);
+    },
+  );
+
+  testWidgets(
     'unavailable Related family keeps its reference and surrounding navigation',
     (tester) async {
       final setup = await _mount(
         tester,
         seedRelated: true,
         emptyRelated: true,
+        viewportSize: const Size(390, 844),
         seedPosts: true,
       );
       final harness = setup.harness;
@@ -756,6 +1329,16 @@ void main() {
       await harness.pumpUntilFound(tester, find.byType(BookmarkPoolCard));
       await harness.settle(tester);
       tester.widget<BookmarkPoolCard>(find.byType(BookmarkPoolCard)).onOpen!();
+      await harness.settle(tester);
+      expect(find.text('Hidden by Blacklist'), findsNothing);
+      expect(find.text('Show Post'), findsNothing);
+      await captureBlacklist(tester, _boundary, 'family-unavailable');
+      await tester.tapAt(const Offset(165, 240));
+      await harness.settle(tester);
+      expect(
+        find.byIcon(Symbols.arrow_back_ios_new).hitTestable(),
+        findsOneWidget,
+      );
       await showGroupTimeline(tester, harness, find.byType(RelatedGallery));
       await harness.pumpUntilFound(
         tester,
@@ -1402,66 +1985,104 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'removing the origin cancels pending gallery metadata and keeps outer navigation',
-    (tester) async {
-      final setup = await _mount(
-        tester,
-        seedReference: true,
-        seedPosts: true,
-        seedMixedSequence: true,
-      );
-      final harness = setup.harness;
-      setup.adapter.poolGate = Completer<void>();
-      await AppFlowDriver(tester: tester, harness: harness).openBookmarks();
-      await harness.pumpUntilFound(tester, find.byType(BookmarkPoolCard));
-      await harness.settle(tester);
-      await tester.tap(find.byType(BookmarkPoolCard).first);
-      await harness.pumpUntil(
-        tester,
-        () => setup.adapter.requests.any((r) => r.path == '/pools/10.json'),
-      );
-      await showGroupTimeline(
-        tester,
-        harness,
-        find.byType(ViewerEntryNavigationStatus),
-      );
-      await harness.settle(tester);
-      expect(
-        find.byIcon(Symbols.arrow_back_ios_new).hitTestable(),
-        findsOneWidget,
-      );
-      expect(find.byType(PoolBookmarkButton).hitTestable(), findsOneWidget);
-      final pager = tester
-          .widget<PostDetailsPageView>(find.byType(PostDetailsPageView))
-          .controller!;
-      await setup.container
-          .read(booruConfigProvider.notifier)
-          .delete(harness.booruBackend.config);
-      await harness.pumpUntil(tester, () => setup.adapter.poolCancelled);
-      await harness.settle(tester);
-      expect(
-        find.byIcon(Symbols.arrow_back_ios_new).hitTestable(),
-        findsOneWidget,
-      );
-      expect(find.byType(PoolBookmarkButton).hitTestable(), findsNothing);
-      if (!setup.adapter.poolGate!.isCompleted) {
-        setup.adapter.poolGate!.complete();
-      }
-      await harness.settle(tester);
-      expect(find.byType(PoolDetailContent), findsNothing);
-      expect(pager.page, 1);
-      expect(pager.totalPage, 5);
-      pager.jumpToPage(4);
-      await harness.settle(tester);
-      expect(pager.page, 4);
-      expect(
-        setup.adapter.requests.where((r) => r.path == '/pools/10.json'),
-        hasLength(1),
-      );
-      expect(tester.takeException(), isNull);
-    },
-  );
+  for (final survives in [false, true]) {
+    testWidgets(
+      'removing the origin cancels pending gallery metadata and keeps outer navigation (surviving Post=$survives)',
+      (tester) async {
+        final setup = await _mount(
+          tester,
+          seedReference: true,
+          seedPosts: true,
+          seedMixedSequence: true,
+          otherProfilePostId: survives ? 101 : null,
+        );
+        final harness = setup.harness;
+        setup.adapter.poolGate = Completer<void>();
+        await AppFlowDriver(tester: tester, harness: harness).openBookmarks();
+        await harness.pumpUntilFound(tester, find.byType(BookmarkPoolCard));
+        await harness.settle(tester);
+        await tester.tap(find.byType(BookmarkPoolCard).first);
+        await harness.pumpUntil(
+          tester,
+          () => setup.adapter.requests.any((r) => r.path == '/pools/10.json'),
+        );
+        await showGroupTimeline(
+          tester,
+          harness,
+          find.byType(ViewerEntryNavigationStatus),
+        );
+        await harness.settle(tester);
+        expect(
+          find.byIcon(Symbols.arrow_back_ios_new).hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.byType(PoolBookmarkButton).hitTestable(), findsOneWidget);
+        final pager = tester
+            .widget<PostDetailsPageView>(find.byType(PostDetailsPageView))
+            .controller!;
+        await setup.container
+            .read(booruConfigProvider.notifier)
+            .delete(harness.booruBackend.config);
+        await harness.pumpUntil(tester, () => setup.adapter.poolCancelled);
+        await harness.settle(tester);
+        expect(
+          find.byIcon(Symbols.arrow_back_ios_new).hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.byType(PoolBookmarkButton).hitTestable(), findsNothing);
+        if (!setup.adapter.poolGate!.isCompleted) {
+          setup.adapter.poolGate!.complete();
+        }
+        await harness.settle(tester);
+        expect(find.byType(PoolDetailContent), findsNothing);
+        expect(pager.page, 1);
+        expect(pager.totalPage, 5);
+        pager.jumpToPage(4);
+        await harness.settle(tester);
+        if (survives) {
+          expect(pager.page, 4);
+          final post = currentDetailPost(tester);
+          expect(post.id, 101);
+          expect(
+            post.origin.sourceHost,
+            Uri.parse(harness.booruBackend.configB.url).host,
+          );
+        } else {
+          // Every Post belonged to the deleted reader. Keep the nearest
+          // collection's navigation shell instead of mounting its revoked neighbor.
+          expect(pager.page, 3);
+          final route = tester.widget<BookmarkDetailsPage>(
+            find.byType(BookmarkDetailsPage),
+          );
+          expect(
+            route.entries![pager.page].contentReference?.sourceKey,
+            'pool:20',
+          );
+          expect(
+            find.byType(ViewerEntryNavigationStatus).hitTestable(),
+            findsOneWidget,
+          );
+          expect(find.byType(PoolBookmarkButton).hitTestable(), findsNothing);
+          expect(find.byType(ScopedBookmarkButton).hitTestable(), findsNothing);
+          expect(find.byIcon(Symbols.download).hitTestable(), findsNothing);
+        }
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is PostDetailsItem<Post> &&
+                w.post?.origin.sourceHost ==
+                    Uri.parse(harness.booruBackend.config.url).host,
+          ),
+          findsNothing,
+        );
+        expect(
+          setup.adapter.requests.where((r) => r.path == '/pools/10.json'),
+          hasLength(1),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   for (final scale in [1.0, 2.0]) {
     testWidgets(
@@ -3079,6 +3700,1176 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final category in ['series', 'collection']) {
+    testWidgets(
+      'a $category exception follows the Timeline into Single and survives reopening',
+      (tester) async {
+        final rules = StateProvider<Set<String>>((ref) => {});
+        final mandatory = StateProvider<bool>((ref) => false);
+        final media = <Uri>[];
+        final setup = await _mount(
+          tester,
+          seedReference: true,
+          verifiedCover: true,
+          galleryCategory: category,
+          seedPosts: category == 'collection',
+          seedPostCount: 1,
+          seedPostBuilder: (id) => TestPost(
+            id: id,
+            booruData: testPoolPost(id).post.booruData,
+            tags: const {'blocked'},
+            thumbnailImageUrl: 'https://headless.booru.test/thumb-101.jpg',
+            sampleImageUrl: 'https://headless.booru.test/sample-101.jpg',
+            originalImageUrl: 'https://headless.booru.test/original-101.jpg',
+          ),
+          galleryMemberCount: 14,
+          seriesMembers: [for (var i = 301; i <= 314; i++) i],
+          memberRules: rules,
+          mandatoryRule: mandatory,
+          mediaRequests: media,
+          viewportSize: const Size(390, 844),
+        );
+        final harness = setup.harness;
+        setup.container.read(rules.notifier).state = {'blocked'};
+        await harness.settle(tester);
+        await AppFlowDriver(tester: tester, harness: harness).openBookmarks();
+        final card = find.byType(BookmarkPoolCard);
+        await harness.pumpUntilFound(tester, card);
+        await harness.settle(tester);
+        final timeline = find.byType(PoolDetailContent);
+        final button = find
+            .byKey(const ValueKey('timeline-blacklist-button'))
+            .hitTestable();
+        final rule = find.text('blocked').hitTestable();
+        final hidden = find.text('Hidden by Blacklist');
+        Future<void> waitFor(Finder finder) async {
+          for (var i = 0; i < 80 && finder.evaluate().isEmpty; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(finder, findsWidgets);
+          await harness.settle(tester);
+        }
+
+        Future<void> toggle() async {
+          await tester.tap(button);
+          await harness.settle(tester);
+          if (category == 'series') {
+            await captureBlacklist(tester, _boundary, 'timeline');
+          }
+          await tester.tap(rule.last);
+          await harness.settle(tester);
+          await tester.tapAt(const Offset(20, 800));
+          await harness.settle(tester);
+        }
+
+        Future<void> open() async {
+          expect(
+            find.descendant(
+              of: card,
+              matching: find.byIcon(Symbols.visibility_off),
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(card);
+          await harness.settle(tester);
+          if (category == 'series') {
+            expect(hidden, findsNothing);
+            expect(currentDetailPost(tester).id, 312);
+            await waitFor(_decodedMember(312));
+            await captureBlacklist(tester, _boundary, 'first-visible');
+            await showGroupTimeline(tester, harness, timeline);
+          }
+          await waitFor(button);
+          await waitFor(postTile(312).hitTestable());
+          expect(postTile(301), findsNothing);
+        }
+
+        Future<void> checkTiles(int start, String name) async {
+          for (var id = start; id <= 314; id++) {
+            final tile = postTile(id);
+            if (tile.hitTestable().evaluate().isEmpty) {
+              await tester.scrollUntilVisible(
+                tile,
+                220,
+                scrollable: find
+                    .ancestor(
+                      of: postTile(start).first,
+                      matching: find.byType(Scrollable),
+                    )
+                    .first,
+              );
+            }
+            await waitFor(
+              find.descendant(
+                of: tile,
+                matching: find.byWidgetPredicate(
+                  (w) => w is ExtendedRawImage && w.image != null,
+                ),
+              ),
+            );
+          }
+          await captureBlacklist(tester, _boundary, name);
+        }
+
+        if (category == 'collection') {
+          await waitFor(button);
+          await tester.tap(button);
+          await harness.settle(tester);
+          await captureBlacklist(tester, _boundary, 'parent');
+          await tester.tap(find.text('Pause All').hitTestable());
+          await harness.settle(tester);
+          await tester.binding.handlePopRoute();
+          await harness.settle(tester);
+          await waitFor(postTile(101));
+          await tester.tap(card);
+          await harness.settle(tester);
+          await waitFor(timeline);
+        } else {
+          await open();
+          await checkTiles(312, 'three');
+          expect(media.where((u) => u.path.contains('-301.')), isEmpty);
+          await toggle();
+        }
+        await waitFor(postTile(301).hitTestable());
+        int reads() => harness.booruBackend.requests
+            .whereType<FakeBooruPostRequest>()
+            .where((request) => request.query.contains('301'))
+            .length;
+        final before = reads();
+        await tester.dragFrom(const Offset(130, 365), const Offset(0, 420));
+        await harness.settle(tester);
+        await waitFor(postTile(301).hitTestable());
+        expect(reads(), greaterThan(before));
+        {
+          await checkTiles(301, 'fourteen');
+          await tester.scrollUntilVisible(
+            postTile(305),
+            -200,
+            scrollable: find
+                .ancestor(
+                  of: postTile(314).first,
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+          await harness.settle(tester);
+        }
+        await tester.tap(postTile(305).hitTestable());
+        await harness.settle(tester);
+        expect(currentDetailPost(tester).id, 305);
+        expect(hidden, findsNothing);
+        await waitFor(
+          find.byWidgetPredicate(
+            (w) => w is ExtendedRawImage && w.image != null,
+          ),
+        );
+        final entry = tester
+            .widget<MediaGroupPage>(find.byType(MediaGroupPage).first)
+            .entry;
+        final state = setup.container.read(mediaGroupProvider(entry));
+        expect(
+          setup.container
+              .read(
+                contentPostVisibilityProvider((
+                  access: state.access!.key,
+                  post: state.postAt(4)!,
+                )),
+              )
+              .requireValue,
+          isFalse,
+        );
+        expect(media.any((u) => u.path.endsWith('sample-305.jpg')), isTrue);
+        if (category == 'series') {
+          final decoded = _decodedMember(305);
+          Future<void> tapAction(String label) async {
+            final action = find.text(label).hitTestable();
+            await waitFor(action);
+            await tester.tap(action.last);
+            await harness.settle(tester);
+          }
+
+          await waitFor(decoded);
+          final pager = PostDetailsPageViewScope.of(
+            tester.element(find.byType(MediaGroupPage).first),
+          );
+          final selected = tester
+              .widget<MediaGroupPage>(find.byType(MediaGroupPage).first)
+              .checkpoint
+              .memberKey;
+          await _showChrome(tester, harness);
+          expect(find.text('Rules (1)'), findsNothing);
+          void expectPause() {
+            expect(
+              find.descendant(
+                of: _viewerRules,
+                matching: find.byIcon(Icons.pause),
+              ),
+              findsOneWidget,
+            );
+            expect(
+              find.descendant(of: _viewerRules, matching: find.text('0')),
+              findsNothing,
+            );
+            const label =
+                'Blacklist Rules, Temporary exceptions active. Open rules to reset.';
+            final tip = tester.widget<Tooltip>(
+              find
+                  .ancestor(of: _viewerRules, matching: find.byType(Tooltip))
+                  .first,
+            );
+            expect(tip.message, label);
+            expect(tip.excludeFromSemantics, isTrue);
+            expect(tester.getSemantics(_viewerRules).label, label);
+            expect(_badgeSize(tester, 'pause'), const Size.square(16));
+          }
+
+          await captureBlacklist(tester, _boundary, 'fifth');
+          expectPause();
+          await pager.expandToSnapPoint();
+          await harness.settle(tester);
+          expectPause();
+          await captureBlacklist(tester, _boundary, 'details-pause');
+          await pager.resetSheet();
+          await _showChrome(tester, harness);
+          await harness.settle(tester);
+          await tester.tapAt(const Offset(170, 350));
+          await tester.pump(const Duration(milliseconds: 400));
+          await harness.settle(tester);
+          expect(_viewerRules, findsNothing);
+          await captureBlacklist(tester, _boundary, 'single-clean');
+          await _showChrome(tester, harness);
+          await tester.tap(_viewerRules);
+          await harness.settle(tester);
+          await tapAction('Reset');
+          await tester.binding.handlePopRoute();
+          await harness.settle(tester);
+          expect(
+            tester
+                .widget<MediaGroupPage>(find.byType(MediaGroupPage).first)
+                .checkpoint
+                .memberKey,
+            selected,
+          );
+          expect(decoded, findsNothing);
+          await captureBlacklist(tester, _boundary, 'fifth-hidden');
+          await tapAction('Show Post');
+          await waitFor(decoded);
+          await captureBlacklist(tester, _boundary, 'fifth-revealed');
+          await _showChrome(tester, harness);
+          await pager.expandToSnapPoint();
+          await harness.settle(tester);
+          expect(
+            find.descendant(of: _viewerRules, matching: find.text('10')),
+            findsOneWidget,
+          );
+          await captureBlacklist(tester, _boundary, 'details');
+          expect(_badgeSize(tester, '10').height, 16);
+          pager.hideAllUI(immediately: true);
+          await harness.settle(tester);
+          expect(_viewerRules, findsNothing);
+          await captureBlacklist(tester, _boundary, 'details-clean');
+          await _showChrome(tester, harness);
+          await tester.tap(find.byIcon(Icons.more_horiz).hitTestable().last);
+          await harness.settle(tester);
+          expect(find.text('Blacklist Rules'), findsOneWidget);
+          await captureBlacklist(tester, _boundary, 'post-menu');
+          await tapAction('Hide Again');
+          expect(
+            tester
+                .widget<MediaGroupPage>(find.byType(MediaGroupPage).first)
+                .checkpoint
+                .memberKey,
+            selected,
+          );
+          expect(decoded, findsNothing);
+          await captureBlacklist(tester, _boundary, 'fifth-rehidden');
+          await tapAction('Show Post');
+          await waitFor(decoded);
+          setup.container.read(mandatory.notifier).state = true;
+          await harness.settle(tester);
+          expect(decoded, findsNothing);
+          expect(find.text('Show Post'), findsNothing);
+          await captureBlacklist(tester, _boundary, 'fifth-revoked');
+          setup.container.read(mandatory.notifier).state = false;
+          await harness.settle(tester);
+          await tapAction('Rules (1)');
+          await tapAction('Pause All');
+          await tester.binding.handlePopRoute();
+          await harness.settle(tester);
+          await waitFor(decoded);
+        }
+        await tester.binding.handlePopRoute();
+        await harness.settle(tester);
+        {
+          await waitFor(postTile(305).hitTestable());
+          await captureBlacklist(tester, _boundary, 'back-fifth');
+          await tester.dragFrom(const Offset(140, 310), const Offset(0, 600));
+          await harness.settle(tester);
+        }
+        await waitFor(postTile(301).hitTestable());
+        await toggle();
+        await waitFor(postTile(312).hitTestable());
+        expect(postTile(301), findsNothing);
+        if (category == 'series') await checkTiles(312, 'restored');
+        await toggle();
+        await waitFor(postTile(301).hitTestable());
+        await tester.tap(button);
+        await harness.settle(tester);
+        setup.container.read(mandatory.notifier).state = true;
+        await harness.settle(tester);
+        await tester.tap(rule.last);
+        await harness.settle(tester);
+        await tester.tapAt(const Offset(20, 800));
+        await harness.settle(tester);
+        await waitFor(postTile(312).hitTestable());
+        expect(postTile(301), findsNothing);
+        final controller = tester
+            .widget<PostGrid<Post>>(
+              find
+                  .descendant(
+                    of: timeline,
+                    matching: find.byType(PostGrid<Post>),
+                  )
+                  .last,
+            )
+            .controller;
+        expect(controller.activeFilters.value['blocked'], isTrue);
+        expect(controller.tagCounts.value['blocked'], hasLength(11));
+        expect(controller.lockedBlacklistRules, contains('blocked'));
+        setup.container.read(mandatory.notifier).state = false;
+        await harness.settle(tester);
+        await toggle();
+        await waitFor(postTile(301).hitTestable());
+        await tester.tap(
+          find.byKey(const ValueKey('group-view-toggle')).hitTestable().last,
+        );
+        await harness.settle(tester);
+        expect(hidden, findsNothing);
+        expect(currentDetailPost(tester).id, 305);
+        setup.container.read(mandatory.notifier).state = true;
+        await harness.settle(tester);
+        expect(hidden, findsOneWidget);
+        setup.container.read(mandatory.notifier).state = false;
+        await harness.settle(tester);
+        expect(hidden, findsOneWidget);
+        await showGroupTimeline(tester, harness, timeline);
+        await waitFor(button);
+        await toggle();
+        await waitFor(postTile(301).hitTestable());
+        await tester.tap(
+          find.byKey(const ValueKey('group-view-toggle')).hitTestable().last,
+        );
+        await harness.settle(tester);
+        expect(hidden, findsNothing);
+        await tester.binding.handlePopRoute();
+        await harness.settle(tester);
+        await tester.tap(card);
+        await harness.settle(tester);
+        if (category == 'series') {
+          expect(hidden, findsNothing);
+          await showGroupTimeline(tester, harness, timeline);
+        }
+        await waitFor(postTile(301).hitTestable());
+      },
+    );
+  }
+
+  testWidgets('received Safe terminal hint returns on the same fifth member', (
+    tester,
+  ) async {
+    final rules = StateProvider<Set<String>>((ref) => {});
+    final setup = await _mount(
+      tester,
+      safe: true,
+      receivedCollection: _ReceivedCollection.pool,
+      memberPageSize: 5,
+      galleryMemberCount: 7,
+      seriesMembers: [310, 311, 312, 313, 314, 302, 304],
+      memberRules: rules,
+      viewportSize: const Size(390, 844),
+    );
+    final harness = setup.harness;
+    final gate = Completer<void>();
+    setup.adapter
+      ..delayedPostId = 302
+      ..tailGate = gate;
+    setup.container.read(rules.notifier).state = {'blocked'};
+    await harness.settle(tester);
+    Navigator.of(tester.element(postTile(101).first)).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            const BookmarkGroupBrowserPage(groupId: _receivedRelatedGroupId),
+      ),
+    );
+    final card = find.byType(BookmarkPoolCard);
+    await harness.pumpUntilFound(tester, card);
+    await harness.settle(tester);
+    await tester.tap(card);
+    await harness.settle(tester);
+    final page = tester.widget<MediaGroupPage>(
+      find.byType(MediaGroupPage).first,
+    );
+    final reads = setup.adapter.memberReads;
+    Future<void> swipe(int direction) async {
+      await tester.dragFrom(
+        Offset(direction > 0 ? 320 : 70, 400),
+        Offset(-290.0 * direction, 0),
+      );
+      await harness.settle(tester);
+    }
+
+    Future<void> frame(int index, String name) async {
+      final id = 309 + index;
+      await tester.runAsync(
+        () => pumpUntil(
+          tester,
+          () => _decodedMember(id).evaluate().isNotEmpty,
+          reason: 'terminal member $id decoded',
+        ),
+      );
+      await harness.settle(tester);
+      await captureBlacklist(tester, _boundary, name);
+    }
+
+    double opacity() => tester
+        .widget<AnimatedOpacity>(
+          find.descendant(
+            of: find.byType(MediaGroupPageIndicator),
+            matching: find.byType(AnimatedOpacity),
+          ),
+        )
+        .opacity;
+    expect(find.text('1 / 5+'), findsOneWidget);
+    expect(reads.length, 1);
+    await _showChrome(tester, harness);
+    expect(_viewerRules, findsNothing);
+    await frame(1, 'terminal-first');
+    for (var i = 0; i < 3; i++) {
+      await swipe(1);
+    }
+    expect(find.text('4 / 5+'), findsOneWidget);
+    expect(setup.adapter.tailRequested.isCompleted, isTrue);
+    await frame(4, 'terminal-fourth');
+    await swipe(1);
+    expect(find.text('5 / 5+'), findsOneWidget);
+    await frame(5, 'terminal-pending');
+    final selected = page.checkpoint.memberKey;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(opacity(), 0);
+    gate.complete();
+    await harness.settle(tester);
+    expect(find.text('5 / 5'), findsOneWidget);
+    expect(page.checkpoint.memberKey, selected);
+    await frame(5, 'terminal-exact');
+    final settled = opacity();
+    await swipe(-1);
+    await swipe(-1);
+    expect(find.text('3 / 5'), findsOneWidget);
+    await frame(3, 'terminal-back');
+    expect(reads, [
+      [310, 311, 312, 313, 314],
+      [302, 304],
+    ]);
+    expect(
+      settled,
+      1,
+      reason: 'confirmation must be visible without another swipe',
+    );
+  });
+
+  for (final complete in [false, true]) {
+    testWidgets('Safe manifest proof complete=$complete', (tester) async {
+      final rules = StateProvider<Set<String>>((ref) => {});
+      final setup = await _mount(
+        tester,
+        safe: true,
+        seedReference: true,
+        memberPageSize: 2,
+        galleryMemberCount: complete ? 2 : 3,
+        seriesMembers: [302, 305],
+        memberRules: rules,
+        viewportSize: const Size(390, 844),
+      );
+      final harness = setup.harness;
+      await harness.settle(tester);
+      final browse = find.descendant(
+        of: find.byType(TimelineCountPopup),
+        matching: find.byType(Text),
+      );
+      TextStyle actual(Finder f) => tester
+          .widget<RichText>(
+            find.descendant(of: f, matching: find.byType(RichText)).first,
+          )
+          .text
+          .style!;
+      final reference = actual(browse);
+      if (complete) await captureBlacklist(tester, _boundary, 'browse');
+      await AppFlowDriver(tester: tester, harness: harness).openBookmarks();
+      final card = find.byType(BookmarkPoolCard);
+      await harness.pumpUntilFound(tester, card);
+      await harness.settle(tester);
+      await tester.tap(card);
+      await harness.settle(tester);
+      expect(find.text(complete ? '1 / 2' : '1 / 2+'), findsOneWidget);
+      await captureBlacklist(
+        tester,
+        _boundary,
+        complete ? 'exact' : 'lower-bound',
+      );
+      await showGroupTimeline(tester, harness, find.byType(PoolDetailContent));
+      await harness.settle(tester);
+      final count = find.text(complete ? '2 posts' : '2+ posts');
+      await harness.pumpUntilFound(tester, count);
+      await _waitForTile(tester, harness, 302);
+      await _waitForTile(tester, harness, 305);
+      await captureBlacklist(
+        tester,
+        _boundary,
+        complete ? 'timeline-exact' : 'timeline-lower-bound',
+      );
+      expect(
+        (actual(count).fontSize, actual(count).fontWeight),
+        (reference.fontSize, reference.fontWeight),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('group-view-toggle')).hitTestable().last,
+      );
+      await harness.settle(tester);
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      setup.container.read(rules.notifier).state = {'blocked'};
+      await harness.settle(tester);
+      await tester.tap(card);
+      await harness.settle(tester);
+      expect(
+        find.text('All Posts Are Hidden'),
+        complete ? findsOneWidget : findsNothing,
+      );
+      expect(find.text('Show Post'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+    });
+  }
+
+  testWidgets(
+    'indexed Safe Timeline received second duplicate survives order and Back',
+    (tester) async {
+      final rules = StateProvider<Set<String>>((ref) => {});
+      final setup = await _mount(
+        tester,
+        safe: true,
+        indexed: true,
+        receivedCollection: _ReceivedCollection.pool,
+        memberPageSize: 2,
+        galleryMemberCount: 5,
+        seriesMembers: [301, 302, 301, 304, 305],
+        memberRules: rules,
+        viewportSize: const Size(390, 844),
+      );
+      final harness = setup.harness;
+      setup.container.read(rules.notifier).state = {'blocked', 'extra'};
+      await harness.settle(tester);
+      Navigator.of(tester.element(postTile(101).first)).push(
+        MaterialPageRoute<void>(
+          builder: (_) =>
+              const BookmarkGroupBrowserPage(groupId: _receivedRelatedGroupId),
+        ),
+      );
+      final card = find.byType(BookmarkPoolCard);
+      await harness.pumpUntilFound(tester, card);
+      await harness.settle(tester);
+      final library = setup.container.read(bookmarkProvider).requireValue;
+      expect(library.localBookmarkIds, isEmpty);
+      await tester.tap(card);
+      await harness.settle(tester);
+      final entry = tester
+          .widget<MediaGroupPage>(find.byType(MediaGroupPage).first)
+          .entry;
+      final timeline = find.byType(PoolDetailContent);
+      await showGroupTimeline(tester, harness, timeline);
+      await harness.settle(tester);
+      PostGridController<Post> grid() => tester
+          .widget<PostGrid<Post>>(
+            find
+                .descendant(of: timeline, matching: find.byType(PostGrid<Post>))
+                .last,
+          )
+          .controller;
+      expect(grid().pageMode, PageMode.paginated);
+      Future<void> waitForGrid(int page) async {
+        for (var i = 0; i < 100; i++) {
+          if (grid().page == page &&
+              grid().items.isNotEmpty &&
+              !grid().refreshing &&
+              !grid().loadingMore) {
+            return;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        fail(
+          'indexed grid page=$page actual=${grid().page} rows=${grid().allItems.map((e) => e.id)} reads=${setup.adapter.memberReads} errors=${grid().errors.value}',
+        );
+      }
+
+      Finder control(IconData icon) => find
+          .descendant(
+            of: find.byType(PageSelector),
+            matching: find.byIcon(icon),
+          )
+          .hitTestable();
+      Future<void> next(int target) async {
+        final button = control(Icons.chevron_right);
+        expect(
+          tester
+              .widget<IconButton>(
+                find.ancestor(of: button, matching: find.byType(IconButton)),
+              )
+              .onPressed,
+          isNotNull,
+        );
+        await tester.tap(button);
+        await waitForGrid(target);
+        await harness.settle(tester);
+      }
+
+      await waitForGrid(1);
+      expect(grid().items.map((p) => p.id), [301]);
+      expect(grid().allItems.map((p) => p.id), [301, 302]);
+      await next(2);
+      expect(grid().items.map((p) => p.id), [301]);
+      expect(
+        setup.adapter.memberReads.expand((ids) => ids),
+        containsAll([301, 302, 304, 305]),
+      );
+      expect(
+        setup.adapter.requests.map((r) => r.uri.host),
+        everyElement('safebooru.donmai.us'),
+      );
+      await _waitForTile(tester, harness, 301);
+      final indexedCount = find.text('4 posts');
+      expect(indexedCount, findsOneWidget);
+      final style = tester
+          .widget<RichText>(
+            find.descendant(of: indexedCount, matching: find.byType(RichText)),
+          )
+          .text
+          .style!;
+      expect((style.fontSize, style.fontWeight), (14.0, FontWeight.w400));
+      final reads = setup.adapter.memberReads.length;
+      final indicator = find
+          .byKey(const ValueKey('timeline-blacklist-button'))
+          .hitTestable();
+      expect(grid().hiddenCount, 2);
+      expect(grid().tagCounts.value['blocked']?.length, 2);
+      expect(grid().tagCounts.value['extra']?.length, 1);
+      await captureBlacklist(tester, _boundary, 'received-index');
+      await tester.tap(indicator);
+      await harness.settle(tester);
+      await captureBlacklist(tester, _boundary, 'received-rules');
+      Future<void> tapRule(String action, int hidden) async {
+        await tester.tap(find.text(action).hitTestable().last);
+        await harness.settle(tester);
+        expect(grid().hiddenCount, hidden);
+        expect(grid().page, 2);
+        expect(grid().items.single.id, 301);
+      }
+
+      await tapRule('blocked', 1);
+      await tapRule('Pause All', 0);
+      await tapRule('Reset', 2);
+      await tester.tapAt(const Offset(20, 800));
+      await harness.settle(tester);
+      expect(setup.adapter.memberReads.length, reads);
+      await tester.tap(postTile(301).hitTestable().last);
+      await harness.settle(tester);
+      final checkpoint = setup.container
+          .read(groupReadingProvider(entry))
+          .checkpoint;
+      final key = checkpoint.memberKey;
+      expect(key, endsWith(':2'));
+      expect(find.text('2 / 2'), findsOneWidget);
+      await tester.runAsync(
+        () => pumpUntil(
+          tester,
+          () => _decodedMember(301).evaluate().isNotEmpty,
+          reason: 'received duplicate decoded',
+        ),
+      );
+      await harness.settle(tester);
+      await captureBlacklist(tester, _boundary, 'received-selected');
+      await _openViewerRules(tester, harness);
+      await tester.tap(find.text('Pause All').hitTestable().last);
+      await harness.settle(tester);
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      expect(find.text('3 / 4'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      expect(timeline, findsOneWidget);
+      await waitForGrid(2);
+      expect(grid().page, 2);
+      await next(3);
+      await _waitForTile(tester, harness, 305);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.ancestor(
+                of: control(Icons.chevron_right),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      await captureBlacklist(tester, _boundary, 'received-third');
+      await tester.tap(postTile(305).hitTestable().last);
+      await harness.settle(tester);
+      await tester.runAsync(
+        () => pumpUntil(
+          tester,
+          () => _decodedMember(305).evaluate().isNotEmpty,
+          reason: '305 after indexed Next',
+        ),
+      );
+      await harness.settle(tester);
+      expect(checkpoint.memberKey, endsWith(':4'));
+      expect(find.text('4 / 4'), findsOneWidget);
+      await captureBlacklist(tester, _boundary, 'received-tail');
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      expect(timeline, findsOneWidget);
+      await waitForGrid(3);
+      Future<void> enterPage(int target) async {
+        await tester.tap(control(Icons.more_horiz));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(PageSelector),
+            matching: find.byType(TextField),
+          ),
+          '$target',
+        );
+        await tester.testTextInput.receiveAction(TextInputAction.go);
+        await waitForGrid(target);
+        await harness.settle(tester);
+      }
+
+      await enterPage(2);
+      await enterPage(3);
+      expect(grid().items.single.id, 305);
+      await enterPage(2);
+      await _waitForTile(tester, harness, 301);
+      await tester.tap(postTile(301).hitTestable().last);
+      await harness.settle(tester);
+      expect(checkpoint.memberKey, key);
+      final sort = setup.container
+          .read(groupReadingProvider(entry).notifier)
+          .setOrder('latest');
+      await harness.settle(tester);
+      expect(
+        await harness.pumpUntilComplete(tester, sort),
+        GroupOrderResult.applied,
+      );
+      expect(checkpoint.memberKey, key);
+      expect(find.text('4 / 4'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      expect(timeline, findsOneWidget);
+      final after = setup.container.read(bookmarkProvider).requireValue;
+      expect(after.localBookmarkIds, isEmpty);
+      expect(after.records.single, library.records.single);
+      expect(after.mirrors, library.mirrors);
+      expect(checkpoint.memberKey, key);
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+    },
+  );
+
+  for (final long in [false, true]) {
+    testWidgets('Safebooru member projection long=$long', (tester) async {
+      final ids = long
+          ? [for (var i = 1000; i < 1583; i++) i]
+          : [301, 302, 301, 304, 305];
+      final rules = StateProvider<Set<String>>((ref) => {});
+      final media = <Uri>[];
+      final setup = await _mount(
+        tester,
+        safe: true,
+        seedReference: true,
+        memberPageSize: long ? 100 : 2,
+        galleryMemberCount: ids.length,
+        seriesMembers: ids,
+        memberRules: rules,
+        mediaRequests: media,
+        viewportSize: const Size(390, 844),
+      );
+      final harness = setup.harness;
+      setup.container.read(rules.notifier).state = {'blocked', 'extra'};
+      await harness.settle(tester);
+      await AppFlowDriver(tester: tester, harness: harness).openBookmarks();
+      final card = find.byType(BookmarkPoolCard);
+      await harness.pumpUntilFound(tester, card);
+      await harness.settle(tester);
+      await tester.tap(card);
+      await harness.settle(tester);
+      final page = tester.widget<MediaGroupPage>(
+        find.byType(MediaGroupPage).first,
+      );
+      MediaGroupState current() =>
+          setup.container.read(mediaGroupProvider(page.entry));
+      List<int> positions() =>
+          current().members!.members.map((m) => m.sourcePosition!).toList();
+      final reads = setup.adapter.memberReads;
+      expect(
+        setup.adapter.requests.map((r) => r.uri.host),
+        everyElement('safebooru.donmai.us'),
+      );
+      expect(find.text('All Posts Are Hidden'), findsNothing);
+      Future<void> decode(int id) async {
+        await tester.runAsync(
+          () => pumpUntil(
+            tester,
+            () => _decodedMember(id).evaluate().isNotEmpty,
+            reason: 'Safe pool member $id decoded',
+          ),
+        );
+        await harness.settle(tester);
+      }
+
+      void checkWarning() {
+        final warning = find.text(
+          'Some site-specific features are unavailable for this post.',
+        );
+        expect(warning, findsOneWidget);
+        expect(
+          tester.getRect(warning).top,
+          greaterThan(tester.getRect(_viewerRules).bottom),
+        );
+      }
+
+      if (long) {
+        expect(reads.map((r) => r.first), [1000, 1100, 1200]);
+        await tester.pump(const Duration(seconds: 3));
+        await harness.settle(tester);
+        expect(reads, hasLength(3));
+        expect(
+          media.where((u) => u.path.contains('-1') && u.path.length > 13),
+          isEmpty,
+        );
+        await captureBlacklist(tester, _boundary, 'bounded');
+        await tester.tapAt(const Offset(150, 250));
+        await harness.settle(tester);
+        await tester.tap(_viewerRules);
+        await harness.settle(tester);
+        expect(find.text('100'), findsWidgets);
+        await captureBlacklist(tester, _boundary, 'popup-hundred');
+        final hundred = _badgeSize(tester, '100', popup: true);
+        expect(find.text('blocked'), findsOneWidget);
+        expect(reads, hasLength(3));
+        await tester.binding.handlePopRoute();
+        await harness.settle(tester);
+        setup.adapter.failMembers = true;
+        await tester.tap(find.text('Load More'));
+        await harness.settle(tester);
+        expect(find.text('All Posts Are Hidden'), findsNothing);
+        setup.adapter.failMembers = false;
+        await tester.tap(find.text('Retry'));
+        await harness.settle(tester);
+        expect(positions().first, 300);
+        expect(find.text('1 / 100+'), findsOneWidget);
+        expect(reads.map((r) => r.first), [1000, 1100, 1200, 1300, 1300]);
+        await decode(1300);
+        await _showChrome(tester, harness);
+        checkWarning();
+        await captureBlacklist(tester, _boundary, 'partial');
+        expect(_badgeSize(tester, '100'), hundred);
+        await tester.binding.handlePopRoute();
+        await harness.settle(tester);
+        return;
+      }
+      expect(positions(), [0, 2]);
+      expect(current().rawMembers!.pageEnds, [2, 4, 5]);
+      expect(
+        media.where((u) => RegExp('-(302|304|305)').hasMatch(u.path)),
+        isEmpty,
+      );
+      await tester.dragFrom(const Offset(320, 400), const Offset(-290, 0));
+      await harness.settle(tester);
+      expect(find.text('2 / 2'), findsOneWidget);
+      await decode(301);
+
+      final key = page.checkpoint.memberKey;
+      expect(key, endsWith(':2'));
+      await _showChrome(tester, harness);
+      expect(
+        find.descendant(of: _viewerRules, matching: find.text('2')),
+        findsOneWidget,
+      );
+      await captureBlacklist(tester, _boundary, 'duplicate');
+      await _openViewerRules(tester, harness);
+      await captureBlacklist(tester, _boundary, 'overlap');
+      await tester.tap(find.text('Pause All').hitTestable().last);
+      await harness.settle(tester);
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      expect(positions(), [0, 1, 2, 4]);
+      expect(page.checkpoint.memberKey, key);
+      expect(find.text('3 / 4'), findsOneWidget);
+      expect(media.where((u) => u.path.contains('-304')), isEmpty);
+      await _showChrome(tester, harness);
+      await decode(301);
+      checkWarning();
+      await captureBlacklist(tester, _boundary, 'duplicate-paused');
+      expect(
+        find.bySemanticsLabel(
+          'Blacklist Rules, Temporary exceptions active. Open rules to reset.',
+        ),
+        findsOneWidget,
+      );
+      setup.container.read(rules.notifier).state = {
+        'blocked',
+        'extra',
+        'visible',
+      };
+      await harness.settle(tester);
+      expect(find.text('Hidden by Blacklist'), findsOneWidget);
+      expect(page.checkpoint.memberKey, key);
+      expect(
+        current()
+            .postAt(page.checkpoint.indexIn(current().members!.members)!)!
+            .id,
+        301,
+      );
+      final session = setup.container.read(blacklistSessionProvider.notifier);
+      session.pause(current().access!.key, ['blocked', 'extra'], true);
+      await harness.settle(tester);
+      expect(positions(), [1, 2, 4]);
+      for (final direction in [-1, 1]) {
+        await tester.dragFrom(
+          Offset(direction < 0 ? 320 : 70, 400),
+          Offset(direction * 290, 0),
+        );
+        await harness.settle(tester);
+        expect(find.text('Hidden by Blacklist'), findsNothing);
+        expect(positions(), [1, 4]);
+        expect(
+          page.checkpoint.memberKey,
+          endsWith(direction < 0 ? ':4' : ':1'),
+        );
+      }
+      final reader = setup.container.read(
+        groupReadingProvider(page.entry).notifier,
+      );
+      final sort = reader.setOrder('latest');
+      await harness.settle(tester);
+      expect(
+        await harness.pumpUntilComplete(tester, sort),
+        GroupOrderResult.applied,
+      );
+      expect(page.checkpoint.memberKey, endsWith(':1'));
+      expect(positions(), [4, 1]);
+      ids.setAll(0, [301, 301, 301, 304, 301]);
+      final refresh = setup.container
+          .read(groupMembersProvider(current().loadKey!).notifier)
+          .refresh();
+      await harness.settle(tester);
+      await refresh;
+      await harness.settle(tester);
+      expect(find.text('All Posts Are Hidden'), findsOneWidget);
+      expect(find.text('Show Post'), findsNothing);
+      expect(find.text('Rules (1)').hitTestable(), findsOneWidget);
+      await captureBlacklist(tester, _boundary, 'withdrawn-selection');
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+    });
+  }
+
+  testWidgets(
+    'a blocked Series cover and pages explain the rule without requesting hidden media',
+    (tester) async {
+      final mandatory = StateProvider<bool>((_) => false);
+      final rules = StateProvider<Set<String>>((ref) => {});
+      final media = <Uri>[];
+      final setup = await _mount(
+        tester,
+        seedReference: true,
+        verifiedCover: true,
+        galleryMemberCount: 14,
+        seriesMembers: [for (var i = 301; i <= 314; i++) i],
+        mandatoryRule: mandatory,
+        memberRules: rules,
+        mediaRequests: media,
+        viewportSize: const Size(390, 844),
+      );
+      final harness = setup.harness;
+      setup.container.read(rules.notifier).state = {'blocked'};
+      await harness.settle(tester);
+      await AppFlowDriver(tester: tester, harness: harness).openBookmarks();
+      final card = find.byType(BookmarkPoolCard);
+      await harness.pumpUntilFound(tester, card);
+      await harness.settle(tester);
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.byIcon(Symbols.visibility_off),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: card, matching: find.byType(BooruImage)),
+        findsNothing,
+      );
+      expect(
+        harness.booruBackend.requests.whereType<FakeBooruPostRequest>().where(
+          (r) => r.query.isNotEmpty,
+        ),
+        isEmpty,
+      );
+      Iterable<String> familyMedia() =>
+          media.map((uri) => uri.path).where((path) => path.contains('-3'));
+      expect(familyMedia(), isEmpty);
+      final config = harness.booruBackend.config;
+      final access = setup.container.read(
+        contentProfileAccessProvider(config.id),
+      )!;
+      final store = setup.container.read(blacklistSessionProvider.notifier);
+      await setup.container.read(
+        blacklistTagEntriesProvider(config.filter).future,
+      );
+      Future<void> checkCover(Finder host, String expected) async {
+        final image = find.descendant(
+          of: host,
+          matching: find.byType(BooruImage),
+        );
+        final icon = find.descendant(
+          of: host,
+          matching: find.byIcon(Symbols.visibility_off),
+        );
+        expect(icon, findsOneWidget);
+        final before = harness.booruBackend.requests.length;
+        store.pause(access.key, ['blocked'], true);
+        await harness.settle(tester);
+        expect(tester.widget<BooruImage>(image).imageUrl, contains(expected));
+        store.reset();
+        await harness.settle(tester);
+        expect(icon, findsOneWidget);
+        expect(image, findsNothing);
+        store.pause(access.key, ['blocked'], true);
+        await harness.settle(tester);
+        expect(image, findsOneWidget);
+        setup.container.read(mandatory.notifier).state = true;
+        await harness.settle(tester);
+        expect(image, findsNothing);
+        expect(icon, findsOneWidget);
+        expect(harness.booruBackend.requests, hasLength(before));
+        setup.container.read(mandatory.notifier).state = false;
+        await harness.settle(tester);
+      }
+
+      Navigator.of(tester.element(card)).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(body: PoolImage(pool: _pool())),
+        ),
+      );
+      await harness.settle(tester);
+      await checkCover(find.byType(PoolImage), 'thumb-120');
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      await checkCover(card, '301');
+      media.clear();
+      await tester.tap(card);
+      await harness.settle(tester);
+      expect(
+        setup.container.read(automaticMediaLoadingEnabledProvider),
+        isTrue,
+      );
+      expect(currentDetailPost(tester).id, 312);
+      expect(find.text('Hidden by Blacklist'), findsNothing);
+      final decoded = _decodedMember(312);
+      await tester.runAsync(
+        () => pumpUntil(
+          tester,
+          () => decoded.evaluate().isNotEmpty,
+          reason: 'visible member 312 decoded in its own media page',
+        ),
+      );
+      await harness.settle(tester);
+      expect(decoded, findsWidgets);
+      await _showChrome(tester, harness);
+      expect(find.text('Rules'), findsNothing);
+      expect(currentDetailPost(tester).id, 312);
+      expect(
+        find.descendant(of: _viewerRules, matching: find.text('11')),
+        findsOneWidget,
+      );
+      await captureBlacklist(tester, _boundary, 'visible-sibling');
+      final eleven = _badgeSize(tester, '11');
+      await tester.tap(_viewerRules);
+      await harness.settle(tester);
+      expect(find.text('blocked'), findsOneWidget);
+      await captureBlacklist(tester, _boundary, 'popup-eleven');
+      expect(eleven, _badgeSize(tester, '11', popup: true));
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      Navigator.of(tester.element(find.byType(MediaGroupPage).first)).push(
+        MaterialPageRoute<void>(builder: (_) => const DeveloperOptionsPage()),
+      );
+      await harness.settle(tester);
+      final toggle = find.text('Block automatic media loading');
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await harness.settle(tester);
+      expect(
+        setup.container.read(automaticMediaLoadingEnabledProvider),
+        isFalse,
+      );
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      expect(find.byType(BlockedMediaPlaceholder), findsOneWidget);
+      expect(find.text('Hidden by Blacklist'), findsNothing);
+      await setup.container
+          .read(developerOptionsNotifierProvider.notifier)
+          .setAutomaticMediaLoadingEnabled(true);
+      await harness.settle(tester);
+      await showGroupTimeline(tester, harness, find.byType(PoolDetailContent));
+      await harness.settle(tester);
+      Future<void> waitForTiles() async {
+        for (
+          var i = 0;
+          i < 80 && postTile(312).hitTestable().evaluate().isEmpty;
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await harness.settle(tester);
+      }
+
+      await waitForTiles();
+      for (final id in [312, 313, 314]) {
+        expect(postTile(id).hitTestable(), findsOneWidget);
+      }
+      await tester.tap(postTile(312).hitTestable());
+      await harness.settle(tester);
+      expect(currentDetailPost(tester).id, 312);
+      await tester.binding.handlePopRoute();
+      await harness.settle(tester);
+      await waitForTiles();
+      expect(postTile(312).hitTestable(), findsOneWidget);
+      expect(familyMedia(), isNotEmpty);
+      expect(familyMedia(), everyElement(matches(r'-(312|313|314)\.jpg$')));
+    },
+  );
 }
 
 DanbooruPool _pool({
@@ -3113,6 +4904,7 @@ _mount(
   bool realSearch = false,
   bool seedReference = false,
   bool seedRelated = false,
+  _ReceivedCollection? receivedCollection,
   bool emptyRelated = false,
   int relatedVisits = 8,
   bool seedMixedSequence = false,
@@ -3120,12 +4912,18 @@ _mount(
   int galleryMemberCount = 20,
   String galleryCategory = 'series',
   int? memberPageSize,
+  bool safe = false,
+  bool indexed = false,
   double? gridPadding,
   bool verifiedCover = false,
+  StateProvider<Set<String>>? memberRules,
+  StateProvider<bool>? mandatoryRule,
+  List<Uri>? mediaRequests,
   bool seedPosts = false,
   bool holdIndex = false,
   bool holdSeries = false,
   int seedPostCount = 3,
+  int? otherProfilePostId,
   Post Function(int)? seedPostBuilder,
   List<int>? seriesMembers,
   List<Map<String, Object?>>? seriesPools,
@@ -3134,7 +4932,35 @@ _mount(
   Completer<CollectionBookmark>? poolDraftGate,
   Completer<CollectionBookmark>? relatedDraftGate,
 }) async {
-  final backend = FakeBooruBackend();
+  final backend = FakeBooruBackend(
+    primaryUrl: safe
+        ? 'https://safebooru.donmai.us/'
+        : FakeBooruBackend.siteUrl,
+  );
+  final members = [
+    if (memberRules != null)
+      for (final id in seriesMembers!)
+        TestPost(
+          id: id,
+          origin: postOriginFromConfig(backend.config),
+          parentId: seedRelated && id != 10 ? 10 : null,
+          tags: {id < 312 ? 'blocked' : 'visible'},
+          thumbnailImageUrl: '${backend.config.url}thumb-$id.jpg',
+          sampleImageUrl: '${backend.config.url}sample-$id.jpg',
+          originalImageUrl: '${backend.config.url}original-$id.jpg',
+        ),
+  ];
+  if (members.isNotEmpty) {
+    for (var read = 0; read < 6; read++) {
+      final query = 'id:${seriesMembers!.join(',')}';
+      backend.enqueuePosts(
+        page: 1,
+        query: query,
+        posts: members,
+        hasMore: false,
+      );
+    }
+  }
   if (verifiedCover) {
     backend.posts[0] = TestPost(
       id: 101,
@@ -3156,11 +4982,13 @@ _mount(
           query: query,
           posts: emptyRelated
               ? []
+              : members.isNotEmpty
+              ? members
               : [
                   for (final id in ordered.take(60))
                     testRelatedPost(id, parent: id == 10 ? null : 10),
                 ],
-          hasMore: !emptyRelated,
+          hasMore: !emptyRelated && members.isEmpty,
         );
         backend.enqueuePosts(
           page: 2,
@@ -3293,7 +5121,86 @@ _mount(
       thumbnailImageUrl: '${backend.config.url}related-10.jpg',
     ),
   );
-  if (seedReference || seedRelated) {
+  if (receivedCollection != null) {
+    final id = (await posts.reserveIds(1)).single;
+    final record = switch (receivedCollection) {
+      _ReceivedCollection.gallery => ContentGroupBookmark(
+        id: id,
+        snapshot: StoredGroupSnapshot(
+          summary: ContentGroupSummary(
+            reference: const ContentReferenceCodec().parse(
+              engine: BooruType.nhentai,
+              site: Uri.parse('https://nhentai.net'),
+              kind: ContentKind.group,
+              sourceKey: 'gallery:10',
+            ),
+          ),
+        ),
+        createdAt: DateTime.utc(2026),
+        observedAt: DateTime.utc(2026),
+      ),
+      _ReceivedCollection.related => _nativeRelatedRecord(
+        config: backend.config,
+        id: id,
+        anchorId: 10,
+        order: RelatedPostsOrder.oldest,
+      ),
+      _ReceivedCollection.pool => collectionRecordForSave(
+        _summaryPoolDraft(backend.config),
+        id: id,
+      ),
+    };
+    final group = BookmarkGroup(
+      id: _receivedRelatedGroupId,
+      name: 'Received',
+      bookmarkIds: {id},
+      addedAt: {id: DateTime.utc(2026)},
+    );
+    final child = BookmarkGroup(
+      id: '550e8400-e29b-41d4-a716-446655440005',
+      name: 'Child',
+      parentGroupId: group.id,
+      bookmarkIds: const {},
+    );
+    final before = await posts.readMirrorState();
+    await posts.commitMirrorOrganization(
+      expected: before,
+      next: BookmarkMirrorState(
+        epoch: before.epoch + 1,
+        owners: {
+          for (final folder in [group, child])
+            folder.id: BookmarkMirrorOwner(
+              publisher: poolProfile,
+              source: folder == group ? poolGroupB : child.id,
+              parentSource: folder == group ? null : poolGroupB,
+              reading:
+                  SyncGroupSeenState.empty(
+                        SyncCollectionId(
+                          publisher: poolProfile,
+                          kind: 'bookmarks',
+                          source: folder == group ? poolGroupB : child.id,
+                        ),
+                      )
+                      .applyMembership(
+                        revision: 1,
+                        members: {
+                          if (folder == group) syncBookmarkMemberKey(record),
+                        },
+                      )
+                      .markSeen({
+                        if (folder == group) syncBookmarkMemberKey(record),
+                      })
+                      .toJson(),
+              revision: 1,
+              payloadDigest: 'a' * 64,
+              groupDigest: bookmarkMirrorGroupDigest(folder),
+            ),
+        },
+      ),
+      groups: [group, child],
+      records: [record],
+    );
+  } else if (seedReference || seedRelated) {
     await groups.writePoolBookmarks([
       if (seedRelated)
         RelatedCollectionBookmark(
@@ -3309,9 +5216,11 @@ _mount(
         ),
       if (seedReference)
         PoolBookmark.fromJson({
-          ...testPool()
-              .copyWith(origin: postOriginFromConfig(backend.config))
-              .toJson(),
+          ...testPool(
+            category: memberRules != null && galleryCategory == 'collection'
+                ? BookmarkedPoolCategory.collection
+                : BookmarkedPoolCategory.series,
+          ).copyWith(origin: postOriginFromConfig(backend.config)).toJson(),
           if (seedMixedSequence) ...{
             'createdAt': testPoolPost(102).createdAt
                 .add(const Duration(hours: 12))
@@ -3323,8 +5232,12 @@ _mount(
             },
           },
           if (verifiedCover) ...{
-            'cover': PoolBookmarkCover.fromPost(backend.posts.first).toJson(),
-            'coverUrl': backend.posts.first.thumbnailImageUrl,
+            'cover': PoolBookmarkCover.fromPost(
+              members.firstOrNull ?? backend.posts.first,
+            ).toJson(),
+            'coverUrl':
+                (members.firstOrNull ?? backend.posts.first).thumbnailImageUrl,
+            if (members.isNotEmpty) 'total': members.length,
             'coverPolicy': poolCoverPolicy(backend.config, {}),
           },
         }),
@@ -3353,7 +5266,13 @@ _mount(
           final post =
               (seedPostBuilder?.call(id) ??
                       (seedMixedSequence ? TestPost(id: id) : old.post))
-                  .copyWith(origin: postOriginFromConfig(backend.config));
+                  .copyWith(
+                    origin: postOriginFromConfig(
+                      id == otherProfilePostId
+                          ? backend.configB
+                          : backend.config,
+                    ),
+                  );
           return old.copyWith(
             post: post,
             snapshot: const StoredPostCodec().encode(
@@ -3388,13 +5307,21 @@ _mount(
     seriesPools: seriesPools,
   );
   final runtime = backend.createRuntime(
-    configs: [backend.config, backend.configB],
+    configs: [
+      backend.config,
+      backend.configB,
+      if (receivedCollection == _ReceivedCollection.gallery)
+        galleryAccess().config!,
+    ],
     initialConfig: initialOtherProfile ? backend.configB : backend.config,
     bookmarkRepository: posts,
     settingsRepository: settingsRepository,
   );
   final harness = await HeadlessAppHarness.mount(
     tester,
+    appWrapper: memberRules == null && !emptyRelated
+        ? null
+        : (app) => RepaintBoundary(key: _boundary, child: app),
     runtime: runtime,
     booruBackend: backend,
     phone: viewportSize == null
@@ -3411,6 +5338,13 @@ _mount(
           ),
     viewportSize: viewportSize,
     additionalOverrides: [
+      if (safe)
+        listingSettingsForAccessProvider.overrideWith(
+          (ref, access) => Settings.defaultSettings.listing.copyWith(
+            postsPerPage: memberPageSize,
+            pageMode: indexed ? PageMode.paginated : PageMode.infinite,
+          ),
+        ),
       if (memberPageSize != null)
         listingSettingsForAuthProvider.overrideWith(
           (ref, auth) => Settings.defaultSettings.listing.copyWith(
@@ -3423,6 +5357,7 @@ _mount(
         imageListingSettingsProvider.overrideWith(
           (ref) => Settings.defaultSettings.listing.copyWith(
             postsPerPage: memberPageSize,
+            pageMode: indexed ? PageMode.paginated : null,
             imageGridPadding: gridPadding,
             keepTimelineToolbarVisible: keepTimelineVisible,
           ),
@@ -3434,12 +5369,32 @@ _mount(
       booruGroupCapabilityProvider.overrideWith(
         (ref, type) => type == BooruType.danbooru
             ? createDanbooruGroupCapability(ref)
+            : type == BooruType.nhentai
+            ? createNhentaiGroupCapability(ref)
             : null,
       ),
       danbooruPostRepoProvider.overrideWith(
         (ref, config) => ref.read(postRepoProvider(config)),
       ),
-      deterministicImageDioOverride(),
+      deterministicImageDioOverride(
+        onRequest: mediaRequests?.add,
+        image: memberRules == null
+            ? null
+            : (uri) {
+                final id =
+                    int.tryParse(
+                      RegExp('-(3[0-9]{2})').firstMatch(uri.path)?.group(1) ??
+                          '',
+                    ) ??
+                    0;
+                return [lowerPng, targetPng, originalPng][id % 3];
+              },
+      ),
+      if (memberRules != null) ...[
+        defaultImageCacheManagerProvider.overrideWithValue(TestImageCache({})),
+        httpHeadersProvider.overrideWith((_, _) => const {}),
+        isDevEnvironmentProvider.overrideWithValue(true),
+      ],
       deterministicFaviconDioOverride(),
       dataMutationCoordinatorProvider.overrideWithValue(coordinator),
       bookmarkGroupRepoProvider.overrideWith((_) => Future.sync(() => groups)),
@@ -3455,8 +5410,46 @@ _mount(
         relatedBookmarkDraftProvider.overrideWith(
           (ref, request) => relatedDraftGate.future,
         ),
+      if (memberRules != null)
+        danbooruPoolCoverProvider.overrideWith(
+          (_, _) => PoolCover(
+            id: 120,
+            url: 'https://headless.booru.test/thumb-120.jpg',
+            aspectRatio: 1,
+            filterData: TestPost(
+              id: 120,
+              tags: const {'blocked'},
+            ).extractTagFilterData(),
+          ),
+        ),
+      if (safe)
+        blacklistTagEntriesProvider.overrideWith(
+          (ref, config) => {
+            for (final tag in ref.watch(memberRules!))
+              BlacklistedTagEntry(
+                tag: tag,
+                source: BlacklistSource.booruSpecific,
+              ),
+          },
+        ),
+      if (mandatoryRule != null)
+        blacklistTagEntriesProvider.overrideWith(
+          (ref, config) => {
+            const BlacklistedTagEntry(
+              tag: 'blocked',
+              source: BlacklistSource.booruSpecific,
+            ),
+            if (ref.watch(mandatoryRule))
+              const BlacklistedTagEntry(
+                tag: '  blocked  ',
+                source: BlacklistSource.mandatory,
+              ),
+          },
+        ),
       blacklistTagsProvider.overrideWith(
-        (_, _) => Future.sync(() => <String>{}),
+        (ref, _) => memberRules == null
+            ? Future.sync(() => <String>{})
+            : ref.watch(memberRules),
       ),
       poolBookmarkCapabilityProvider.overrideWith(
         (ref, _) => DanbooruPoolBookmarks(ref),
@@ -3603,6 +5596,8 @@ final class _SavedRelatedOrderNotifier extends BookmarkLibraryNotifier {
   @override
   FutureOr<BookmarkLibraryState> build() => library;
 
+  void replaceSnapshot(BookmarkLibraryState next) => state = AsyncData(next);
+
   @override
   Future<RelatedOrderCommitResult> commitRelatedOrder(
     int bookmarkId,
@@ -3652,6 +5647,8 @@ class _PoolAdapter implements HttpClientAdapter {
   Completer<void>? tailGate;
   Completer<void>? poolGate;
   var poolFailures = 0;
+  final memberReads = <List<int>>[];
+  var failMembers = false;
   var poolCancelled = false;
   @override
   Future<ResponseBody> fetch(
@@ -3660,6 +5657,45 @@ class _PoolAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add(options);
+    if (options.path == '/posts.json') {
+      final ids = (options.queryParameters['tags'] as String)
+          .substring(3)
+          .split(',')
+          .map(int.parse)
+          .toList();
+      memberReads.add(ids);
+      if (ids.contains(delayedPostId)) {
+        if (!tailRequested.isCompleted) tailRequested.complete();
+        await tailGate?.future;
+      }
+      if (failMembers) return ResponseBody.fromString('Unavailable', 503);
+      return ResponseBody.fromString(
+        jsonEncode([
+          for (final id in ids)
+            {
+              'id': id,
+              'rating': id == 304 || (id >= 1100 && id < 1300) ? 'q' : 'g',
+              'is_banned': false,
+              'is_deleted': false,
+              'file_ext': 'jpg',
+              'tag_string': id == 302
+                  ? 'blocked extra'
+                  : id == 305 || (id >= 1000 && id < 1100)
+                  ? 'blocked'
+                  : 'visible',
+              'image_width': 400,
+              'image_height': 400,
+              'file_url': 'https://headless.booru.test/original-$id.jpg',
+              'large_file_url': 'https://headless.booru.test/sample-$id.jpg',
+              'preview_file_url': 'https://headless.booru.test/thumb-$id.jpg',
+            },
+        ]),
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['application/json'],
+        },
+      );
+    }
     if (RegExp(r'^/pools/\d+\.json$').hasMatch(options.path)) {
       if (poolFailures > 0) {
         poolFailures--;

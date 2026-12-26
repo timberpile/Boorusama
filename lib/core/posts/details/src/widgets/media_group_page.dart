@@ -1,3 +1,6 @@
+import '../../../../blacklists/session.dart';
+import '../../../../blacklists/viewer_rules.dart';
+
 import '../../../../boorus/booru/types.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -68,12 +71,15 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
   PageController? _pages;
   var _visited = false;
   var _preparing = false;
+  static const _continuationLimit = 2;
   var _restoreBatches = 0;
+  Object? _continuationAnchor;
   PreloadManager? _preloader;
   final _directions = DirectionHistory();
   var _preloadScheduled = false;
   Object? _currentCoverKey;
   Object? _sequenceKey;
+  List<GroupMember> _previousMembers = const [];
   var _pagerIdentity = Object();
   ({GroupLoadKey key, int generation})? _reindex;
   Object? _completedCoverKey;
@@ -96,7 +102,10 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
     final checkpoint = widget.checkpoint;
     final previousMember =
         checkpoint.memberKey ?? oldMembers?.firstOrNull?.memberKey;
-    if (snapshot.members.firstOrNull?.memberKey != previousMember) {
+    final target = key.reference.sourceKey.startsWith('related:')
+        ? 0
+        : checkpoint.indexIn(snapshot.members) ?? 0;
+    if (snapshot.members.elementAtOrNull(target)?.memberKey != previousMember) {
       PostDetailsPageViewScope.of(context).synchronizeZoom(false);
     }
     final pages = _pages;
@@ -105,7 +114,7 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
       key: key,
       generation: snapshot.generation,
     );
-    if (snapshot.members.isNotEmpty) pages.jumpToPage(0);
+    if (snapshot.members.isNotEmpty) pages.jumpToPage(target);
     final reindex = _reindex;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_reindex == reindex) _reindex = null;
@@ -162,7 +171,12 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
           if (post == null ||
               ref
                       .read(
-                        contentPostVisibilityProvider((
+                        contentDisplayVisibilityProvider((
+                          disabled:
+                              ref
+                                  .read(blacklistSessionProvider)[access.key]
+                                  ?.forPost(access.key, post) ??
+                              const {},
                           access: access.key,
                           post: post,
                         )),
@@ -201,7 +215,8 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
         state.loadKey == null ||
         state.members?.next == null ||
         state.members?.nextPageError != null ||
-        _restoreBatches >= 128) {
+        state.members!.loadingMore ||
+        _restoreBatches >= _continuationLimit) {
       return;
     }
     _preparing = true;
@@ -254,7 +269,38 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
         final index = members == null
             ? null
             : widget.checkpoint.indexIn(members);
+        final anchor = (
+          state.loadKey,
+          state.members?.generation,
+          widget.checkpoint.memberKey,
+        );
+        if (_continuationAnchor != anchor) {
+          _continuationAnchor = anchor;
+          _restoreBatches = 0;
+        }
+        final manual =
+            state.members?.next != null &&
+            state.members?.nextPageError == null &&
+            !_preparing &&
+            !state.members!.loadingMore &&
+            _restoreBatches >= _continuationLimit;
+        Widget more() => TextButton(
+          onPressed: () => setState(() => _restoreBatches = 0),
+          child: Text(context.t.infinite_scroll.load_more),
+        );
         final loadFailed = state.failed || state.members?.nextPageError != null;
+        if (state.filteredEmpty) {
+          _preloader?.cancelAll();
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: outer.showAllUI,
+            child: ViewerBlacklist(
+              access: state.access!.key,
+              posts: state.rulePosts,
+              hidden: true,
+            ),
+          );
+        }
         final unavailable =
             loadFailed ||
             (members != null && state.members?.next == null && index == null);
@@ -319,7 +365,11 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
         );
         if (index == null || (state.details == null && !state.failed)) {
           _preloader?.cancelAll();
-          if (index == null && state.members?.next != null) _loadNext(state);
+          if (index == null &&
+              outerIndex == widget.index &&
+              state.members?.next != null) {
+            _loadNext(state);
+          }
           final connection = loadFailed
               ? ref.watch(currentConnectivityProvider).asData?.value
               : null;
@@ -332,7 +382,9 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
               behavior: HitTestBehavior.opaque,
               onTap: outer.showAllUI,
               child: Center(
-                child: unavailable
+                child: manual
+                    ? more()
+                    : unavailable
                     ? Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -352,8 +404,20 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
         }
         // The bounded occurrence checkpoint is the only reading-state owner.
         // PageStorage must not resurrect an evicted Work's previous Page.
-        final sequenceKey = (state.loadKey, state.members?.generation);
-        if (_sequenceKey != sequenceKey) {
+        // Filtering can move a retained member to a different page index.
+        final sequenceKey = (
+          state.loadKey,
+          state.members?.generation,
+        );
+        final currentKey = members![index].memberKey;
+        final previousIndex = identical(members, _previousMembers)
+            ? index
+            : _previousMembers.indexWhere(
+                (member) => member.memberKey == currentKey,
+              );
+        _previousMembers = members;
+        if (_sequenceKey != sequenceKey ||
+            (previousIndex >= 0 && previousIndex != index)) {
           _sequenceKey = sequenceKey;
           final reindex = _reindex;
           if (reindex == null ||
@@ -381,7 +445,9 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
             );
           }
         };
-        if (index >= members!.length - 2) _loadNext(state);
+        if (index >= members.length - 2 && outerIndex == widget.index) {
+          _loadNext(state);
+        }
         final config = state.access!.config!;
         final active =
             outerIndex == widget.index && NavigationActivity.of(context);
@@ -398,12 +464,28 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
         } else {
           _preloader?.cancelAll();
         }
+        final selectedVisible =
+            selectedPost != null &&
+            (ref
+                    .watch(
+                      sessionPostVisibilityProvider((
+                        access: state.access!.key,
+                        post: selectedPost,
+                      )),
+                    )
+                    .asData
+                    ?.value ??
+                false);
         final selectedMember = members[index];
-        final position =
-            widget.entry.contentReference.sourceKey.startsWith('work:')
-            ? selectedMember.sourcePosition ?? index
-            : index;
-        final total = state.members?.sourceTotal ?? members.length;
+        // The first recovered page does not emit onPageChanged. Capture it
+        // only after it becomes the active, resolved Single selection.
+        if (active &&
+            !widget.entry.contentReference.sourceKey.startsWith('work:') &&
+            state.postAt(index) != null &&
+            widget.checkpoint.memberKey == null) {
+          widget.checkpoint.select(selectedMember);
+        }
+        final total = members.length - (selectedVisible ? 0 : 1);
         return withCover(
           Stack(
             fit: StackFit.expand,
@@ -440,6 +522,9 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
                           .cancelOrder();
                       _directions.addDirection(selected, index);
                       widget.checkpoint.select(members[selected]);
+                      if (!selectedVisible) {
+                        ref.invalidate(mediaGroupProvider(widget.entry));
+                      }
                       // Keep matrices bounded; neighboring widgets retain their own.
                       while (widget.checkpoint.transforms.length > 16) {
                         widget.checkpoint.transforms.remove(
@@ -465,12 +550,28 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
                           ),
                         );
                       }
-                      return PostViewerOccurrence(
+                      if (pageIndex == index && !selectedVisible) {
+                        return GestureDetector(
+                          key: ValueKey(member.memberKey),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: outer.showAllUI,
+                          child: ViewerBlacklist(
+                            access: state.access!.key,
+                            selected: post,
+                            posts: state.rulePosts,
+                            hidden: true,
+                          ),
+                        );
+                      }
+                      final page = PostViewerOccurrence(
                         key: ValueKey(member.memberKey),
                         occurrence: member.memberKey,
                         checkpoints: widget.checkpoint.transforms,
                         child: _MediaPage(
-                          key: ValueKey((member.memberKey, state.access!.key)),
+                          key: ValueKey((
+                            member.memberKey,
+                            state.access!.key,
+                          )),
                           post: post,
                           controller: widget.controllerForPost(post),
                           onControllerReleased: widget.onControllerReleased,
@@ -487,20 +588,30 @@ class _MediaGroupPageState extends ConsumerState<MediaGroupPage> {
                           active: active && pageIndex == index,
                         ),
                       );
+                      return page;
                     },
                   ),
                 ),
               ),
               // The reading hint belongs to the media frame as pages slide.
-              if (active && selectedPost != null && total > 1)
+              if (active && selectedVisible && (total > 1 || state.incomplete))
                 Positioned.fill(
                   child: MediaGroupPageIndicator(
                     memberKey: selectedMember.memberKey,
-                    page: position + 1,
+                    page: index + 1,
+                    incomplete: state.incomplete,
                     total: total,
                     disableAnimation: ref
                         .watch(settingsProvider)
                         .reduceAnimations,
+                  ),
+                ),
+              if (manual && index == members.length - 1)
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: SafeArea(
+                    minimum: const EdgeInsets.only(bottom: 80),
+                    child: more(),
                   ),
                 ),
               if (state.members?.nextPageError != null &&

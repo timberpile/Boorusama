@@ -1,7 +1,59 @@
+import 'package:boorusama/core/posts/listing/src/widgets/blacklist_controls.dart';
+import 'package:boorusama/core/posts/details/src/widgets/group_bookmark_button.dart';
+import 'package:boorusama/core/posts/links/share_group_link_button.dart';
+import 'package:extended_image/src/image/raw_image.dart';
+import 'package:boorusama/core/http/client/providers.dart';
+import 'package:boorusama/core/images/providers.dart';
+
+import '../../posts/details/progressive_image_test_utils.dart'
+    show TestImageCache, pumpUntil;
+
+import 'package:boorusama/boorus/danbooru/posts/post/src/danbooru_post_codec.dart';
+import 'package:booru_clients/danbooru.dart' as danbooru_api;
+import 'package:boorusama/boorus/danbooru/posts/post/src/converter.dart'
+    show postDtoToPostNoMetadata;
+import 'package:boorusama/core/content/content_access_provider.dart';
+import 'package:boorusama/core/posts/details/src/widgets/post_details_page_view_scope.dart';
+import 'package:boorusama/core/posts/details/widgets.dart'
+    show PostDetailsPageScaffold;
+import 'package:foundation/foundation.dart' show IList;
+import 'package:boorusama/core/blacklists/src/types/blacklisted_tag.dart';
+import 'package:boorusama/core/posts/details/src/providers/media_group_provider.dart';
+import 'package:boorusama/core/posts/details/src/providers/group_reading_provider.dart';
+import 'package:boorusama/core/posts/details/src/widgets/media_group_page_indicator.dart';
+
+import '../../../support/fakes/memory_repositories.dart'
+    show MemoryPersistentCacheStore;
+
+import 'package:boorusama/boorus/danbooru/blacklist/providers.dart' as account;
+import 'package:boorusama/boorus/danbooru/danbooru.dart';
+import 'package:boorusama/boorus/danbooru/users/user/providers.dart';
+import 'package:boorusama/boorus/danbooru/users/user/src/types/user.dart';
+import 'package:boorusama/boorus/danbooru/users/user/src/types/user_level.dart';
+import 'package:boorusama/core/blacklists/providers.dart';
+import 'package:boorusama/core/bookmarks/src/types/pool_bookmark_cover.dart';
+import 'package:boorusama/core/bookmarks/src/services/bookmark_presentation_covers.dart';
+import 'package:boorusama/core/posts/details/src/types/post_presentation_fallback_reason.dart';
+
+import '../../bookmarks/pool_bookmark_test_utils.dart' show testRelatedPost;
+
+import 'package:boorusama/boorus/danbooru/posts/details/src/widgets/danbooru_related_posts_section.dart';
+import 'package:boorusama/core/bookmarks/src/types/legacy_group_bookmark.dart';
 import 'package:boorusama/core/backups/export_import/package/export_package_exception.dart';
 
 import 'dart:math';
 
+import 'package:boorusama/boorus/danbooru/danbooru_repository.dart';
+import 'package:boorusama/boorus/danbooru/posts/related/related_gallery.dart';
+import 'package:boorusama/core/posts/post/providers.dart';
+import 'package:boorusama/core/posts/listing/widgets.dart'
+    show PostGrid, SliverPostGridImageGridItem;
+
+import '../../../application/support/group_view_driver.dart';
+
+import 'package:boorusama/core/bookmarks/src/data/bookmark_collection_projection.dart';
+import 'package:boorusama/core/bookmarks/src/types/pool_bookmark.dart';
+import 'package:boorusama/core/posts/related/related_family.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_pool_card.dart';
 import 'package:boorusama/core/posts/details/src/types/viewer_entry.dart';
 import 'package:boorusama/core/posts/details/src/widgets/mixed_post_details_page.dart';
@@ -113,7 +165,9 @@ import 'package:hive_ce/hive.dart';
 
 import '../../../boorus/pixiv/works/work_test_fixtures.dart';
 
-void main() {
+void main() => registerMirrorTests();
+
+void registerMirrorTests({bool relatedOnly = false}) {
   late Directory directory;
   late BookmarkHiveRepository repository;
   late UnifiedBookmarkGroupRepository groups;
@@ -124,7 +178,8 @@ void main() {
   late DirectoryMiteMiteStorage shared;
   late SyncCatalogGate gate;
   final codec = BookmarkBackupCodec(
-    postDataCodec: (_) => const PixivPostCodec(),
+    postDataCodec: (_) =>
+        relatedOnly ? const DanbooruPostCodec() : const PixivPostCodec(),
   );
   const parent = '11111111-2222-4333-8444-555555555555';
   const child = '22222222-2222-4333-8444-555555555555';
@@ -140,7 +195,12 @@ void main() {
           id: id,
           name: id,
           bookmarkIds: records.map((record) => record.id).toList(),
-          addedAt: {for (final record in records) record.id: at},
+          addedAt: {
+            for (final record in records)
+              record.id: relatedOnly && record is PostBookmark
+                  ? record.createdAt
+                  : at,
+          },
         ),
       ],
     );
@@ -221,7 +281,8 @@ void main() {
       groupPayloadBox: await Hive.openBox<dynamic>('payloads'),
       metadataBox: metadata,
       coordinator: coordinator,
-      postDataCodec: (_) => const PixivPostCodec(),
+      postDataCodec: (_) =>
+          relatedOnly ? const DanbooruPostCodec() : const PixivPostCodec(),
     );
     final reader = await BookmarkStorageMigration(
       bookmarks: repository,
@@ -379,15 +440,19 @@ void main() {
     MiscDataStore preferences, {
     List<Override> additionalOverrides = const [],
     List<BooruConfig>? profiles,
+    bool loadMedia = false,
+    _ReaderProfiles? readerProfiles,
   }) async {
     final harness = await HeadlessAppHarness.mount(
       tester,
       viewportSize: const Size(320, 900),
       additionalOverrides: [
         booruConfigProvider.overrideWith(
-          () => BooruConfigNotifier(
-            initialConfigs: profiles ?? [workAccess().config!],
-          ),
+          () =>
+              readerProfiles ??
+              BooruConfigNotifier(
+                initialConfigs: profiles ?? [workAccess().config!],
+              ),
         ),
         booruGroupCapabilityProvider.overrideWith(
           (ref, type) => switch (type) {
@@ -396,7 +461,13 @@ void main() {
             _ => null,
           },
         ),
-        automaticMediaLoadingEnabledProvider.overrideWithValue(false),
+        automaticMediaLoadingEnabledProvider.overrideWithValue(loadMedia),
+        if (loadMedia) ...[
+          defaultImageCacheManagerProvider.overrideWithValue(
+            TestImageCache({}),
+          ),
+          httpHeadersProvider.overrideWith((ref, config) => const {}),
+        ],
         deterministicImageDioOverride(),
         deterministicFaviconDioOverride(),
         bookmarkRepoProvider.overrideWith((_) => Future.sync(() => repository)),
@@ -424,6 +495,1150 @@ void main() {
       () => find.byType(BookmarkLocalGroupCard).evaluate().isNotEmpty,
     );
     return harness;
+  }
+
+  if (relatedOnly) {
+    for (final scenario in [
+      'matching',
+      'anonymous',
+      'empty',
+      'excluded',
+      'denied',
+      'unknown count',
+      'legacy',
+      'unresolved',
+      'two profiles',
+      'account none',
+      'account cover',
+      'account all',
+      'account all mandatory',
+      'account all local',
+      'account all mixed',
+      'account all reload',
+      'account all urls',
+      'account late',
+      'account open',
+      'account open all',
+      'account open missing',
+      'account chosen',
+      'account overlap',
+      'account mandatory',
+    ]) {
+      final unresolved = scenario == 'unresolved';
+      final legacy = scenario == 'legacy' || unresolved;
+      final dual = scenario == 'two profiles';
+      final excluded = dual || scenario == 'excluded';
+      final matching =
+          !unresolved && scenario != 'anonymous' && scenario != 'empty';
+      final personal = scenario.startsWith('account');
+      final chosen = scenario == 'account chosen';
+      final lateRule = scenario == 'account late';
+      final mandatory =
+          scenario == 'account mandatory' ||
+          scenario == 'account overlap' ||
+          scenario == 'account all mandatory';
+      final whileOpen = scenario.startsWith('account open');
+      final hideAll =
+          scenario.startsWith('account all') || scenario == 'account open all';
+      final siblingOnly = personal && !hideAll && scenario != 'account none';
+      final available =
+          !hideAll &&
+          !dual &&
+          !{'empty', 'excluded', 'denied'}.contains(scenario);
+      testManagementWidgets('received Related, $scenario', (tester) async {
+        final site = unresolved
+            ? 'https://private.example'
+            : 'https://danbooru.donmai.us';
+        final blockedTag = mandatory ? 'loli' : 'cat';
+        final user = UserSelf(
+          id: 5,
+          name: 'fixture',
+          level: mandatory ? UserLevel.member : UserLevel.gold,
+          blacklistedTags: {
+            if (mandatory && hideAll) blockedTag,
+            if (hideAll)
+              'family'
+            else if (siblingOnly && scenario != 'account mandatory')
+              blockedTag,
+          },
+        );
+        final local = scenario == 'account all local';
+        final urls = scenario == 'account all urls';
+        final reload = scenario == 'account all reload';
+        final loadingPolicy = StateProvider((ref) => false);
+        final mixed = scenario == 'account all mixed' || urls || reload;
+        Map<String, dynamic> familyRow(int id) => {
+          'id': id,
+          if (id == 900000002) 'parent_id': 900000001,
+          if (id == 900000003) 'parent_id': 900000002,
+          'rating': 'g',
+          'is_deleted': false,
+          'is_banned': false,
+          'tag_string': id == 900000001
+              ? '$blockedTag family'
+              : id > 900000003
+              ? 'safe'
+              : 'family',
+          'file_ext': 'jpg',
+          'image_width': 100,
+          'image_height': 100,
+          'file_url': 'https://cdn.donmai.us/original/$id.jpg',
+          'large_file_url': 'https://cdn.donmai.us/sample/$id.jpg',
+          'preview_file_url': 'https://cdn.donmai.us/preview/$id.jpg',
+        };
+        PostBookmark separate(int id, int offset) {
+          final post =
+              postDtoToPostNoMetadata(
+                danbooru_api.PostDto.fromJson(familyRow(id)),
+              ).copyWith(
+                origin: PostOrigin.fromSource(
+                  booruType: BooruType.danbooru,
+                  booruId: BooruType.danbooru.id,
+                  source: site,
+                ),
+              );
+          final date = at.add(Duration(seconds: offset));
+          return PostBookmark.fromSnapshot(
+            id: id,
+            createdAt: date,
+            updatedAt: date,
+            snapshot: const StoredPostCodec().encode(
+              post,
+              dataCodec: const DanbooruPostCodec(),
+            ),
+            post: post,
+            postId: id,
+            sourceUrl: site,
+          );
+        }
+
+        final pending = Completer<UserSelf>();
+        final choiceStore = MemoryPersistentCacheStore();
+        final parentCover = personal && !lateRule
+            ? PoolBookmarkCover(
+                postId: 900000001,
+                thumbnail: 'https://cdn.donmai.us/preview/900000001.jpg',
+                sample: 'https://cdn.donmai.us/sample/900000001.jpg',
+                original: 'https://cdn.donmai.us/original/900000001.jpg',
+                variants: const {},
+                visibility: GroupCoverVisibility(
+                  tags: {blockedTag, 'family'},
+                  rating: 'general',
+                  deleted: false,
+                  banned: false,
+                ),
+              )
+            : null;
+        final preferences = _Store();
+        late MiteMiteService service;
+        late String root;
+        late Map<String, Object?> stored;
+        await tester.runAsync(() async {
+          final family = RelatedFamilyReference(
+            origin: PostOrigin.fromSource(
+              booruType: BooruType.danbooru,
+              booruId: BooruType.danbooru.id,
+              source: site,
+              profileIdHint: '11111111-1111-4111-8111-111111111111',
+            ),
+            anchorId: 900000001,
+          );
+          final record = collectionRecordForSave(
+            RelatedCollectionBookmark(
+              family: family,
+              localId: parent,
+              sourceSite: legacy ? null : Uri.parse(site),
+              createdAt: at,
+              observedAt: at,
+              groupIds: const {parent},
+              cover: chosen ? null : parentCover,
+              total: scenario == 'unknown count' ? null : 2,
+            ),
+            id: 0,
+          );
+          final kind = legacy
+              ? isA<LegacyRelatedGroupBookmark>()
+              : isA<RelatedBookmark>();
+          expect(record, kind);
+          await engine.receive(
+            ticket: await advertise(
+              await publish(parent, [
+                if (mixed) separate(900000004, 1),
+                record,
+                if (mixed) ...[
+                  separate(900000001, -1),
+                  separate(900000002, -2),
+                  separate(900000005, -3),
+                ],
+              ]),
+              await publish(child, []),
+              siblings: true,
+            ),
+            publisherKey: identity.publicKey,
+            directRoots: {parent},
+          );
+          stored = codec.records.encodeForTransfer(
+            (await repository.readAll()).singleWhere((r) => r is! PostBookmark),
+          );
+          root = (await repository.readMirrorState()).localIdFor(
+            identity.id,
+            parent,
+          )!;
+          if (chosen) {
+            final state = await library.load();
+            await BookmarkPresentationCovers(choiceStore).remember(
+              bookmarkPresentationCoverKey(state, state.pools.single),
+              parentCover!,
+              current: () => true,
+            );
+          }
+          service = MiteMiteService(
+            preferences: preferences,
+            store: repository,
+            groups: groups,
+            fs: const IoFileSystem(),
+            codec: codec,
+            storageFor: (_) async => throw StateError('No live storage reads'),
+            identity: await SyncSigningIdentity.create(),
+            mutations: repository.coordinator,
+          );
+        });
+        addTearDown(service.dispose);
+        final postLookups = <String>[];
+        final requests = <Uri>[];
+        final dio = Dio(BaseOptions(baseUrl: site))
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (options, handler) {
+                if (options.uri.queryParameters['tags']?.contains('parent:') ??
+                    false) {
+                  requests.add(options.uri);
+                }
+                final tags = options.queryParameters['tags'].toString().split(
+                  ' ',
+                );
+                if (scenario == 'denied') {
+                  handler.reject(
+                    DioException.badResponse(
+                      statusCode: 403,
+                      requestOptions: options,
+                      response: Response<dynamic>(
+                        requestOptions: options,
+                        statusCode: 403,
+                      ),
+                    ),
+                  );
+                  return;
+                }
+                final visible =
+                    scenario != 'empty' &&
+                    tags.contains('parent:900000001') &&
+                    !tags.contains('-cat');
+                if (options.path.startsWith('/posts/')) {
+                  postLookups.add(options.path);
+                }
+                final data = switch (options.path) {
+                  '/posts/900000004.json' => familyRow(900000004),
+                  '/posts/900000005.json' => familyRow(900000005),
+                  '/post_votes.json' || '/favorites.json' => [],
+                  '/posts.json' => [
+                    for (final id
+                        in visible
+                            ? [900000001, 900000002, if (!personal) 900000003]
+                            : <int>[])
+                      familyRow(id),
+                  ],
+                  '/counts/posts.json' =>
+                    scenario == 'unknown count'
+                        ? {}
+                        : {
+                            'counts': {'posts': visible ? 2 : 0},
+                          },
+                  _ => null,
+                };
+                handler.resolve(
+                  Response<dynamic>(
+                    requestOptions: options,
+                    statusCode: data == null ? 404 : 200,
+                    data: data,
+                  ),
+                );
+              },
+            ),
+          );
+        addTearDown(() => dio.close(force: true));
+        final first = BooruConfig.fromJson({
+          ...BooruConfig.empty.toJson(),
+          'id': '22222222-2222-4222-8222-222222222222',
+          'booruId': BooruType.danbooru.id,
+          'booruIdHint': BooruType.danbooru.id,
+          if (personal) 'login': 'offline-test',
+          if (personal) 'apiKey': 'offline-fixture',
+          if (excluded) 'alwaysIncludeTags': '["-cat"]',
+          'url': matching ? site : 'https://safebooru.donmai.us',
+        });
+        final second = BooruConfig.fromJson({
+          ...first.toJson(),
+          'id': '33333333-3333-4333-8333-333333333333',
+          'alwaysIncludeTags': null,
+        });
+        final readers = reload
+            ? _ReaderProfiles(initialConfigs: [first])
+            : null;
+        final harness = await bookmarkHome(
+          tester,
+          service,
+          preferences,
+          readerProfiles: readers,
+          profiles: [first, if (dual) second],
+          loadMedia: hideAll,
+          additionalOverrides: [
+            if (reload)
+              contentEffectivePolicyProvider.overrideWith(
+                (ref, id) => ref.watch(loadingPolicy)
+                    ? const AsyncLoading<String>()
+                    : const AsyncData('same policy'),
+              ),
+            if (dual || personal)
+              initialSettingsBooruConfigProvider.overrideWithValue(
+                dual ? second : first,
+              ),
+            if (local)
+              globalBlacklistedTagsProvider.overrideWith(_LocalFamilyRule.new),
+            if (chosen)
+              bookmarkPresentationCoversProvider.overrideWithValue(
+                BookmarkPresentationCovers(choiceStore),
+              ),
+            if (personal) ...[
+              blacklistTagsRefRepoProvider.overrideWith(
+                (ref, auth) => const account.DanbooruBlacklistTagRepository(),
+              ),
+              danbooruProvider.overrideWithValue(
+                Danbooru(
+                  config: DanbooruParser().parse().config,
+                  sites: [
+                    (
+                      url: '$site/',
+                      aiTagSupport: null,
+                      censoredTagsBanned: mandatory,
+                    ),
+                  ],
+                ),
+              ),
+              danbooruCurrentUserProvider.overrideWith(
+                (ref, auth) =>
+                    lateRule || whileOpen || mixed ? pending.future : user,
+              ),
+            ],
+            originAwarePostRepoProvider.overrideWith(
+              (ref, config) => OriginAwarePostRepository.fromConfig(
+                delegate: DanbooruRepository(ref: ref).post(config.search),
+                config: config,
+              ),
+            ),
+            danbooruDioProvider.overrideWith((_, auth) {
+              expect(auth.anonymousReadScope == null, matching);
+              expect(Uri.parse(auth.url).host, 'danbooru.donmai.us');
+              return dio;
+            }),
+          ],
+        );
+        final card = find.byKey(ValueKey(('bookmark-card', root)));
+        await tester.ensureVisible(card);
+        await tester.tap(card);
+        Future<void> checkStored() async {
+          List<Bookmark>? snapshot;
+          final read = repository.readAll().then((rows) => snapshot = rows);
+          await pumpIO(tester, () => snapshot != null, settle: false);
+          final records = await read;
+          expect(
+            records.singleWhere((r) => r is! PostBookmark),
+            legacy ? isA<LegacyRelatedGroupBookmark>() : isA<RelatedBookmark>(),
+          );
+          expect(records, hasLength(mixed ? 5 : 1));
+          if (mixed) {
+            BookmarkLibraryState? latest;
+            final loading = library.load().then((state) => latest = state);
+            await pumpIO(tester, () => latest != null, settle: false);
+            final unseen = syncBookmarkUnseenMembers(await loading, root);
+            for (final savedPost in records.whereType<PostBookmark>()) {
+              if (savedPost.postId == 900000001 ||
+                  savedPost.postId == 900000002) {
+                expect(unseen, contains(syncBookmarkMemberKey(savedPost)));
+              }
+            }
+          }
+          expect(
+            codec.records.encodeForTransfer(
+              records.singleWhere((r) => r is! PostBookmark),
+            ),
+            stored,
+          );
+        }
+
+        if (unresolved) {
+          await harness.settle(tester);
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(BookmarkGroupBrowserPage).last),
+            listen: false,
+          );
+          final state = container.read(bookmarkProvider).requireValue;
+          final availability = container.read(
+            bookmarkProfileAvailabilityProvider,
+          )!;
+          expect(
+            availability.unavailableReasons[state.pools.single.bookmarkId],
+            PostPresentationFallbackReason.missingProfile,
+          );
+          expect(find.byType(BookmarkPoolCard), findsNothing);
+          expect(requests, isEmpty);
+          await checkStored();
+          return;
+        }
+        final saved = find.byType(BookmarkPoolCard);
+        await pumpIO(tester, () => saved.evaluate().isNotEmpty);
+        await harness.settle(tester);
+        final context = tester.element(saved);
+        expect(MediaQuery.textScalerOf(context).scale(16), 16);
+        expect(Localizations.localeOf(context).languageCode, 'en');
+        final pool = tester.widget<BookmarkPoolCard>(saved).pool;
+        expect(pool.origin.profileIdHint, isNull);
+        expect(pool.family?.anchorId, 900000001);
+        expect(pool.total, scenario == 'unknown count' ? null : 2);
+        expect(pool.groupIds, {root});
+        final container = ProviderScope.containerOf(context, listen: false);
+        final choices = container.read(bookmarkPresentationCoversProvider);
+        final key = bookmarkPresentationCoverKey(
+          container.read(bookmarkProvider).requireValue,
+          pool,
+        );
+        if (whileOpen) {
+          await tester.tap(saved);
+          await harness.settle(tester);
+          final gallery = find.byType(RelatedGallery);
+          await showGroupTimeline(tester, harness, gallery);
+          final entry = tester.widget<RelatedGallery>(gallery).entry;
+          final parentTile = find.byWidgetPredicate(
+            (w) => w is SliverPostGridImageGridItem && w.post.id == 900000001,
+          );
+          await tester.tap(parentTile.hitTestable());
+          await harness.settle(tester);
+          final reading = container.read(groupReadingProvider(entry));
+          expect(reading.checkpoint.memberKey, 'post:id:900000001');
+          Finder post(int id) => find.byWidgetPredicate(
+            (w) => w is PostDetailsItem<Post> && w.post?.id == id,
+          );
+          expect(post(900000001).hitTestable(), findsOneWidget);
+          final missing = scenario == 'account open missing';
+          if (missing) reading.checkpoint.memberKey = 'post:id:99999';
+          requests.clear();
+          pending.complete(user);
+          await harness.settle(tester);
+          expect(
+            container.read(blacklistTagsProvider(first.filter)).requireValue,
+            user.blacklistedTags,
+          );
+          expect(
+            reading.checkpoint.memberKey,
+            missing ? 'post:id:99999' : 'post:id:900000001',
+          );
+          expect(post(900000002).hitTestable(), findsNothing);
+          expect(gallery, findsNothing);
+          expect(
+            find.text('Hidden by Blacklist'),
+            missing ? findsNothing : findsOneWidget,
+          );
+          expect(
+            find.text('Show Post'),
+            missing ? findsNothing : findsOneWidget,
+          );
+          await tester.binding.handlePopRoute();
+          await harness.pumpUntilFound(tester, find.byType(RelatedGallery));
+          final grid = tester.widget<PostGrid<Post>>(
+            find
+                .descendant(
+                  of: find.byType(RelatedGallery),
+                  matching: find.byType(PostGrid<Post>),
+                )
+                .last,
+          );
+          await pumpIO(
+            tester,
+            () => grid.controller.hasBlacklist.value,
+            settle: false,
+          );
+          await harness.settle(tester);
+          expect(grid.controller.items.map((p) => p.id), [
+            if (!hideAll) 900000002,
+          ]);
+          expect(
+            requests
+                .where((u) => u.path == '/posts.json')
+                .map((u) => u.queryParameters['page']),
+            everyElement('1'),
+          );
+          await checkStored();
+          return;
+        }
+        if (lateRule) {
+          expect(choices.selected(key)?.postId, 900000001);
+          pending.complete(user);
+          await harness.settle(tester);
+        }
+        if (personal && !mixed) {
+          expect(
+            container.read(blacklistTagsProvider(first.filter)).requireValue,
+            {
+              ...user.blacklistedTags,
+              if (local) 'cat',
+              if (mandatory) ...['loli', 'shota'],
+            },
+          );
+        }
+        // Card discovery runs before opening either gallery. Neither viewer
+        // can supply the fresh receiver with the publisher's cached media.
+        final cover = find
+            .descendant(of: saved, matching: find.byType(BooruImage))
+            .evaluate()
+            .length;
+
+        if (personal && !mixed) {
+          expect(pool.cover?.postId, chosen ? null : parentCover?.postId);
+          final lookups = requests.where((u) => u.path == '/posts.json');
+          if (!lateRule) {
+            expect(lookups, isEmpty);
+          } else {
+            expect(lookups, hasLength(1));
+            for (final request in lookups) {
+              expect(request.queryParameters, containsPair('limit', '40'));
+              expect(request.queryParameters, containsPair('page', '1'));
+              expect(
+                request.queryParameters['tags'],
+                'parent:900000001 order:id_asc',
+              );
+            }
+          }
+        }
+        if (urls) {
+          await harness.pumpUntilComplete(
+            tester,
+            container
+                .read(settingsNotifierProvider.notifier)
+                .updateWith(
+                  (s) => s.copyWith(
+                    bookmarkFilterType: BookmarkFilterType.hideAll,
+                  ),
+                ),
+          );
+        }
+        Finder visibleTile(int id) => find
+            .byWidgetPredicate(
+              (w) => w is SliverPostGridImageGridItem && w.post.id == id,
+            )
+            .hitTestable();
+        Future<void> toggle(String label) async {
+          await tester.tap(
+            find
+                .byKey(const ValueKey('timeline-blacklist-button'))
+                .hitTestable(),
+          );
+          await harness.settle(tester);
+          await tester.tap(find.text(label).hitTestable().last);
+          await harness.settle(tester);
+          await tester.tapAt(const Offset(20, 800));
+          await harness.settle(tester);
+        }
+
+        Future<void> decoded(Finder parent) async {
+          final images = find.descendant(
+            of: parent,
+            matching: find.byType(ExtendedRawImage),
+          );
+          await tester.runAsync(
+            () => pumpUntil(
+              tester,
+              () => tester
+                  .widgetList<ExtendedRawImage>(images)
+                  .any((image) => image.image != null),
+              reason: 'decoded visible media',
+            ),
+          );
+        }
+
+        if (dual || personal && !mixed) {
+          if (dual) {
+            expect(cover, 0);
+            expect(requests.first.queryParameters['tags'], contains('-cat'));
+          }
+          // Exercise the real child Post section and View All action with the
+          // same site, profile and rules. Only the two-profile control differs.
+          final childPost = testRelatedPost(900000002, parent: 900000001);
+          final route = MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: CustomScrollView(
+                slivers: [
+                  DanbooruRelatedPostsSection(
+                    currentPost: childPost,
+                    posts: [testRelatedPost(900000001, hasChildren: true)],
+                  ),
+                ],
+              ),
+            ),
+          );
+          Navigator.of(context).push(route);
+          await harness.settle(tester);
+          requests.clear();
+          await tester.tap(find.byType(ListTile).hitTestable().last);
+          await harness.settle(tester);
+          final direct = find.byType(RelatedGallery);
+          await showGroupTimeline(tester, harness, direct);
+          final directEntry = tester.widget<RelatedGallery>(direct).entry;
+          expect(directEntry.source!.config.id, dual ? second.id : first.id);
+          expect(directEntry.contentReference.sourceKey, 'related:900000001');
+          final directGrid = tester.widget<PostGrid<Post>>(
+            find
+                .descendant(of: direct, matching: find.byType(PostGrid<Post>))
+                .last,
+          );
+          if (personal && scenario != 'account none') {
+            await pumpIO(
+              tester,
+              () => directGrid.controller.hasBlacklist.value,
+              settle: false,
+            );
+          }
+          await harness.settle(tester);
+          expect(directGrid.controller.items.map((p) => p.id), [
+            if (!siblingOnly && !hideAll) 900000001,
+            if (!hideAll) 900000002,
+          ]);
+          if (scenario == 'account all') {
+            expect(find.text('No data available'), findsNothing);
+            await toggle('family');
+            await decoded(visibleTile(900000001));
+            await decoded(visibleTile(900000002));
+            // This branch exercises a fully hidden family without a selection.
+            await toggle('family');
+          }
+          expect(
+            requests.first.queryParameters['tags'],
+            'parent:900000001 order:id_asc',
+          );
+          await tester.binding.handlePopRoute();
+          await harness.settle(tester);
+          await tester.binding.handlePopRoute();
+          await harness.settle(tester);
+          requests.clear();
+        }
+        await tester.tap(saved);
+        await harness.settle(tester);
+        final viewer = tester.widget<MixedPostDetailsPage>(
+          find.byType(MixedPostDetailsPage),
+        );
+        final entry = viewer.entries![viewer.initialIndex] as GroupViewerEntry;
+        expect(entry.contentReference.sourceKey, 'related:900000001');
+        expect(entry.source?.publicOrigin != null, !matching);
+        if (matching) expect(entry.source!.config.id, first.id);
+        final member = find.byWidgetPredicate(
+          (w) =>
+              w is PostDetailsItem<Post> &&
+              w.post?.id == (siblingOnly ? 900000002 : 900000001),
+        );
+        if (mixed) {
+          expect(
+            viewer.entries!.whereType<PostViewerEntry>().map((e) => e.post.id),
+            containsAll([900000001, 900000002, 900000004, 900000005]),
+          );
+          pending.complete(user);
+          await harness.settle(tester);
+        }
+        if (hideAll) {
+          expect(find.byType(RelatedGallery), findsNothing);
+          expect(
+            find.text(mixed ? 'Hidden by Blacklist' : 'All Posts Are Hidden'),
+            findsOneWidget,
+          );
+          expect(find.text('Retry'), findsNothing);
+        }
+        final opened = member.hitTestable().evaluate().isNotEmpty;
+        if (personal) {
+          expect(
+            container.read(mediaGroupProvider(entry)).members?.sourceTotal,
+            2,
+          );
+          expect(
+            find.byType(MediaGroupPageIndicator),
+            siblingOnly || hideAll ? findsNothing : findsOneWidget,
+          );
+        }
+        if (siblingOnly || hideAll) {
+          expect(
+            find.byWidgetPredicate(
+              (w) => w is PostDetailsItem<Post> && w.post?.id == 900000001,
+            ),
+            findsNothing,
+          );
+        }
+        final gallery = find.byType(RelatedGallery);
+        await showGroupTimeline(tester, harness, gallery);
+        await harness.settle(tester);
+        if (scenario == 'account all') {
+          await tester.tap(
+            find.byKey(const ValueKey('group-view-toggle')).hitTestable(),
+          );
+          await tester.pump();
+          expect(
+            container.read(groupReadingProvider(entry)).layout.name,
+            'mediaPager',
+          );
+          await harness.settle(tester);
+          expect(gallery, findsNothing);
+          expect(find.text('All Posts Are Hidden'), findsOneWidget);
+          expect(find.byType(PostDetailsItem<Post>), findsNothing);
+          expect(find.byType(GroupLinkShareButton), findsWidgets);
+          final actions = tester.widgetList<GroupScopedBookmarkButton>(
+            find.byType(GroupScopedBookmarkButton),
+          );
+          expect(actions, isNotEmpty);
+          expect(actions.every((button) => button.post == null), isTrue);
+          await showGroupTimeline(tester, harness, gallery);
+        }
+        final grid = tester.widget<PostGrid<Post>>(
+          find
+              .descendant(of: gallery, matching: find.byType(PostGrid<Post>))
+              .last,
+        );
+        // Match counting uses an isolate and can outlive the route animation.
+        if (personal && scenario != 'account none') {
+          await pumpIO(
+            tester,
+            () => grid.controller.hasBlacklist.value,
+            settle: false,
+          );
+        }
+        await harness.settle(tester);
+        final ids = grid.controller.items.map((post) => post.id).toList();
+        expect(requests, isNotEmpty);
+        if (personal) {
+          expect(grid.controller.allItems.map((post) => post.id), [
+            900000001,
+            900000002,
+          ]);
+          expect(grid.controller.hasBlacklist.value, hideAll || siblingOnly);
+          if (hideAll) {
+            expect(grid.controller.tagCounts.value['family'], hasLength(2));
+          }
+        } else if (!available) {
+          expect(grid.controller.allItems, isEmpty);
+          expect(grid.controller.hasBlacklist.value, isFalse);
+        }
+        for (final request in requests.where((u) => u.path == '/posts.json')) {
+          final tags = request.queryParameters['tags']!.split(' ');
+          expect(tags, contains('parent:900000001'));
+          expect(tags.contains('-cat'), excluded);
+        }
+        if (hideAll) {
+          if (!mixed) expect(cover, 0);
+          expect(opened, false);
+          expect(find.text('Related family unavailable'), findsNothing);
+          expect(find.text('Retry'), findsNothing);
+          expect(ids, isEmpty);
+          await toggle(mandatory ? 'Pause All' : 'family');
+          expect(grid.controller.activeFilters.value['family'], isFalse);
+          if (urls) {
+            expect(grid.controller.items, isEmpty);
+            expect(find.text('Related family unavailable'), findsNothing);
+            expect(find.text('Retry'), findsNothing);
+            await toggle('family');
+            await checkStored();
+            return;
+          }
+          if (mandatory) {
+            expect(grid.controller.activeFilters.value['loli'], isTrue);
+          }
+          if (local) expect(grid.controller.activeFilters.value['cat'], isTrue);
+          expect(grid.controller.items.map((post) => post.id), [
+            if (!mandatory && !local) 900000001,
+            900000002,
+          ]);
+          expect(
+            visibleTile(900000001),
+            mandatory || local ? findsNothing : findsOneWidget,
+          );
+          if (!mandatory && !local) await decoded(visibleTile(900000001));
+          await decoded(visibleTile(900000002));
+          if (scenario == 'account all') {
+            final reads = requests.length;
+            await tester.dragFrom(
+              const Offset(130, 365),
+              const Offset(0, 420),
+            );
+            await harness.settle(tester);
+            await pumpIO(
+              tester,
+              () => requests.length > reads && !grid.controller.refreshing,
+              settle: false,
+            );
+            await harness.settle(tester);
+            expect(grid.controller.activeFilters.value['family'], isFalse);
+            expect(container.read(groupReadingProvider(entry)).disabledRules, {
+              'family',
+            });
+            await decoded(visibleTile(900000002));
+          }
+          await tester.tap(visibleTile(900000002));
+          await harness.settle(tester);
+          expect(
+            find
+                .byWidgetPredicate(
+                  (w) => w is PostDetailsItem<Post> && w.post?.id == 900000002,
+                )
+                .hitTestable(),
+            findsOneWidget,
+          );
+          await decoded(
+            find
+                .byWidgetPredicate(
+                  (w) => w is PostDetailsItem<Post> && w.post?.id == 900000002,
+                )
+                .hitTestable(),
+          );
+          final state = container.read(mediaGroupProvider(entry));
+          final visible = state.postAt(state.members!.members.length - 1)!;
+          expect(
+            container
+                .read(
+                  contentPostVisibilityProvider((
+                    access: state.access!.key,
+                    post: visible,
+                  )),
+                )
+                .requireValue,
+            isFalse,
+          );
+          if (mandatory) {
+            final child = find
+                .byWidgetPredicate(
+                  (w) => w is PostDetailsItem<Post> && w.post?.id == 900000002,
+                )
+                .hitTestable();
+            Future<void> tapRuleAction(String label) async {
+              await tester.tap(find.text(label).hitTestable().last);
+              await harness.settle(tester);
+            }
+
+            PostDetailsPageViewScope.of(tester.element(child))
+                .showAllUI(immediately: true);
+            await harness.settle(tester);
+            await tester.tap(
+              find
+                  .byKey(const ValueKey('viewer-blacklist-button'))
+                  .hitTestable()
+                  .last,
+            );
+            await harness.settle(tester);
+            final panel = tester.widget<BlacklistControls>(
+              find.byType(BlacklistControls).last,
+            );
+            expect(panel.lockedTags, contains(blockedTag));
+            await tapRuleAction('family');
+            await tester.binding.handlePopRoute();
+            await harness.settle(tester);
+            expect(find.text('Hidden by Blacklist'), findsOneWidget);
+            expect(find.text('Show Post').hitTestable(), findsOneWidget);
+            await tapRuleAction('Show Post');
+            await decoded(child);
+            PostDetailsPageViewScope.of(tester.element(child))
+                .showAllUI(immediately: true);
+            await harness.settle(tester);
+            await tester.tap(find.byIcon(Icons.more_horiz).hitTestable().last);
+            await harness.settle(tester);
+            await tapRuleAction('Hide Again');
+            expect(find.text('Hidden by Blacklist'), findsOneWidget);
+            await tapRuleAction('Rules (1)');
+            await tapRuleAction('Pause All');
+            await tester.binding.handlePopRoute();
+            await harness.settle(tester);
+            await decoded(child);
+          }
+          if (scenario == 'account all') {
+            final width = tester.view.physicalSize.width;
+            for (final (direction, id) in [(1, 900000001), (-1, 900000002)]) {
+              await tester.dragFrom(
+                Offset(width * (direction < 0 ? 0.8 : 0.2), 450),
+                Offset(width * direction * 0.65, 0),
+              );
+              await harness.settle(tester);
+              final page = find
+                  .byWidgetPredicate(
+                    (w) => w is PostDetailsItem<Post> && w.post?.id == id,
+                  )
+                  .hitTestable();
+              expect(page, findsOneWidget);
+              await decoded(page);
+            }
+          }
+          await tester.binding.handlePopRoute();
+          await harness.pumpUntilFound(tester, gallery);
+          await harness.settle(tester);
+          await pumpIO(
+            tester,
+            () => visibleTile(900000002).evaluate().isNotEmpty,
+            settle: false,
+          );
+          if (mixed) {
+            final pager = PostDetailsPageViewScope.of(
+              tester.element(
+                find.byType(PostDetailsPageScaffold).hitTestable().first,
+              ),
+            );
+            final initial = pager.page;
+            // Earlier lookups can include A before the delayed account rule.
+            postLookups.clear();
+            final width = tester.view.physicalSize.width;
+            for (final (direction, expected) in [
+              (1, 900000004),
+              (-1, null),
+              (-1, 900000001),
+              (-1, 900000002),
+              (-1, 900000005),
+              (1, 900000002),
+              (1, 900000001),
+              (1, null),
+            ]) {
+              await tester.dragFrom(
+                Offset(width * (direction < 0 ? 0.8 : 0.2), 450),
+                Offset(width * direction * 0.65, 0),
+              );
+              await harness.settle(tester);
+              if (expected == null) {
+                await pumpIO(
+                  tester,
+                  () => visibleTile(900000002).evaluate().isNotEmpty,
+                  settle: false,
+                );
+                await decoded(visibleTile(900000002));
+              }
+              final active = viewer.entries![pager.page];
+              expect(
+                active is PostViewerEntry ? active.post.id : null,
+                expected,
+              );
+              if (active is PostViewerEntry) {
+                await decoded(
+                  find
+                      .byWidgetPredicate(
+                        (w) =>
+                            w is PostDetailsItem<Post> &&
+                            w.post?.id == active.post.id,
+                      )
+                      .hitTestable(),
+                );
+                if (readers != null) {
+                  final position = pager.page;
+                  final page = find.byWidgetPredicate(
+                    (w) =>
+                        w is PostDetailsItem<Post> &&
+                        w.post?.id == active.post.id,
+                  );
+                  container.read(loadingPolicy.notifier).state = true;
+                  await tester.pump();
+                  await tester.pump(const Duration(milliseconds: 350));
+                  expect(pager.page, position);
+                  expect(page, findsNothing);
+                  expect(
+                    find.byType(ExtendedRawImage).hitTestable(),
+                    findsNothing,
+                  );
+                  container.read(loadingPolicy.notifier).state = false;
+                  await harness.settle(tester);
+                  expect(pager.page, position);
+                  await decoded(page.hitTestable());
+                  readers.removeReader();
+                  await harness.settle(tester);
+                  expect(pager.page, initial);
+                  expect(page, findsNothing);
+                  return;
+                }
+                expect(active.post.id, expected);
+                expect(
+                  find
+                      .byWidgetPredicate(
+                        (w) =>
+                            w is PostDetailsItem<Post> &&
+                            w.post?.id == active.post.id,
+                      )
+                      .hitTestable(),
+                  findsOneWidget,
+                );
+              }
+            }
+            expect(
+              postLookups,
+              everyElement(
+                isIn([
+                  for (final id in [900000001, 900000002, 900000004, 900000005])
+                    '/posts/$id.json',
+                ]),
+              ),
+            );
+            expect(pager.page, initial);
+            await pumpIO(
+              tester,
+              () => visibleTile(900000002).evaluate().isNotEmpty,
+              settle: false,
+            );
+          }
+          await toggle(mandatory ? 'Reset' : 'family');
+          expect(find.text('No data available'), findsNothing);
+          expect(visibleTile(900000002), findsNothing);
+          if (scenario == 'account all') {
+            await toggle('family');
+            await decoded(visibleTile(900000002));
+          }
+          expect(find.text('Related family unavailable'), findsNothing);
+          await tester.binding.handlePopRoute();
+          await harness.settle(tester);
+          final coverHidden = find.descendant(
+            of: saved,
+            matching: find.byIcon(Symbols.visibility_off),
+          );
+          if (scenario == 'account all') {
+            expect(coverHidden, findsNothing);
+            await decoded(saved);
+          } else {
+            expect(coverHidden, findsOneWidget);
+          }
+          await tester.tap(saved);
+          await harness.settle(tester);
+          if (scenario == 'account all') {
+            await decoded(member.hitTestable());
+          } else {
+            expect(find.text('All Posts Are Hidden'), findsOneWidget);
+          }
+          await showGroupTimeline(tester, harness, gallery);
+          expect(gallery, findsOneWidget);
+          await pumpIO(
+            tester,
+            () => find
+                .byKey(const ValueKey('timeline-blacklist-button'))
+                .evaluate()
+                .isNotEmpty,
+            settle: false,
+          );
+          expect(
+            visibleTile(900000002),
+            scenario == 'account all' ? findsOneWidget : findsNothing,
+          );
+          await checkStored();
+          return;
+        }
+        if (!available) {
+          expect(ids, isEmpty);
+          expect((cover, opened), (0, false));
+          expect(grid.controller.errors.value != null, scenario == 'denied');
+          if (scenario != 'denied') {
+            expect(find.text('Related family unavailable'), findsOneWidget);
+            expect(find.text('Retry'), findsOneWidget);
+          }
+          await checkStored();
+          return;
+        }
+        expect(ids, [if (!siblingOnly) 900000001, 900000002]);
+        expect(opened, true);
+        final tile = find.descendant(
+          of: gallery,
+          matching: find.byWidgetPredicate(
+            (w) => w is SliverPostGridImageGridItem && w.post.id == 900000002,
+          ),
+        );
+        final position = tester.getTopLeft(tile.hitTestable());
+        await tester.tap(tile.hitTestable());
+        await harness.settle(tester);
+        expect(
+          find
+              .byWidgetPredicate(
+                (w) => w is PostDetailsItem<Post> && w.post?.id == 900000002,
+              )
+              .hitTestable(),
+          findsOneWidget,
+        );
+        if (scenario == 'matching') {
+          // The same route and parent resolution used by Related Posts → View all.
+          final childItem = find
+              .byWidgetPredicate(
+                (w) => w is PostDetailsItem<Post> && w.post?.id == 900000002,
+              )
+              .hitTestable();
+          final post = tester.widget<PostDetailsItem<Post>>(childItem).post!;
+          openRelatedFamily(
+            tester.element(childItem) as WidgetRef,
+            RelatedFamilyReference.fromPost(post),
+          );
+          await harness.settle(tester);
+          await showGroupTimeline(tester, harness, gallery);
+          final direct = tester.widget<RelatedGallery>(gallery.last);
+          expect(direct.entry.contentReference, entry.contentReference);
+          final nested = tester.widget<PostGrid<Post>>(
+            find
+                .descendant(
+                  of: gallery.last,
+                  matching: find.byType(PostGrid<Post>),
+                )
+                .last,
+          );
+          expect(nested.controller.items.map((post) => post.id), ids);
+          await tester.binding.handlePopRoute();
+          await harness.settle(tester);
+          expect(childItem, findsOneWidget);
+        }
+        await harness.showViewerControls(tester);
+        await tester.tap(
+          find.byIcon(Symbols.arrow_back_ios_new).hitTestable().last,
+        );
+        await harness.pumpUntilFound(tester, find.byType(RelatedGallery));
+        await harness.settle(tester);
+        if (siblingOnly) {
+          await pumpIO(
+            tester,
+            () => tile.hitTestable().evaluate().isNotEmpty,
+            settle: false,
+          );
+        }
+        expect(tile.hitTestable(), findsOneWidget);
+        expect(tester.getTopLeft(tile.hitTestable()), position);
+        await checkStored();
+        expect(cover, siblingOnly ? 0 : 1);
+        await tester.binding.handlePopRoute();
+        await harness.settle(tester);
+        final media = find.descendant(
+          of: find.byType(BookmarkPoolCard),
+          matching: find.byType(BooruImage),
+        );
+        if (siblingOnly) {
+          expect(media, findsNothing);
+          expect(
+            find.descendant(
+              of: saved,
+              matching: find.byIcon(Symbols.visibility_off),
+            ),
+            findsOneWidget,
+          );
+        } else {
+          expect(
+            tester.widget<BooruImage>(media).imageUrl,
+            contains('900000001'),
+          );
+        }
+        if (lateRule || chosen) {
+          expect(choices.selected(key)?.postId, 900000001);
+        }
+        if (parentCover != null && !chosen) {
+          expect(choices.selected(key), isNull);
+        }
+      });
+    }
+    return;
   }
 
   testManagementWidgets(
@@ -513,7 +1728,7 @@ void main() {
                           'rating': 'g',
                           'is_deleted': false,
                           'is_banned': false,
-                          'tag_string': 'cat',
+                          'tag_string': id == 102 ? 'blocked' : 'cat',
                           'file_ext': 'jpg',
                           'image_width': 100,
                           'image_height': 100,
@@ -551,6 +1766,9 @@ void main() {
           }),
         ],
         additionalOverrides: [
+          globalBlacklistedTagsProvider.overrideWith(
+            () => _LocalFamilyRule('blocked'),
+          ),
           danbooruDioProvider.overrideWith((_, auth) {
             expect(auth.anonymousReadScope, isNotNull);
             expect(Uri.parse(auth.url).host, 'safebooru.donmai.us');
@@ -606,6 +1824,52 @@ void main() {
             ),
         everyElement('safebooru.donmai.us'),
       );
+      final container = ProviderScope.containerOf(
+        tester.element(member.first),
+        listen: false,
+      );
+      MediaGroupState current() => container.read(mediaGroupProvider(entry));
+      expect(current().rulePosts.map((p) => p.id), [101, 102]);
+      expect(current().incomplete, isFalse);
+      expect(current().members!.members, hasLength(1));
+      final originalRequests = requests.length;
+      Future<void> change(String label) async {
+        PostDetailsPageViewScope.of(tester.element(member.first))
+            .showAllUI(immediately: true);
+        await harness.settle(tester);
+        await tester.tap(
+          find
+              .byKey(const ValueKey('viewer-blacklist-button'))
+              .hitTestable()
+              .last,
+        );
+        await harness.settle(tester);
+        expect(find.text('blocked'), findsOneWidget);
+        await tester.tap(find.text(label).hitTestable().last);
+        await harness.settle(tester);
+        await tester.binding.handlePopRoute();
+        await harness.settle(tester);
+      }
+
+      await change('Pause All');
+      expect(current().members!.members, hasLength(2));
+      expect(find.text('1 / 2'), findsOneWidget);
+      final hidden = current().postAt(1)!;
+      expect(hidden.id, 102);
+      expect(
+        container
+            .read(
+              contentPostVisibilityProvider((
+                access: current().access!.key,
+                post: hidden,
+              )),
+            )
+            .requireValue,
+        isFalse,
+      );
+      await change('Reset');
+      expect(current().members!.members, hasLength(1));
+      expect(requests, hasLength(originalRequests));
       expect(
         requests.map((uri) => (uri.host, uri.path)),
         containsAllInOrder([
@@ -4487,4 +5751,25 @@ class _PollStorage implements MiteMiteStorage {
   @override
   Future<void> deleteOwnedDirectory(String path, {required String owner}) =>
       delegate.deleteOwnedDirectory(path, owner: owner);
+}
+
+class _LocalFamilyRule extends GlobalBlacklistedTagsNotifier {
+  _LocalFamilyRule([this.name = 'cat']);
+  final String name;
+  @override
+  IList<BlacklistedTag> build() => IList([
+    BlacklistedTag(
+      id: 1,
+      name: name,
+      isActive: true,
+      createdDate: DateTime.utc(2025),
+      updatedDate: DateTime.utc(2025),
+    ),
+  ]);
+}
+
+class _ReaderProfiles extends BooruConfigNotifier {
+  _ReaderProfiles({required super.initialConfigs});
+
+  void removeReader() => state = [];
 }

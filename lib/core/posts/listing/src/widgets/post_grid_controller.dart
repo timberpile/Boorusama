@@ -1,3 +1,6 @@
+import '../../../../boorus/booru/types.dart';
+import '../../../../blacklists/session.dart';
+
 import 'package:dio/dio.dart';
 import 'package:foundation/performance.dart';
 
@@ -11,6 +14,7 @@ import 'package:flutter/foundation.dart';
 // Project imports:
 import '../../../../../foundation/platform.dart';
 import '../../../../../foundation/utils/collection_utils.dart';
+import '../../../../content/types.dart';
 import '../../../../errors/types.dart';
 import '../../../../http/client/coordination.dart';
 import '../../../filter/types.dart';
@@ -53,6 +57,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
     this.blacklistCounter,
     this.onRefresh,
     this.selectionKeysBuilder,
+    this.hasUnresolvedMembers,
     this.initialFilterSelection = const {},
     this.retainItemsOnContinuationError = false,
     this.cancelRefreshRequests = false,
@@ -77,6 +82,28 @@ class PostGridController<T extends Post> extends ChangeNotifier
   /// Invalidates source caches for explicit refresh, but not page navigation.
   final VoidCallback? onRefresh;
   final List<Object> Function(List<T>)? selectionKeysBuilder;
+
+  /// Bound only for collections. Unresolved slots cannot prove an exact count.
+  final bool Function()? hasUnresolvedMembers;
+  Iterable<T> Function()? collectionRulePosts;
+
+  ({int count, bool partial})? get collectionCount {
+    final unresolved = hasUnresolvedMembers;
+    if (unresolved == null) return null;
+    final indexed = pageMode == PageMode.paginated;
+    final unknown = unresolved();
+    if (indexed &&
+        !unknown &&
+        !hasLocalMediaFilter &&
+        exactResultCount != null) {
+      return (count: exactResultCount!, partial: false);
+    }
+    return (
+      count: hasLocalMediaFilter ? visibleCount : total,
+      partial: unknown || hasMore || (indexed && page > 1),
+    );
+  }
+
   final Map<String, bool> initialFilterSelection;
   final bool retainItemsOnContinuationError;
   final bool cancelRefreshRequests;
@@ -210,6 +237,73 @@ class PostGridController<T extends Post> extends ChangeNotifier
   final Duration debounceDuration;
   @override
   PageMode get pageMode => _pageMode;
+
+  /// A bound Timeline can restrict temporary exceptions to personal rules
+  /// and keep the selection with the originating viewer occurrence.
+  Set<String> Function(Set<String>)? applyDisabledRules;
+  Set<String> Function(ContentAccessKey, Post)? displayExceptions;
+  Listenable? displayChanges;
+  Set<String> lockedBlacklistRules = const {};
+
+  VoidCallback? resetSession;
+  var canReset = false;
+  DisplayExceptions? _exceptions;
+  ContentAccessKey? _reader;
+  int get hiddenCount => {
+    for (final e in tagCounts.value.entries)
+      for (final id in e.value)
+        if (_hiddenBy(id, e.key)) id,
+  }.length;
+
+  bool _hiddenBy(PostBlacklistIdentity id, String rule) {
+    final reader = _reader;
+    if (reader == null) return activeFilters.value[rule] ?? true;
+    if (reader.engine.id != id.$1 ||
+        reader.siteNamespace != id.$2 ||
+        lockedBlacklistRules.contains(rule)) {
+      return true;
+    }
+    return (activeFilters.value[rule] ?? true) &&
+        !(_exceptions?.posts[id.$3]?.contains(rule) ?? false);
+  }
+
+  void synchronizeSession(
+    ContentAccessKey? reader,
+    DisplayExceptions exceptions,
+    Set<String> locked,
+    bool reset,
+  ) {
+    if (_disposed ||
+        (_reader == reader &&
+            identical(_exceptions, exceptions) &&
+            setEquals(lockedBlacklistRules, locked) &&
+            canReset == reset)) {
+      return;
+    }
+    _reader = reader;
+    _exceptions = exceptions;
+    lockedBlacklistRules = locked;
+    canReset = reset;
+    if (blacklistedTags == null) return;
+    activeFilters.value = {
+      for (final rule in blacklistedTags!)
+        rule: locked.contains(rule) || !exceptions.paused.contains(rule),
+    };
+    unawaited(_filter());
+  }
+
+  void _selectRules(Map<String, bool> selection) {
+    final disabled = applyDisabledRules?.call({
+      for (final entry in selection.entries)
+        if (!entry.value) entry.key,
+    });
+    activeFilters.value = disabled == null
+        ? selection
+        : {
+            for (final rule in selection.keys) rule: !disabled.contains(rule),
+          };
+  }
+
   final activeFilters = ValueNotifier<Map<String, bool>>({});
   final tagCounts = ValueNotifier<Map<String, Set<PostBlacklistIdentity>>>({});
   final hasBlacklist = ValueNotifier(false);
@@ -285,7 +379,10 @@ class PostGridController<T extends Post> extends ChangeNotifier
     blacklistedTags = rules;
     activeFilters.value = {
       for (final key in blacklistedTags!)
-        key: activeFilters.value[key] ?? initialFilterSelection[key] ?? true,
+        key: _exceptions == null
+            ? activeFilters.value[key] ?? initialFilterSelection[key] ?? true
+            : lockedBlacklistRules.contains(key) ||
+                  !_exceptions!.paused.contains(key),
     };
     _rulesRevision++;
   }
@@ -313,7 +410,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
     _visibilityRevision++;
     final data = {...activeFilters.value};
     data[tag] = true;
-    activeFilters.value = data;
+    _selectRules(data);
     await _filter();
   }
 
@@ -322,24 +419,25 @@ class PostGridController<T extends Post> extends ChangeNotifier
     _visibilityRevision++;
     final data = {...activeFilters.value};
     data[tag] = false;
-    activeFilters.value = data;
+    _selectRules(data);
     await _filter();
   }
 
   Future<void> enableAllTags() async {
     if (_disposed || !mountedChecker()) return;
     _visibilityRevision++;
-    activeFilters.value = activeFilters.value.map(
-      (key, value) => MapEntry(key, true),
-    );
+    _selectRules(activeFilters.value.map((key, value) => MapEntry(key, true)));
     await _filter();
   }
 
   Future<void> disableAllTags() async {
     if (_disposed || !mountedChecker()) return;
     _visibilityRevision++;
-    activeFilters.value = activeFilters.value.map(
-      (key, value) => MapEntry(key, false),
+    final shown = visibleHiddenTags.value.map((e) => e.name).toSet();
+    _selectRules(
+      activeFilters.value.map(
+        (key, value) => MapEntry(key, shown.contains(key) ? false : value),
+      ),
     );
     await _filter();
   }
@@ -422,7 +520,21 @@ class PostGridController<T extends Post> extends ChangeNotifier
       for (final rule in _cachedParsedTags)
         rule.rawString: activeFilters.value[rule.rawString] ?? true,
     };
-    final matching = _matchesFor(posts);
+    // Current rows take precedence over earlier facts for the same identity.
+    // Only the rule panel sees other pages. Rendering stays page-local.
+    final known = collectionRulePosts?.call();
+    final identities = known == null
+        ? null
+        : posts.map(_blacklistIdentity).toSet();
+    final matching = _matchesFor(
+      known == null
+          ? posts
+          : [
+              ...posts,
+              for (final post in known)
+                if (!identities!.contains(_blacklistIdentity(post))) post,
+            ],
+    );
     final _BlacklistCounts counts;
     try {
       counts = await matching;
@@ -437,9 +549,17 @@ class PostGridController<T extends Post> extends ChangeNotifier
         : const <String>{};
     if (!isCurrent()) return;
     tagCounts.value = counts;
-    hasBlacklist.value = counts.values.any((matches) => matches.isNotEmpty);
+    hasBlacklist.value =
+        canReset ||
+        activeFilters.value.containsValue(false) ||
+        counts.values.any((matches) => matches.isNotEmpty);
     _setFilteringItems(
-      _filterPosts(posts, counts, activeFilters.value, blacklistedUrls),
+      _filterPosts(
+        posts,
+        counts,
+        blacklistedUrls,
+        _hiddenBy,
+      ),
     );
     _updateVisibleHiddenTags();
     notifyListeners();
@@ -454,7 +574,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
             active: activeFilters.value[e] ?? false,
           ),
         )
-        .where((e) => e.count > 0)
+        .where((e) => e.count > 0 || !e.active)
         .toList();
   }
 
@@ -933,7 +1053,10 @@ class PostGridController<T extends Post> extends ChangeNotifier
     _duplicateTracker.clear();
     tagCounts.value = {};
     hasBlacklist.value = false;
-    if (!keepFilters) activeFilters.value = {};
+    // Native query replacements keep the same authorized reader.
+    if (!keepFilters && applyDisabledRules == null) {
+      activeFilters.value = {};
+    }
     visibleHiddenTags.value = [];
     notifyListeners();
   }
@@ -1002,8 +1125,8 @@ class PostGridController<T extends Post> extends ChangeNotifier
 List<T> _filterPosts<T extends Post>(
   List<T> items,
   Map<String, Set<PostBlacklistIdentity>> tagCounts,
-  Map<String, bool> activeFilters,
   Set<String> blacklistedUrls,
+  bool Function(PostBlacklistIdentity, String) hiddenBy,
 ) {
   final performanceSpan = performanceRecorder.begin(
     PerfOperation.gridFilter,
@@ -1014,8 +1137,8 @@ List<T> _filterPosts<T extends Post>(
   try {
     return items.where((e) {
       for (final entry in tagCounts.entries) {
-        if ((activeFilters[entry.key] ?? false) &&
-            entry.value.contains(_blacklistIdentity(e))) {
+        if (entry.value.contains(_blacklistIdentity(e)) &&
+            hiddenBy(_blacklistIdentity(e), entry.key)) {
           return false;
         }
       }
@@ -1083,7 +1206,10 @@ Map<String, Set<PostBlacklistIdentity>> countPostBlacklistMatches(
   final tagCounts = <String, Set<PostBlacklistIdentity>>{};
   for (final data in postData) {
     for (final pattern in parsedTags) {
-      if (checkIfTagsContainsTagExpression(data.filterData, pattern)) {
+      final predicate = data.identity.$1 == BooruType.rule34video.id
+          ? rule34VideoPattern(pattern.rawString, data.filterData.tags)
+          : pattern;
+      if (checkIfTagsContainsTagExpression(data.filterData, predicate)) {
         tagCounts.putIfAbsent(pattern.rawString, () => {}).add(data.identity);
       }
     }

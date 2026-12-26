@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../boorus/engine/providers.dart';
 import '../../../configs/config/types.dart';
 import '../../../configs/search/types.dart';
+import '../../../posts/filter/types.dart';
 import '../types/blacklisted_tag_repository.dart';
 import 'global_blacklisted_tag_notifier.dart';
 
@@ -59,28 +60,32 @@ class BlacklistedTagsNotifier
     final globalBlacklistedTags = tags.map((e) => e.name).toSet();
 
     return BlacklistedTagsState(
-      tags: _combineTags(
-        {
-          ...globalBlacklistedTags.map(
-            (e) => BlacklistedTagEntry(
-              tag: e,
-              source: BlacklistSource.global,
+      tags: {
+        for (final tag in booruSpecificBlacklistedTags.mandatory)
+          BlacklistedTagEntry(tag: tag, source: BlacklistSource.mandatory),
+        ...combineBlacklistEntries(
+          {
+            ...globalBlacklistedTags.map(
+              (e) => BlacklistedTagEntry(
+                tag: e,
+                source: BlacklistSource.global,
+              ),
             ),
-          ),
-          ...booruSpecificBlacklistedTags.map(
-            (e) => BlacklistedTagEntry(
-              tag: e,
-              source: BlacklistSource.booruSpecific,
+            ...booruSpecificBlacklistedTags.personal.map(
+              (e) => BlacklistedTagEntry(
+                tag: e,
+                source: BlacklistSource.booruSpecific,
+              ),
             ),
-          ),
-        },
-        arg.blacklistConfigs,
-      ),
+          },
+          arg.blacklistConfigs,
+        ),
+      },
     );
   }
 }
 
-Set<BlacklistedTagEntry> _combineTags(
+Set<BlacklistedTagEntry> combineBlacklistEntries(
   Set<BlacklistedTagEntry> currentTags,
   BlacklistConfigs? configs,
 ) {
@@ -141,12 +146,16 @@ class EmptyBooruSpecificBlacklistTagRefRepository
   const EmptyBooruSpecificBlacklistTagRefRepository();
 
   @override
-  Set<String> getBlacklistedTags(Ref ref, BooruConfigAuth config) {
-    return {};
+  ({Set<String> personal, Set<String> mandatory}) getBlacklistedTags(
+    Ref ref,
+    BooruConfigAuth config,
+  ) {
+    return (personal: <String>{}, mandatory: <String>{});
   }
 }
 
 enum BlacklistSource {
+  mandatory('Mandatory'),
   global('Global Blacklist'),
   booruSpecific('Site Blacklist'),
   config('Profile Blacklist');
@@ -167,4 +176,34 @@ class BlacklistedTagEntry extends Equatable {
 
   @override
   List<Object?> get props => [tag, source];
+}
+
+/// Same key used by the Timeline controller for a multi-term rule.
+String blacklistRuleKey(String tag) => tag
+    .trim()
+    .split(RegExp(r'\s+'))
+    .where((part) => part.isNotEmpty)
+    .map(TagExpression.parse)
+    .rawString;
+
+/// Only known personal rules can be suspended. A mandatory match wins even
+/// when the profile or account supplies another spelling of the same rule.
+Set<String> effectiveBlacklistTags(
+  Set<String> tags,
+  Iterable<BlacklistedTagEntry> entries,
+  Set<String> disabled,
+) {
+  if (disabled.isEmpty) return tags;
+  final personal = <String>{};
+  final mandatory = <String>{};
+  for (final entry in entries) {
+    final key = blacklistRuleKey(entry.tag);
+    if (entry.source == BlacklistSource.mandatory) {
+      mandatory.add(key);
+    } else if (disabled.contains(key)) {
+      personal.add(key);
+    }
+  }
+  personal.removeAll(mandatory);
+  return tags.where((tag) => !personal.contains(blacklistRuleKey(tag))).toSet();
 }

@@ -1,3 +1,5 @@
+import '../../../../content/content_media_access.dart';
+
 // Flutter imports:
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -344,7 +346,12 @@ class _PostDetailsItemState<T extends Post>
       ),
     );
 
-    final booruRepo = ref.watch(booruRepoProvider(widget.authConfig));
+    // The gesture surface also wraps denied media. Display exceptions must
+    // never grant favorite or download actions to this occurrence.
+    final booruRepo =
+        watchContentMediaAccess(ref, widget.authConfig, post: post).allowed
+        ? ref.watch(booruRepoProvider(widget.authConfig))
+        : null;
     final gestures = widget.gestureConfig?.fullview;
     final noteOverlayShown = ref.watch(
       noteOverlayProvider((widget.authConfig, post)),

@@ -53,7 +53,7 @@ void goToPostDetailsPageFromController<T extends Post>({
   }
   final group = GroupViewerScope.maybeOf(ref.context);
   final sourceConfig = config ?? ref.readConfig;
-  final binding =
+  final source =
       group?.entry.source ??
       (sourceConfig.anonymousReadScope == null
           ? null
@@ -64,6 +64,10 @@ void goToPostDetailsPageFromController<T extends Post>({
                 source: sourceConfig.url,
               ),
             ));
+  final exceptions = controller.displayExceptions;
+  final binding = exceptions == null || group == null
+      ? source
+      : source?.withDisplayExceptions(exceptions, controller.displayChanges);
   List<ViewerEntry> boundEntries() => [
     for (final (index, post) in controller.items.indexed)
       PostViewerEntry(post: post, occurrenceId: index, source: binding),

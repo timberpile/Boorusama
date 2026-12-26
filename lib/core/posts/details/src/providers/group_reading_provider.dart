@@ -1,3 +1,8 @@
+import '../../../pools/src/types/indexed_rule_posts.dart';
+import '../../../cross_profile_lookup/src/data/post_lookup_visibility.dart';
+import '../../../../content/content_access_provider.dart';
+import '../../../../blacklists/session.dart';
+
 import 'dart:async';
 
 import 'package:dio/dio.dart';
@@ -32,11 +37,65 @@ bool supportsGroupReading(GroupViewerEntry entry) =>
       BooruType.nhentai => entry.contentReference.sourceKey.startsWith(
         'gallery:',
       ),
+      BooruType.szurubooru => entry.contentReference.sourceKey.startsWith(
+        'pool:',
+      ),
       BooruType.danbooru =>
         entry.contentReference.sourceKey.startsWith('pool:') ||
             entry.contentReference.sourceKey.startsWith('related:'),
       _ => false,
     };
+
+/// Keep raw membership and cursor boundaries in the source provider. Only a
+/// specifically selected occurrence may survive a personal filter as a placeholder.
+GroupMembersState projectGroupMembers(
+  GroupMembersState source,
+  BooruConfig config,
+  Set<String> Function(int?) rulesFor, {
+  String? selected,
+}) {
+  final members = <GroupMember>[];
+  final resolved = <ContentIdentity, ContentEntry>{};
+  for (final member in source.members) {
+    final id = member.reference.identity;
+    final entry = source.resolved[id];
+    if (member.availability != MemberAvailability.available ||
+        entry is! PostContentEntry) {
+      continue;
+    }
+    final post = entry.post;
+    if (!isExactLookupPostVisible(post, config, const {})) continue;
+    if (member.memberKey != selected &&
+        !isExactLookupPostVisible(post, config, rulesFor(post.id))) {
+      continue;
+    }
+    members.add(member);
+    resolved[id] = entry;
+  }
+  if (members.length == source.members.length) return source;
+  return GroupMembersState(
+    members: members,
+    resolved: resolved,
+    generation: source.generation,
+    firstPageLoaded: source.firstPageLoaded,
+    next: source.next,
+    nextPageError: source.nextPageError,
+    loadingMore: source.loadingMore,
+    sourceTotal: source.sourceTotal,
+    incompleteManifest: source.incompleteManifest,
+  );
+}
+
+AsyncValue<Set<String>> memberPolicy(
+  T Function<T>(ProviderListenable<T>) read,
+  ContentAccessKey access,
+) => access.profileId == null
+    ? read(globalBlacklistedTagsProvider).whenData(
+        (tags) => {
+          for (final tag in tags) tag.name,
+        },
+      )
+    : read(contentEffectiveBlacklistProvider(access.profileId!));
 
 /// Reading choices are retained by the viewer's bounded occurrence window.
 /// Neither the source envelope nor the saved Group identity owns a view mode.
@@ -45,6 +104,11 @@ final groupReadingProvider = NotifierProvider.autoDispose
       GroupReadingController.new,
       dependencies: [
         viewerSourceAccessProvider,
+        blacklistTagEntriesProvider,
+        globalBlacklistedTagsProvider,
+        contentEffectiveBlacklistProvider,
+        contentProfileAccessProvider,
+        contentAccessContextProvider,
         booruGroupCapabilityProvider,
         contentGroupSourceStateProvider,
         groupDetailsProvider,
@@ -64,6 +128,7 @@ class GroupReadingState {
     required this.layout,
     required this.orderKey,
     required this.checkpoint,
+    this.disabledRules = const {},
     this.initializing = false,
     this.returnToTimeline = false,
     this.pendingOrderKey,
@@ -72,6 +137,7 @@ class GroupReadingState {
   final GroupLayout layout;
   final String? orderKey;
   final MediaGroupCheckpoint checkpoint;
+  final Set<String> disabledRules;
   final bool initializing;
   final bool returnToTimeline;
   final String? pendingOrderKey;
@@ -95,6 +161,23 @@ class GroupReadingController
   String? _restoredPoolOrder;
   late GroupViewerEntry _entry;
   MediaGroupCheckpoint? _checkpoint;
+  ContentAccessKey? _readerKey;
+
+  ContentGroupSource? _indexedSource;
+  int? _indexedRevision;
+  late IndexedRulePosts _knownRules;
+
+  IndexedRulePosts indexedRules(ContentGroupSource source, int revision) {
+    if (!identical(source, _indexedSource) || revision != _indexedRevision) {
+      _indexedSource = source;
+      _indexedRevision = revision;
+      _knownRules = IndexedRulePosts();
+    }
+    return _knownRules;
+  }
+
+  Set<String> _disabled = const {};
+
   var _disposed = false;
 
   @override
@@ -112,6 +195,9 @@ class GroupReadingController
     final access = binding == null
         ? null
         : ref.watch(viewerSourceAccessProvider(binding));
+    _readerKey = access?.key;
+    _disabled =
+        ref.watch(blacklistSessionProvider)[_readerKey]?.paused ?? const {};
     var summary = entry.summary;
     var initializing = false;
     _poolMetadataReady = false;
@@ -162,6 +248,7 @@ class GroupReadingController
     if (_poolMetadataReady) _restoredPoolOrder = null;
     if (!initializing) _order ??= order;
     return GroupReadingState(
+      disabledRules: _disabled,
       layout:
           _layout ?? presentation?.layoutFor(summary) ?? GroupLayout.memberGrid,
       orderKey: order,
@@ -199,7 +286,7 @@ class GroupReadingController
         ? null
         : ref.read(viewerSourceAccessProvider(binding));
     if (access == null) return;
-    final members = ref
+    final snapshot = ref
         .read(
           groupMembersProvider(
             GroupLoadKey(
@@ -213,8 +300,9 @@ class GroupReadingController
           ),
         )
         .asData
-        ?.value
-        .members;
+        ?.value;
+    if (snapshot == null) return;
+    final members = _visibleMedia(snapshot, access.config!)?.members;
     if (members != null && members.isNotEmpty) {
       state.checkpoint.select(members.first);
     }
@@ -222,6 +310,7 @@ class GroupReadingController
 
   void _publish() {
     state = GroupReadingState(
+      disabledRules: _disabled,
       layout: _layout ?? state.layout,
       orderKey: _order ?? state.orderKey,
       checkpoint: state.checkpoint,
@@ -394,7 +483,7 @@ class GroupReadingController
         if (prepare == null) throw StateError('Group Timeline is unavailable');
         timeline = await prepare(order, attempt.cancellation);
       } else {
-        members = await _prepareMedia(attempt);
+        members = await _prepareMedia(attempt, access.config!);
         if (!attempt.isCurrent()) return GroupOrderResult.unchanged;
         if (members == null) {
           attempt.phase = GroupSortPhase.paused;
@@ -429,7 +518,9 @@ class GroupReadingController
         if (checkpoint.adoptMediaOrder?.call(key, snapshot) != true) {
           throw StateError('Group media presenter changed');
         }
-        checkpoint.memberKey = snapshot.members.firstOrNull?.memberKey;
+        if (related || checkpoint.indexIn(snapshot.members) == null) {
+          checkpoint.memberKey = snapshot.members.firstOrNull?.memberKey;
+        }
       }
       _order = order;
       _attempt = null;
@@ -510,7 +601,26 @@ class GroupReadingController
     return attempt.isCurrent();
   }
 
-  Future<GroupMembersState?> _prepareMedia(_GroupOrderAttempt attempt) async {
+  GroupMembersState? _visibleMedia(
+    GroupMembersState source,
+    BooruConfig config,
+  ) {
+    final key = _readerKey;
+    if (key == null) return null;
+    final policy = memberPolicy(ref.read, key);
+    if (policy.isLoading || policy.asData == null) return null;
+    return projectGroupMembers(
+      source,
+      config,
+      displayRulesFor(ref.read, config, policy.requireValue),
+      selected: _checkpoint?.memberKey,
+    );
+  }
+
+  Future<GroupMembersState?> _prepareMedia(
+    _GroupOrderAttempt attempt,
+    BooruConfig config,
+  ) async {
     final provider = groupMembersProvider(attempt.key);
     final cached = ref.read(provider).valueOrNull;
     attempt.membership ??= ref.container.listen(provider, (_, _) {});
@@ -523,17 +633,18 @@ class GroupReadingController
     var reads = cached?.firstPageLoaded ?? false ? 0 : 1;
     var snapshot = await loadSnapshot();
     while (attempt.isCurrent()) {
-      if (snapshot.members.firstOrNull case final first?) {
-        if (first.availability == MemberAvailability.unavailable ||
-            (first.availability == MemberAvailability.available &&
-                snapshot.resolved[first.reference.identity]
-                    is PostContentEntry)) {
-          return snapshot;
-        }
-        throw StateError('First Group member is unresolved');
+      final visible = _visibleMedia(snapshot, config);
+      if (visible == null) throw RequestCancelledError();
+      // Explicit Related sorting opens the first result. A Pool manifest
+      // can map an exact occurrence across order changes, including duplicates.
+      if (visible.members.isNotEmpty &&
+          (attempt.key.reference.sourceKey.startsWith('related:') ||
+              _checkpoint?.memberKey == null ||
+              _checkpoint?.indexIn(visible.members) != null)) {
+        return visible;
       }
       if (snapshot.nextPageError case final error?) throw error;
-      if (snapshot.next == null) return snapshot;
+      if (snapshot.next == null) return visible;
       if (reads == 8) return null;
       reads++;
       final before = snapshot.pageEnds.length;

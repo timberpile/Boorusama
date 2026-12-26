@@ -60,11 +60,15 @@ void main() {
     ).toJson(),
     'id': poolProfile,
   });
-  Post post({Set<String> tags = const {}, Rating rating = Rating.general}) {
+  Post post({
+    int id = 1,
+    Set<String> tags = const {},
+    Rating rating = Rating.general,
+  }) {
     const codec = StoredPostCodec();
     final snapshot = codec.encode(
       TestPost(
-        id: 1,
+        id: id,
         origin: poolOrigin(),
         booruData: const LegacyPostData(typeKey: 'legacy_danbooru', custom: {}),
         tags: tags,
@@ -81,6 +85,11 @@ void main() {
     ) as StoredPostDecodeSuccess).post;
   }
 
+  final members = [
+    for (var id = 1; id <= 14; id++)
+      post(id: id, tags: {id <= 11 ? 'blocked' : 'visible'}),
+  ];
+
   test('cached same-source members do not require the saving profile UUID', () {
     final foreign = post().copyWith(
       origin: PostOrigin.fromSource(
@@ -90,7 +99,7 @@ void main() {
         profileIdHint: poolGroupB,
       ),
     );
-    expect(eligiblePoolCover(config, {}, [foreign]), isNotNull);
+    expect(designatedPoolCover(config, [foreign]), isNotNull);
   });
 
   test('failed cover jobs retry after cooldown instead of remaining cached forever', () async {
@@ -161,30 +170,24 @@ void main() {
   });
 
   test('cached cover requires verified source, policy, static media and permitted rating', () {
-    expect(eligiblePoolCover(config, {}, [post()]), isNotNull);
-    expect(
-      eligiblePoolCover(
-        config,
-        {'blocked'},
-        [
-          post(tags: {'blocked'}),
-        ],
-      ),
-      isNull,
-    );
-    expect(eligiblePoolCover(config, {}, [TestPost(id: 2)]), isNull);
+    expect(designatedPoolCover(config, [post()]), isNotNull);
+    final designated = designatedPoolCover(config, members)!;
+    expect(designated.visibility!.tags, contains('blocked'));
+    expect(bookmarkCoverAllowed(designated, config, {'blocked'}), isFalse);
+    expect(bookmarkCoverAllowed(designated, config, {}), isTrue);
+    expect(designatedPoolCover(config, [TestPost(id: 2)]), isNull);
     final restricted = BooruConfig.fromJson({
       ...config.toJson(),
       'ratingFilter': BooruConfigRatingFilter.hideNSFW.index,
     });
     expect(
-      eligiblePoolCover(restricted, {}, [post(rating: Rating.explicit)]),
+      designatedPoolCover(restricted, [post(rating: Rating.explicit)]),
       isNull,
     );
   });
 
   test(
-    'new draft takes an eligible loaded member without fetching metadata',
+    'new draft retains blocked first of fourteen without fetching siblings',
     () async {
       var calls = 0;
       final container = ProviderContainer(
@@ -194,7 +197,9 @@ void main() {
             () => SettingsNotifier(Settings.defaultSettings),
           ),
           bookmarkProvider.overrideWith(() => _Saved(testPool())),
-          blacklistTagsProvider.overrideWith((_, _) => Future.sync(() => {})),
+          blacklistTagsProvider.overrideWith(
+            (_, _) => Future.sync(() => {'blocked'}),
+          ),
           originAwarePostRepoProvider.overrideWith((_, _) {
             calls++;
             throw StateError('must not fetch');
@@ -215,12 +220,15 @@ void main() {
             id: 20,
             title: 'New',
             category: BookmarkedPoolCategory.series,
-            total: 1,
-            cachedMembers: [post()],
+            total: members.length,
+            cachedMembers: members,
           ),
         )).future,
       );
       expect(draft.coverUrl, post().thumbnailImageUrl);
+      expect(draft.cover?.postId, 1);
+      expect(bookmarkCoverAllowed(draft.cover!, config, {'blocked'}), isFalse);
+      expect(bookmarkCoverAllowed(draft.cover!, config, {}), isTrue);
       expect(draft.groupIds, isEmpty);
       expect(calls, 0);
     },
@@ -296,10 +304,8 @@ void main() {
                 }
                 if (scenario == 'empty') return PostResult<Post>.empty();
                 return PostResult<Post>(
-                  posts: [
-                    post(tags: {'blocked'}),
-                  ],
-                  total: 1,
+                  posts: members,
+                  total: members.length,
                 );
               },
               fetchSingle: (_, {options}) async => null,
@@ -333,8 +339,11 @@ void main() {
       );
       expect(
         saved.filled?.cover,
-        scenario == 'eligible' || scenario == 'transient' ? isNotNull : isNull,
+        const {'eligible', 'transient', 'blocked'}.contains(scenario)
+            ? isNotNull
+            : isNull,
       );
+      if (scenario == 'blocked') expect(saved.filled?.cover?.postId, 1);
       final after = calls;
       try {
         await container.read(provider.future);

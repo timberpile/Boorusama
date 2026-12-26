@@ -119,9 +119,12 @@ void main() {
                 ? DanbooruInfinitePostIdList(
                     pool: DanbooruPool.empty().copyWith(id: 1, postIds: _ids),
                   )
-                : const SzurubooruPoolDetailPage(
-                    poolId: 1,
-                    initialPool: _szuruPool,
+                // Exercise the grid directly, like Danbooru above. The mixed
+                // viewer suspends even explicit continuation while inactive.
+                : const SzurubooruPoolDetailContent(
+                    pool: _szuruPool,
+                    embedded: false,
+                    storageId: 1,
                   ),
           ),
         ),

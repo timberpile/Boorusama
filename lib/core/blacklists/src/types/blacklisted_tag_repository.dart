@@ -15,5 +15,8 @@ abstract class GlobalBlacklistedTagRepository {
 }
 
 abstract class BlacklistTagRefRepository {
-  Set<String> getBlacklistedTags(Ref ref, BooruConfigAuth config);
+  ({Set<String> personal, Set<String> mandatory}) getBlacklistedTags(
+    Ref ref,
+    BooruConfigAuth config,
+  );
 }

@@ -1,3 +1,7 @@
+import '../../../blacklists/session.dart';
+import '../../../content/groups/group_visibility.dart';
+import '../../../content/media_access_placeholder.dart';
+
 import '../../../content/groups/related_group_counts.dart';
 
 import '../../../posts/listing/src/widgets/related_grid_card.dart';
@@ -147,10 +151,11 @@ class _BookmarkPoolCardState extends ConsumerState<BookmarkPoolCard> {
               ),
             ),
           ),
-          KurumiContextMenuTile(
-            title: context.t.bookmark.pool_refresh,
-            onTap: _refresh,
-          ),
+          if (_canRefresh())
+            KurumiContextMenuTile(
+              title: context.t.bookmark.pool_refresh,
+              onTap: _refresh,
+            ),
           if (widget.groupId != null)
             KurumiContextMenuTile(
               title: context.t.generic.action.remove,
@@ -223,6 +228,18 @@ class _BookmarkPoolCardState extends ConsumerState<BookmarkPoolCard> {
       config: access?.config,
       entries: [entry],
     );
+  }
+
+  bool _canRefresh() {
+    final library = ref.read(bookmarkProvider).valueOrNull;
+    if (library == null) return false;
+    // A membership outside the current subtree can change without reloading
+    // this card. Metadata is shared by every membership in the record.
+    final id = widget.pool.bookmarkId;
+    final groups = id == null
+        ? widget.pool.groupIds
+        : library.membershipsForId(id);
+    return groups.isNotEmpty && !groups.any(library.mirrors.isReceived);
   }
 
   Future<void> _refresh() => _perform((profile, capability) async {
@@ -412,7 +429,13 @@ final storedBookmarkPoolCoverEligibleProvider = Provider.autoDispose
       final thumbnail = Uri.tryParse(cover.thumbnail);
       return (publicSource == null ||
               (thumbnail != null && publicSource.allowsMedia(thumbnail))) &&
-          bookmarkCoverAllowed(cover, profile, blacklist.requireValue);
+          bookmarkCoverAllowed(
+            cover,
+            profile,
+            displayRulesFor(ref.watch, profile, blacklist.requireValue)(
+              cover.postId,
+            ),
+          );
     });
 
 class BookmarkPoolCoverImage extends ConsumerStatefulWidget {
@@ -480,15 +503,30 @@ class _BookmarkPoolCoverImageState
     final blacklist = profile == null
         ? null
         : ref.watch(blacklistTagsProvider(profile.filter));
-    // Reading an existing receiver choice is independent from starting a new
-    // discovery attempt. A newly selected actor may display the same choice
-    // immediately if its current policy permits it.
+    final strict = blacklist?.asData?.value;
+    final rulesFor = strict == null || profile == null
+        ? null
+        : displayRulesFor(ref.watch, profile, strict);
+    bool blocked(PoolBookmarkCover? cover) {
+      final facts = cover?.visibility;
+      final rules = rulesFor?.call(cover?.postId);
+      return rules != null &&
+          facts != null &&
+          (groupCoverBlacklistMatch(facts, rules, postId: cover?.postId) ??
+              false);
+    }
+
+    // Check the designated record before discovery, including legacy records
+    // with retained facts but no separate coverUrl.
+    if (blocked(pool.cover)) {
+      return _present(const MediaAccessPlaceholder.blacklistedCover());
+    }
     final presentation = _presentationCover(pool);
+    final discover = pool.needsCoverFacts && presentation == null;
     final visible = TickerMode.valuesOf(context).enabled;
     if (widget.allowBackfill &&
         visible &&
-        pool.needsCoverFacts &&
-        presentation == null &&
+        discover &&
         _discoveryReader == null) {
       _discoveryReader = profile;
     }
@@ -499,8 +537,7 @@ class _BookmarkPoolCoverImageState
         widget.allowBackfill &&
             visible &&
             reader != null &&
-            pool.needsCoverFacts &&
-            presentation == null &&
+            discover &&
             pool.groupIds.isNotEmpty
         ? ref.watch(missingPoolCoverProvider((reader, pool)))
         : null;
@@ -515,6 +552,9 @@ class _BookmarkPoolCoverImageState
     final displayed = presentation == null
         ? backfill?.asData?.value ?? pool
         : pool.copyWith(cover: presentation, coverUrl: presentation.thumbnail);
+    if (!identical(displayed.cover, pool.cover) && blocked(displayed.cover)) {
+      return _present(const MediaAccessPlaceholder.blacklistedCover());
+    }
     final allowed =
         profile != null &&
         displayed.coverUrl != null &&
@@ -522,7 +562,11 @@ class _BookmarkPoolCoverImageState
         (blacklist?.hasValue ?? false) &&
         !blacklist!.isLoading &&
         !blacklist.hasError &&
-        bookmarkCoverAllowed(displayed.cover!, profile, blacklist.requireValue);
+        bookmarkCoverAllowed(
+          displayed.cover!,
+          profile,
+          rulesFor!(displayed.cover!.postId),
+        );
     if (profile != null &&
         displayed.cover != null &&
         displayed.coverUrl != null &&
@@ -561,7 +605,9 @@ class _BookmarkPoolCoverImageState
       widget._frame?.build(null, (_) => image) ?? image;
 
   PoolBookmarkCover? _presentationCover(CollectionBookmark pool) {
-    if (!pool.needsCoverFacts || pool.groupIds.isEmpty) return null;
+    if (!pool.needsCoverFacts || pool.groupIds.isEmpty) {
+      return null;
+    }
     final library = ref.watch(bookmarkProvider).asData?.value;
     if (library == null) return null;
     final saved = library.pools

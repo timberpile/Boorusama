@@ -1,3 +1,7 @@
+import '../../../../content/content_access_provider.dart';
+import '../../../../blacklists/viewer_rules.dart';
+import '../../../../content/content_media_access.dart';
+
 import 'package:dio/dio.dart';
 
 import '../../../../http/client/coordination.dart';
@@ -441,13 +445,76 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
         : ref.listenManual(mediaGroupProvider(group), (_, _) {});
   }
 
+  // Skipping hidden outer Posts can put the immediately preceding family
+  // outside the two-page window. Keep only its reader, never its media.
+
+  int? _previousPage;
+  var _direction = 1;
+
+  ContentAccessContext? _personalDenial(PostViewerEntry entry) {
+    final binding = entry.source;
+    if (binding == null) return null;
+    final access = ref.read(viewerSourceAccessProvider(binding));
+    if (access == null ||
+        !(binding.occurrenceCurrent?.call(access.key) ?? true)) {
+      return null;
+    }
+    final rules = ViewerRules.read(ref.read, access.key, [entry.post]);
+    return rules != null && rules.canReveal ? access : null;
+  }
+
+  bool _postVisible(int index) {
+    final entry = widget.sequence?.entries.elementAtOrNull(index);
+    return entry is! PostViewerEntry ||
+        entry.source?.requiresPostVisibility != true ||
+        (ref.read(savedViewerPostVisibleProvider(entry)) ?? false);
+  }
+
+  // Keep the append-only route indices stable. Skip a withdrawn occurrence
+  // without mounting its Post, publishing a view or trying remote recovery.
+  void _skipHidden(PostViewerEntry entry) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !NavigationActivity.of(context)) return;
+      final pager = _mediaPager!;
+      final entries = widget.sequence!.entries;
+      final index = pager.page;
+      if (entries[index] != entry ||
+          _personalDenial(entry) != null ||
+          (ref.read(savedViewerPostVisibleProvider(entry)) ?? true)) {
+        return;
+      }
+      for (final step in [_direction, -_direction]) {
+        for (
+          var next = index + step;
+          next >= 0 && next < entries.length;
+          next += step
+        ) {
+          if (!_postVisible(next)) continue;
+          pager.resetSheet();
+          pager.jumpToPage(next);
+          return;
+        }
+      }
+      if (ModalRoute.isCurrentOf(context) ?? false) {
+        Navigator.of(context).maybePop();
+      }
+    });
+  }
+
   void _mediaPageChanged() {
+    final page = _mediaPager!.page;
+    if (_previousPage != null && page != _previousPage) {
+      _direction = page > _previousPage! ? 1 : -1;
+    }
+    _previousPage = page;
     for (final entry in _recoveryOwners.entries) {
       if (entry.key != _mediaPager?.page) entry.value.cancel('Viewer moved');
     }
     if (mounted) {
       if (_observedGroup case final group? when _canShowTimeline(group)) {
-        _carriedGroupLayout = ref.read(groupReadingProvider(group)).layout;
+        final reading = ref.read(groupReadingProvider(group));
+
+        _carriedGroupLayout = reading.layout;
       }
       _observeActiveGroup();
       _scheduleMediaCleanup();
@@ -462,6 +529,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     if (_mediaPager != pager) {
       _mediaPager?.currentPage.removeListener(_mediaPageChanged);
       _mediaPager = pager;
+      _previousPage = pager.page;
       pager.currentPage.addListener(_mediaPageChanged);
       _observeActiveGroup();
     }
@@ -539,7 +607,23 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     final selected = members == null
         ? null
         : _checkpoint(entry).indexIn(members);
-    return selected == null ? null : state.postAt(selected);
+    final post = selected == null ? null : state.postAt(selected);
+    // Keep the checkpoint for reactivation without building details or
+    // starting recovery for a blocked Related member.
+    if (post != null &&
+        ref
+                .read(
+                  sessionPostVisibilityProvider((
+                    access: state.access!.key,
+                    post: post,
+                  )),
+                )
+                .asData
+                ?.value !=
+            true) {
+      return null;
+    }
+    return post;
   }
 
   PostDetailsData<Post> _mediaDetails(
@@ -800,6 +884,19 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
         summary.reference.sourceKey.startsWith('related:') ||
         summary.reference.sourceKey.startsWith('pool:');
     return [
+      Consumer(
+        builder: (_, ref, _) {
+          final state = ref.watch(mediaGroupProvider(entry));
+          final access = state.access;
+          if (access == null ||
+              state.failed ||
+              state.members == null ||
+              state.filteredEmpty) {
+            return const SizedBox.shrink();
+          }
+          return ViewerBlacklist(access: access.key, posts: state.rulePosts);
+        },
+      ),
       if (sortable) GroupOrderSelector(entry: entry, compact: true),
       if (_canShowTimeline(entry)) GroupViewToggle(entry: entry, overlay: true),
     ];
@@ -897,6 +994,14 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     final preparedSlots = _prepareGroupWindow(context, pager);
     for (final index in pager.retainedStatePages) {
       final retained = widget.sequence?.entries[index];
+      if (retained is PostViewerEntry &&
+          (retained.source?.requiresPostVisibility ?? false)) {
+        final visible = ref.watch(savedViewerPostVisibleProvider(retained));
+        if (visible != true) {
+          _recoveryOwners[index]?.cancel('Visibility changed');
+        }
+        if (visible == false && index == pager.page) _skipHidden(retained);
+      }
       if (retained is GroupViewerEntry &&
           (index == pager.page ||
               _mediaCheckpoints.containsKey(retained.occurrenceId))) {
@@ -944,7 +1049,9 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
                 final sequence = widget.sequence;
                 final post = sequence == null
                     ? details!.controller.currentPost.value
-                    : sequence.postAt(pager.page) ?? _mediaPostAt(pager.page);
+                    : _postVisible(pager.page)
+                    ? sequence.postAt(pager.page) ?? _mediaPostAt(pager.page)
+                    : null;
                 if (post == null) {
                   _selectedMediaControllers.remove(pager.page);
                   _scheduleMediaCleanup();
@@ -1041,6 +1148,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     hasMediaPager: _hasMediaPager,
     mediaNavigationBuilder: _mediaNavigation,
     pagePostBuilder: _mediaPostAt,
+    postVisible: _postVisible,
     groupHeaderActions: _groupHeaderActions,
     pageSummaryPreviewBuilder: _groupSummaryPreview,
     pageWrapperBuilder: (context, index, child) =>
@@ -1151,6 +1259,38 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
       );
     }
 
+    if (entry is PostViewerEntry &&
+        (entry.source?.requiresPostVisibility ?? false)) {
+      return Consumer(
+        builder: (context, ref, _) {
+          final visible = ref.watch(savedViewerPostVisibleProvider(entry));
+          if (visible != true) {
+            if (_personalDenial(entry) case final access?
+                when visible == false) {
+              return ViewerBlacklist(
+                access: access.key,
+                posts: [entry.post],
+                selected: entry.post,
+                hidden: true,
+              );
+            }
+            return const SizedBox.expand();
+          }
+          final exceptions = entry.source?.displayExceptions;
+          if (exceptions == null) return buildPage();
+          return ProviderScope(
+            overrides: [
+              currentContentDisplayExceptionsProvider.overrideWithValue(
+                (key, post) => identical(entry.post, post)
+                    ? exceptions(key, post)
+                    : const <String>{},
+              ),
+            ],
+            child: buildPage(),
+          );
+        },
+      );
+    }
     if (groupEntry == null || (!mediaGroup && !gallery)) return buildPage();
     // The media-pager itself observes the manifest, but its surrounding
     // Details wrapper otherwise keeps the null Post from the first build.
@@ -1260,7 +1400,9 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
               ? null
               : () {
                   final entry = widget.sequence?.entries[index];
-                  if (entry != null) widget.onEntryDisplayed!(entry);
+                  if (mounted && entry != null && _postVisible(index)) {
+                    widget.onEntryDisplayed!(entry);
+                  }
                 },
           detailsController: details.controller,
           mediaWrapper: widget.mediaWrapper,
@@ -1308,7 +1450,11 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
       final LocalMediaPostData data => data,
       _ => null,
     };
-    final booruRepo = local == null ? ref.watch(booruRepoProvider(auth)) : null;
+    final booruRepo =
+        local == null &&
+            watchContentMediaAccess(ref, auth, post: currentPost).allowed
+        ? ref.watch(booruRepoProvider(auth))
+        : null;
     final currentIndex = controller.currentPage.value;
     final fallbackReason =
         _fallbackReasons[currentIndex] ?? currentPresentation.fallbackReason;
@@ -1355,6 +1501,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
       hasMediaPager: _hasMediaPager,
       mediaNavigationBuilder: _mediaNavigation,
       pagePostBuilder: _mediaPostAt,
+      postVisible: _postVisible,
       groupHeaderActions: _groupHeaderActions,
       pageSummaryPreviewBuilder: _groupSummaryPreview,
       pageWrapperBuilder: (context, index, child) =>
@@ -1440,7 +1587,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     required int index,
     required PostRecoveryCallback recovery,
   }) async {
-    if (!mounted || _recovering.contains(index)) return;
+    if (!mounted || _recovering.contains(index) || !_postVisible(index)) return;
     final binding = widget.sequence?.entries[index].source;
     final startedAccess = binding == null
         ? null
@@ -1478,7 +1625,7 @@ class _MixedPostDetailsViewState extends ConsumerState<_MixedPostDetailsView> {
     }
     _recoveryOwners.remove(index);
     if (!mounted) return;
-    if (owner != null && !listedCurrent()) {
+    if (!_postVisible(index) || (owner != null && !listedCurrent())) {
       setState(() {
         _automaticRecoveryAttempted.remove(index);
         _recovering.remove(index);

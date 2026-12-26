@@ -44,31 +44,20 @@ class BookmarkDetailsMutationState {
     BookmarkUniqueId bookmarkId, {
     Set<String> ignoredGroupIds = const {},
   }) {
-    var bookmarked = library.bookmarksByUniqueId.containsKey(bookmarkId);
     final memberships = {...library.membershipsFor(bookmarkId)};
     for (final entry in pending.entries) {
       if (entry.key.bookmarkId != bookmarkId) continue;
-      final added = entry.value.outcome == BookmarkToggleOutcome.added;
-      {
-        final groupId = entry.key.target.groupId;
-        if (added) {
-          memberships.add(groupId);
-          bookmarked = true;
-        } else {
-          memberships.remove(groupId);
-          // Removing the final group also deletes the bookmark at commit.
-          bookmarked = memberships.isNotEmpty;
-        }
+      final groupId = entry.key.target.groupId;
+      if (entry.value.outcome == BookmarkToggleOutcome.added) {
+        memberships.add(groupId);
+      } else {
+        memberships.remove(groupId);
       }
     }
-    if (memberships.any(ignoredGroupIds.contains)) {
-      memberships.removeAll(ignoredGroupIds);
-      bookmarked = memberships.isNotEmpty;
-    }
+    memberships.removeAll(ignoredGroupIds);
     return selectBookmarkMembershipPresentation(
       library,
       bookmarkId,
-      bookmarked: bookmarked,
       groupMemberships: memberships,
     );
   }

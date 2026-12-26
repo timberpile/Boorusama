@@ -94,6 +94,8 @@ List<PostActionDefinition> postActionDefinitions(
   // The menu's WidgetRef can be disposed while a bulk action is awaiting I/O.
   final container = ProviderScope.containerOf(feedback, listen: false);
   bool current() => feedback.mounted && snapshot.isCurrent(container);
+  bool transferAllowed() => current() && snapshot.canTransfer(container);
+  final canTransfer = snapshot.canTransfer(container, ref: ref);
   Future<void> run(Future<void> Function() action) async {
     try {
       if (!current()) {
@@ -179,7 +181,8 @@ List<PostActionDefinition> postActionDefinitions(
         execute: () =>
             run(() => findOnOtherProfiles(ref, post, access: snapshot.access)),
       ),
-    if (snapshot.allResolved &&
+    if (canTransfer &&
+        snapshot.allResolved &&
         (downloadOverride != null ||
             canDownloadResolved ||
             canUseStoredDownload))
@@ -188,6 +191,7 @@ List<PostActionDefinition> postActionDefinitions(
         label: context.t.download.download,
         icon: Icons.download,
         execute: () => run(() async {
+          if (!transferAllowed()) return;
           if (downloadOverride != null) {
             await downloadOverride();
           } else if (canUseStoredDownload) {
@@ -217,12 +221,12 @@ List<PostActionDefinition> postActionDefinitions(
               if (operation.posts.length == 1) {
                 await operation.notifier.download(
                   operation.posts.single,
-                  isCurrent: current,
+                  isCurrent: transferAllowed,
                 );
               } else {
                 await operation.notifier.bulkDownload(
                   operation.posts,
-                  isCurrent: current,
+                  isCurrent: transferAllowed,
                 );
               }
             }
@@ -283,26 +287,32 @@ List<PostActionDefinition> postActionDefinitions(
         }),
       ),
     if (post != null && config != null) ...[
-      PostActionDefinition(
-        id: PostActionId.share,
-        label: context.t.post.action.share,
-        icon: Icons.share,
-        execute: () => run(
-          () => ref
-              .read(shareProvider)
-              .sharePost(
-                post,
-                config.auth,
-                context: context,
-                configViewer: config.viewer,
-                download: config.download,
-                filenameBuilder: ref.read(
-                  downloadFilenameBuilderProvider(config.auth),
-                ),
-                imageCacheManager: ref.read(defaultImageCacheManagerProvider),
-              ),
+      if (canTransfer)
+        PostActionDefinition(
+          id: PostActionId.share,
+          label: context.t.post.action.share,
+          icon: Icons.share,
+          execute: () => run(
+            () async {
+              if (!transferAllowed()) return;
+              await ref
+                  .read(shareProvider)
+                  .sharePost(
+                    post,
+                    config.auth,
+                    context: context,
+                    configViewer: config.viewer,
+                    download: config.download,
+                    filenameBuilder: ref.read(
+                      downloadFilenameBuilderProvider(config.auth),
+                    ),
+                    imageCacheManager: ref.read(
+                      defaultImageCacheManagerProvider,
+                    ),
+                  );
+            },
+          ),
         ),
-      ),
       if (!(login?.hasStrictSFW ?? true))
         PostActionDefinition(
           id: PostActionId.browser,

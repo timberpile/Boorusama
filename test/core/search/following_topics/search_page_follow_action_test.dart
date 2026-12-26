@@ -158,7 +158,12 @@ void main() {
           ),
         analyticsProvider.overrideWith((ref) => null),
         blacklistTagsProvider.overrideWith((ref, config) => blacklist),
-        blacklistTagEntriesProvider.overrideWith((ref, config) => {}),
+        blacklistTagEntriesProvider.overrideWith(
+          (ref, config) => {
+            for (final rule in blacklist)
+              BlacklistedTagEntry(tag: rule, source: BlacklistSource.global),
+          },
+        ),
         booruConfigProvider.overrideWith(
           () => BooruConfigNotifier(initialConfigs: [config]),
         ),
@@ -437,7 +442,7 @@ void main() {
       expect(find.text('1 Loaded Post'), findsOneWidget);
       expect(find.text('2 Loaded Posts'), findsNothing);
       expect(find.text('1 of 2'), findsOneWidget);
-      final show = find.text('Disable All');
+      final show = find.text('Pause All');
       await tester.ensureVisible(show);
       await tester.tap(show);
       await pumpUntil(tester, () => !model().siteEstimate);

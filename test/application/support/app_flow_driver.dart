@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import 'package:boorusama/core/bookmarks/src/widgets/bookmark_local_group_card.dart';
 import 'package:boorusama/core/bookmarks/src/pages/bookmark_details_page.dart';
 import 'package:boorusama/core/bookmarks/src/pages/bookmark_group_browser_page.dart';
 import 'package:boorusama/core/bookmarks/src/pages/bookmark_page.dart';
@@ -175,7 +176,14 @@ final class AppFlowDriver {
     );
     await harness.settle(tester);
     if (find.byType(BookmarkGroupBrowserPage).evaluate().isNotEmpty) {
-      await tester.tap(find.text(appStrings(tester).bookmark.groups.all));
+      await tester.tap(
+        find
+            .ancestor(
+              of: find.text(appStrings(tester).bookmark.groups.all),
+              matching: find.byType(BookmarkLocalGroupCard),
+            )
+            .hitTestable(),
+      );
       await harness.pumpUntilFound(tester, find.byType(BookmarkPage));
     }
   }

@@ -14,6 +14,7 @@ class MediaGroupPageIndicator extends StatefulWidget {
     required this.page,
     required this.total,
     this.disableAnimation = false,
+    this.incomplete = false,
     super.key,
   });
 
@@ -21,6 +22,7 @@ class MediaGroupPageIndicator extends StatefulWidget {
   final int page;
   final int total;
   final bool disableAnimation;
+  final bool incomplete;
 
   @override
   State<MediaGroupPageIndicator> createState() =>
@@ -48,7 +50,14 @@ class _MediaGroupPageIndicatorState extends State<MediaGroupPageIndicator> {
   @override
   void didUpdateWidget(MediaGroupPageIndicator oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.memberKey != widget.memberKey) _restart();
+    // A final filtered page can resolve after the hint has faded, without
+    // changing the selected occurrence or adding any navigable members.
+    if (oldWidget.memberKey != widget.memberKey ||
+        oldWidget.incomplete != widget.incomplete ||
+        oldWidget.total != widget.total ||
+        oldWidget.page != widget.page) {
+      _restart();
+    }
   }
 
   @override
@@ -60,6 +69,8 @@ class _MediaGroupPageIndicatorState extends State<MediaGroupPageIndicator> {
   @override
   Widget build(BuildContext context) {
     final viewer = PostDetailsPageViewScope.of(context);
+    final counter =
+        '${widget.page} / ${widget.total}${widget.incomplete ? '+' : ''}';
     return IgnorePointer(
       child: ListenableBuilder(
         listenable: Listenable.merge([
@@ -102,8 +113,7 @@ class _MediaGroupPageIndicatorState extends State<MediaGroupPageIndicator> {
                             ? Duration.zero
                             : const Duration(milliseconds: 180),
                         child: Semantics(
-                          label:
-                              '${context.t.content_viewer.pages}: ${widget.page} / ${widget.total}',
+                          label: '${context.t.content_viewer.pages}: $counter',
                           child: ExcludeSemantics(
                             child: DecoratedBox(
                               decoration: BoxDecoration(
@@ -116,7 +126,7 @@ class _MediaGroupPageIndicatorState extends State<MediaGroupPageIndicator> {
                                   vertical: 4,
                                 ),
                                 child: Text(
-                                  '${widget.page} / ${widget.total}',
+                                  counter,
                                   style: const TextStyle(
                                     color: Colors.white70,
                                     fontSize: 12,

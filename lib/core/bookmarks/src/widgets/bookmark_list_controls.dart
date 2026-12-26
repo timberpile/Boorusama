@@ -3,6 +3,7 @@ import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../posts/listing/src/widgets/timeline_count_popup.dart';
+import '../../../posts/listing/src/widgets/post_list_configuration_header.dart';
 import '../types/bookmark_view.dart';
 import 'bookmark_booru_type_selector.dart';
 import 'bookmark_shuffle_button.dart';
@@ -17,6 +18,8 @@ class BookmarkListControls extends StatelessWidget {
     this.mediaFilter,
     this.unavailableDetails,
     this.seenFilter,
+    this.blacklistControls,
+    this.hiddenCount = 0,
     super.key,
   });
 
@@ -27,6 +30,8 @@ class BookmarkListControls extends StatelessWidget {
   final Widget? mediaFilter;
   final Widget? unavailableDetails;
   final Widget? seenFilter;
+  final Widget? blacklistControls;
+  final int hiddenCount;
 
   @override
   Widget build(BuildContext context) {
@@ -59,6 +64,12 @@ class BookmarkListControls extends StatelessWidget {
                         sections: [?unavailableDetails],
                       ),
                     ),
+                    if (blacklistControls case final controls?)
+                      TimelineBlacklistButton(
+                        hiddenCount: hiddenCount,
+                        postCount: (count ?? 0) + hiddenCount,
+                        blacklistControls: controls,
+                      ),
                     for (final group in groups) ...[
                       const SizedBox(
                         height: 24,

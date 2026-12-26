@@ -1,3 +1,9 @@
+import '../../../../core/content/groups/group_source_provider.dart';
+import '../../../../core/posts/details/src/providers/viewer_source_access_provider.dart';
+import '../../../../core/posts/details/src/widgets/mixed_post_details_page.dart';
+import '../../../../core/posts/details/src/widgets/group_viewer_scope.dart';
+import '../../../../core/posts/details/src/widgets/group_reading_controls.dart';
+import '../../../../core/posts/details/src/providers/group_reading_provider.dart';
 import '../../../../core/posts/links/share_group_link_button.dart';
 
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -18,7 +24,6 @@ import '../../../../core/configs/config/types.dart';
 import '../../../../core/content/types.dart';
 import '../../../../core/posts/details/routes.dart';
 import '../../../../core/posts/details/src/types/viewer_entry.dart';
-import '../../../../core/posts/details/src/widgets/content_group_page.dart';
 import '../../../../core/posts/details/src/widgets/post_details_page_view_scope.dart';
 import '../../../../core/posts/details/src/widgets/viewer_entry_navigation_header.dart';
 import '../../../../core/posts/details_pageview/widgets.dart';
@@ -89,20 +94,30 @@ class _SzurubooruPoolDetailPageState
   @override
   Widget build(BuildContext context) {
     final entry = _entry;
-    return entry == null
-        ? ViewerEntryNavigationStatus(
-            child: Text(context.t.bookmark.pool_unavailable),
-          )
-        : ContentGroupPage(
-            entry: entry,
-            embedded: false,
-            prepareSource: (source) {
-              final pool = widget.initialPool;
-              if (source is SzurubooruGroupSource && pool?.postIds != null) {
-                source.seedPool(entry.summary.reference, pool!);
-              }
-            },
-          );
+    if (entry == null) {
+      return ViewerEntryNavigationStatus(
+        child: Text(context.t.bookmark.pool_unavailable),
+      );
+    }
+    final access = ref.watch(viewerSourceAccessProvider(entry.source!));
+    final pool = widget.initialPool;
+    if (access != null && pool?.postIds != null) {
+      final source = ref
+          .watch(contentGroupSourceStateProvider(access.key))
+          .asData
+          ?.value;
+      if (source is SzurubooruGroupSource) {
+        source.seedPool(entry.summary.reference, pool!);
+      }
+    }
+    return MixedPostDetailsPage(
+      posts: const [],
+      entries: [entry],
+      initialIndex: 0,
+      initialThumbnailUrl: null,
+      scrollController: null,
+      disclaimer: null,
+    );
   }
 }
 
@@ -196,6 +211,13 @@ class _SzurubooruPoolDetailContentState
   @override
   Widget build(BuildContext context) {
     final pool = widget.pool;
+    final scope = GroupViewerScope.maybeOf(context);
+    final entry = scope?.onOpenMember == null ? null : scope!.entry;
+    final order = entry == null
+        ? _order
+        : PoolDetailsOrder.values.byName(
+            ref.watch(groupReadingProvider(entry)).orderKey ?? 'order',
+          );
     final config = ref.watchConfig;
     final reference = const ContentReferenceCodec().parse(
       engine: BooruType.szurubooru,
@@ -229,9 +251,9 @@ class _SzurubooruPoolDetailContentState
     ];
     return GroupPostScope(
       scrollController: _scroll,
-      key: ValueKey((reference, _order, perPage)),
+      key: ValueKey((reference, order, perPage)),
       reference: reference,
-      orderKey: _order.name,
+      orderKey: order.name,
       perPage: perPage,
       builder: (context, controller) {
         final grid = PostGrid<Post>(
@@ -248,14 +270,24 @@ class _SzurubooruPoolDetailContentState
                 // default Post Hero tags cannot safely identify occurrences.
                 useHero: false,
                 config: config.auth,
-                onTap: () => goToPostDetailsPageFromController(
-                  ref: ref,
-                  initialIndex: index,
-                  controller: controller,
-                  initialThumbnailUrl: null,
-                  config: config,
-                  hero: false,
-                ),
+                onTap: () {
+                  if (GroupViewerScope.openMember(
+                    context,
+                    controller.selectionKeysBuilder
+                        ?.call(controller.items.toList())
+                        .elementAtOrNull(index),
+                  )) {
+                    return;
+                  }
+                  goToPostDetailsPageFromController(
+                    ref: ref,
+                    initialIndex: index,
+                    controller: controller,
+                    initialThumbnailUrl: null,
+                    config: config,
+                    hero: false,
+                  );
+                },
               ),
           sliverHeaders: [
             if (widget.embedded)
@@ -287,14 +319,21 @@ class _SzurubooruPoolDetailContentState
                 ),
               ),
             SliverToBoxAdapter(
-              child: PoolOrderToggle(value: _order, onChanged: _setOrder),
+              child: PoolOrderToggle(
+                value: order,
+                onChanged: (value) {
+                  if (entry == null) return _setOrder(value);
+                  _selection.disable();
+                  requestGroupSort(context, ref, entry, value.name);
+                },
+              ),
             ),
           ],
         );
         return !widget.embedded
             ? grid
             : PoolGalleryCheckpoint(
-                identity: (widget.storageId, 'szuru-pool-viewport', _order),
+                identity: (widget.storageId, 'szuru-pool-viewport', order),
                 controller: controller,
                 scrollController: _scroll,
                 perPage: perPage,

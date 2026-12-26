@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show Listenable;
 import 'package:equatable/equatable.dart';
 
 import '../../../../configs/config/types.dart';
@@ -24,20 +25,61 @@ final class ViewerContentIdentity extends Equatable {
 
 /// Transient authorization binding. It must never be serialized for restoration.
 final class ViewerSourceBinding {
-  const ViewerSourceBinding(this.config, {this.bookmarkId})
-    : publicOrigin = null;
+  const ViewerSourceBinding(
+    this.config, {
+    this.bookmarkId,
+    this.displayExceptions,
+    this.occurrenceCurrent,
+    this.displayChanges,
+  }) : publicOrigin = null;
 
   /// Pins the public actor. Adding a saved profile cannot upgrade an already
   /// open public viewer to that account; policy changes still get fresh keys.
-  ViewerSourceBinding.publicRead(PostOrigin origin, {this.bookmarkId})
-    : config = BooruConfig.empty,
-      publicOrigin = origin;
+  ViewerSourceBinding.publicRead(
+    PostOrigin origin, {
+    this.bookmarkId,
+    this.displayExceptions,
+    this.occurrenceCurrent,
+    this.displayChanges,
+  }) : config = BooruConfig.empty,
+       publicOrigin = origin;
 
   final BooruConfig config;
   final PostOrigin? publicOrigin;
 
   /// Local saved-record identity; never an upstream Post or member identity.
   final int? bookmarkId;
+
+  /// Only for the exact Post occurrence and current reader. Recheck
+  /// whenever preparing display media, including after asynchronous work.
+  final Set<String> Function(ContentAccessKey, Post)? displayExceptions;
+
+  /// A pushed viewer may outlive its originating grid or current selection.
+  final Listenable? displayChanges;
+
+  /// Independent of temporary rule state. A withdrawn membership cannot be
+  /// offered a reveal, even if the same post is still listed elsewhere.
+  final bool Function(ContentAccessKey)? occurrenceCurrent;
+
+  bool get requiresPostVisibility =>
+      bookmarkId != null || displayExceptions != null;
+
+  ViewerSourceBinding withDisplayExceptions(
+    Set<String> Function(ContentAccessKey, Post) exceptions,
+    Listenable? changes,
+  ) => publicOrigin == null
+      ? ViewerSourceBinding(
+          config,
+          bookmarkId: bookmarkId,
+          displayExceptions: exceptions,
+          displayChanges: changes,
+        )
+      : ViewerSourceBinding.publicRead(
+          publicOrigin!,
+          bookmarkId: bookmarkId,
+          displayExceptions: exceptions,
+          displayChanges: changes,
+        );
 
   BooruConfig? resolve(Iterable<BooruConfig> profiles) {
     if (publicOrigin != null) return null;

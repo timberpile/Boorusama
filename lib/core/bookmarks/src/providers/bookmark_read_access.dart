@@ -138,13 +138,20 @@ ViewerSourceBinding? bookmarkReadBinding(
   WidgetRef ref,
   BookmarkReaderRequest target, {
   int? bookmarkId,
+  Set<String> Function(ContentAccessKey, Post)? displayExceptions,
+  bool Function(ContentAccessKey)? occurrenceCurrent,
 }) {
   final profile = selectBookmarkReadProfile(
     target,
     ref.read(bookmarkReadProfilesProvider),
   );
   if (profile != null) {
-    return ViewerSourceBinding(profile, bookmarkId: bookmarkId);
+    return ViewerSourceBinding(
+      profile,
+      bookmarkId: bookmarkId,
+      displayExceptions: displayExceptions,
+      occurrenceCurrent: occurrenceCurrent,
+    );
   }
   final policy = ref.read(anonymousSourcePolicyProvider);
   final source = target.site == null
@@ -155,5 +162,10 @@ ViewerSourceBinding? bookmarkReadBinding(
           normalizePostSourceHost(source.site.toString()) !=
               target.origin.sourceHost
       ? null
-      : ViewerSourceBinding.publicRead(target.origin, bookmarkId: bookmarkId);
+      : ViewerSourceBinding.publicRead(
+          target.origin,
+          bookmarkId: bookmarkId,
+          displayExceptions: displayExceptions,
+          occurrenceCurrent: occurrenceCurrent,
+        );
 }

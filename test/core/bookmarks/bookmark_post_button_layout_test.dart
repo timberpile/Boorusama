@@ -19,6 +19,7 @@ import 'package:boorusama/core/bookmarks/src/types/bookmark.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_group.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_library_state.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_target.dart';
+import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_folder_picker_contents.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/bookmark_group_picker.dart';
 import 'package:boorusama/core/bookmarks/src/widgets/scoped_bookmark_button.dart';
@@ -39,6 +40,54 @@ String _recentPathGroupId(int index) =>
     '550e8400-e29b-41d4-a716-4466554400${(index + 3).toString().padLeft(2, '0')}';
 
 void main() {
+  for (final scoped in [false, true]) {
+    testWidgets('received post counts only writable groups (scoped=$scoped)', (
+      tester,
+    ) async {
+      final notifier = await _pump(
+        tester,
+        scoped: scoped,
+        received: true,
+        memberships: 0,
+        includeEmptyGroup: true,
+      );
+      final button = find.byType(IconButton);
+      void check(int count) {
+        expect(
+          tester.widget<Icon>(find.byIcon(Symbols.bookmark)).fill,
+          count > 0 ? 1 : 0,
+        );
+        expect(
+          tester.widget<Badge>(find.byType(Badge)).isLabelVisible,
+          count > 1,
+        );
+        if (count > 1) expect(find.text('$count'), findsOneWidget);
+      }
+
+      check(0);
+      for (final (name, count) in [
+        ('Saved', 1),
+        ('Other', 2),
+        ('Saved', 1),
+        ('Other', 0),
+      ]) {
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(find.text('Received'), findsNothing);
+        await tester.tap(find.text(name));
+        await tester.pumpAndSettle();
+        check(count);
+      }
+      expect(notifier.toggles, [
+        _groupId,
+        _otherGroupId,
+        _groupId,
+        _otherGroupId,
+      ]);
+      await _unmount(tester);
+    });
+  }
+
   for (final likeButton in [false, true]) {
     for (final memberships in [0, 1, 2]) {
       testWidgets(
@@ -64,12 +113,10 @@ void main() {
             expect(data.flagsCollection.isButton, isTrue);
             expect(data.flagsCollection.isEnabled, Tristate.isTrue);
             expect(data.hasAction(SemanticsAction.tap), isTrue);
-            if (likeButton) {
-              expect(
-                data.flagsCollection.isToggled,
-                memberships > 0 ? Tristate.isTrue : Tristate.isFalse,
-              );
-            }
+            expect(
+              data.flagsCollection.isToggled,
+              memberships > 0 ? Tristate.isTrue : Tristate.isFalse,
+            );
             node.owner!.performAction(node.id, SemanticsAction.tap);
             await tester.pumpAndSettle();
             expect(find.byType(BookmarkGroupPicker), findsOneWidget);
@@ -419,6 +466,7 @@ Future<_Library> _pump(
   bool manyGroups = false,
   bool modal = false,
   bool scoped = false,
+  bool received = false,
   bool ignoreSyncedGroup = false,
   int memberships = 1,
   double textScale = 1,
@@ -444,8 +492,28 @@ Future<_Library> _pump(
   );
   final notifier = _Library(
     BookmarkLibraryState(
-      bookmarks: memberships > 0 ? [bookmark] : [],
+      bookmarks: received || memberships > 0 ? [bookmark] : [],
+      mirrors: received
+          ? BookmarkMirrorState(
+              epoch: 1,
+              owners: {
+                _recentPathGroupId(0): BookmarkMirrorOwner(
+                  publisher: '22222222-2222-4222-8222-222222222222',
+                  source: '33333333-3333-4333-8333-333333333333',
+                  revision: 1,
+                  payloadDigest: 'a' * 64,
+                  groupDigest: 'b' * 64,
+                ),
+              },
+            )
+          : const BookmarkMirrorState.empty(),
       groups: [
+        if (received)
+          BookmarkGroup(
+            id: _recentPathGroupId(0),
+            name: 'Received',
+            bookmarkIds: {bookmark.id},
+          ),
         if (recent)
           for (final (index, name) in recentFolderName.split(' / ').indexed)
             BookmarkGroup(
@@ -571,6 +639,7 @@ class _Library extends BookmarkLibraryNotifier {
               bookmark,
         ],
         groups: groups,
+        mirrors: current.mirrors,
       ),
     );
     return added ? BookmarkToggleOutcome.added : BookmarkToggleOutcome.removed;

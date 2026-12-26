@@ -7,8 +7,6 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../../../core/bookmarks/providers.dart';
 import '../../../core/bookmarks/src/providers/bookmark_button_state_provider.dart';
 import '../../../core/bookmarks/src/widgets/scoped_bookmark_button.dart';
-import '../../../core/bookmarks/src/data/bookmark_convert.dart';
-import '../../../core/bookmarks/src/types/bookmark_library_state.dart';
 import '../../../core/bookmarks/src/widgets/bookmark_group_picker.dart';
 import '../../../core/bookmarks/src/widgets/selected_content_groups_bookmark_button.dart';
 import '../../../core/configs/config/types.dart';
@@ -81,27 +79,6 @@ BookmarkPickerRequest? _pageRequest(
 bool _current(ProviderContainer container, GroupBookmarkPresentationData data) {
   final access = container.read(contentAccessContextProvider(data.access.key));
   return access != null && data.access.hasSameAuthorization(access);
-}
-
-Set<String> _memberships(
-  BookmarkLibraryState? library,
-  BookmarkPickerRequest request,
-) {
-  if (library == null) return const {};
-  if (request case ContentGroupBookmarkPickerRequest(:final draft)) {
-    final id = library.idByContent[draft.reference.identity];
-    return id == null ? const {} : library.membershipsForId(id);
-  }
-  if (request case PostBookmarkPickerRequest(:final post)) {
-    if (library.hasUnifiedRecords) {
-      final saved = library.storedBookmarkForPost(post);
-      return saved == null ? const {} : library.membershipsForId(saved.id);
-    }
-    return library.membershipsFor(
-      bookmarkIdentityForPost(post, request.config.booruIdHint),
-    );
-  }
-  return const {};
 }
 
 Future<void> _showPicker(
@@ -230,16 +207,18 @@ class _PixivWorkBookmarkButtonState
     final owner = _owner;
     final library = ref.watch(bookmarkProvider);
     ref.watch(contentAccessContextProvider(data.access.key));
-    final groups = _memberships(library.valueOrNull, owner);
+    final groups = selectLocalPickerMemberships(library.valueOrNull, owner);
     final enabled = !library.isLoading && _isCurrent(data, owner);
     final alternatives = !_isSinglePage(data);
     final page = _pageRequest(data, statusOnly: true);
     final ignoredGroups = ref.watch(ignoredFavoritesBookmarkGroupsProvider);
     final pageSaved =
         page != null &&
-        _memberships(library.valueOrNull, page).any(
-          (id) => !ignoredGroups.contains(id),
-        );
+        selectLocalPickerMemberships(
+          library.valueOrNull,
+          page,
+          ignoredGroups: ignoredGroups,
+        ).isNotEmpty;
     final status =
         '${context.t.content_viewer.bookmark_work}: '
         '${groups.isNotEmpty ? context.t.content_viewer.bookmark_saved : context.t.content_viewer.bookmark_unsaved}; '
@@ -315,8 +294,13 @@ class _BookmarkChoices extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final library = ref.watch(bookmarkProvider).valueOrNull;
+    final ignoredGroups = ref.watch(ignoredFavoritesBookmarkGroupsProvider);
     Widget choice(String key, String title, BookmarkPickerRequest request) {
-      final groups = _memberships(library, request);
+      final groups = selectLocalPickerMemberships(
+        library,
+        request,
+        ignoredGroups: ignoredGroups,
+      );
       final saved = groups.isNotEmpty;
       return Semantics(
         selected: saved,

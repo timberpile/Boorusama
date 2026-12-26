@@ -48,14 +48,22 @@ bool groupAllowsRating(BooruConfig config, Rating rating) =>
         config.granularRatingFilters?.ratings.contains(rating) ?? false,
     };
 
-/// Cover tags describe one selected Post. Never substitute a site URL or zero
-/// score for facts needed by a newly applied blacklist expression.
 bool groupCoverPassesBlacklist(
   GroupCoverVisibility facts,
   Set<String> blacklist, {
   int? postId,
+}) => groupCoverBlacklistMatch(facts, blacklist, postId: postId) == false;
+
+/// Null means the saved facts cannot verify the policy. Only true warrants
+/// a blacklist explanation. Both true and null prevent displaying the image.
+/// Cover tags describe one selected Post. Never substitute a site URL or zero
+/// score for facts needed by a newly applied blacklist expression.
+bool? groupCoverBlacklistMatch(
+  GroupCoverVisibility facts,
+  Set<String> blacklist, {
+  int? postId,
 }) {
-  if (facts.tagCoverage != MetadataCoverage.complete) return false;
+  if (facts.tagCoverage != MetadataCoverage.complete) return null;
   final extra = facts.postFacts;
   final factExpressions = RegExp(
     r'(?:^|\s)[~-]?(source|score|downvotes|uploader|uploaderid):',
@@ -63,12 +71,7 @@ bool groupCoverPassesBlacklist(
   );
   // Status implementations are engine-specific; deleted/banned flags do not
   // prove arbitrary status expressions such as pending or flagged.
-  if (blacklist.any(
-    (p) => RegExp(r'(?:^|\s)[~-]?status:', caseSensitive: false).hasMatch(p),
-  )) {
-    return false;
-  }
-  if (extra == null && blacklist.any(factExpressions.hasMatch)) return false;
+  final status = RegExp(r'(?:^|\s)[~-]?status:', caseSensitive: false);
   final data = TagFilterData(
     tags: facts.tags.map((v) => v.toLowerCase()).toSet(),
     rating: Rating.parse(facts.rating),
@@ -79,7 +82,16 @@ bool groupCoverPassesBlacklist(
     source: extra?['source'] as String?,
     id: postId,
   );
-  return !blacklist.any(
-    (pattern) => checkIfTagsContainsRawTagExpression(data, pattern),
-  );
+  var unresolved = false;
+  for (final rule in blacklist) {
+    // Each entry is an independent rule. Do not evaluate just the supported
+    // parts of a compound rule or let an unknown entry mask a proven match.
+    if (status.hasMatch(rule) ||
+        (extra == null && factExpressions.hasMatch(rule))) {
+      unresolved = true;
+      continue;
+    }
+    if (checkIfTagsContainsRawTagExpression(data, rule)) return true;
+  }
+  return unresolved ? null : false;
 }

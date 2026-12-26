@@ -205,7 +205,7 @@ List<Post> _visiblePosts(
     if (rule34VideoPostFromItem(item, profileId: config.id) case final post
         when ref
                 .watch(
-                  contentPostVisibilityProvider((access: access, post: post)),
+                  sessionPostVisibilityProvider((access: access, post: post)),
                 )
                 .asData
                 ?.value ??

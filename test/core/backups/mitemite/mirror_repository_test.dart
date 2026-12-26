@@ -7,8 +7,11 @@ import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_group_hive_objec
 import 'package:boorusama/core/bookmarks/src/data/hive/bookmark_hive_object.dart';
 import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_group_repository.dart';
 import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_repository.dart';
+import 'package:boorusama/core/bookmarks/src/providers/bookmark_group_selectors.dart';
 import 'package:boorusama/core/bookmarks/src/services/bookmark_library_service.dart';
 import 'package:boorusama/core/bookmarks/src/services/bookmark_storage_migration.dart';
+import 'package:boorusama/core/bookmarks/src/services/bookmark_series_projection.dart';
+import 'package:boorusama/core/posts/filter/types.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_grid_entry.dart';
 import 'package:boorusama/core/bookmarks/src/types/content_group_bookmark.dart';
@@ -107,18 +110,26 @@ void main() {
 
   Future<BookmarkGroup> install({
     bool withRecord = true,
+    bool page = false,
     bool streamRecords = false,
   }) async {
     final at = DateTime.utc(2026, 11, 14);
     final records = <Bookmark>[];
     if (withRecord) {
       final access = workAccess();
-      final draft = PixivWorkBookmarkTarget(
-        access: access,
-        summary: pixivWorkSummary(work(), access),
-      ).draft(currentAccess: access, at: at);
       records.add(
-        bookmarkWithId(draft, (await repository.reserveIds(1)).single),
+        bookmarkWithId(
+          page
+              ? PixivPageBookmarkTarget(
+                  access: access,
+                  post: pixivWorkPagePosts(work(), access).last,
+                ).draft(currentAccess: access, at: at)
+              : PixivWorkBookmarkTarget(
+                  access: access,
+                  summary: pixivWorkSummary(work(), access),
+                ).draft(currentAccess: access, at: at),
+          (await repository.reserveIds(1)).single,
+        ),
       );
     }
     final group = BookmarkGroup(
@@ -151,6 +162,79 @@ void main() {
     return group;
   }
 
+  test('revealing a filtered received Page does not save it locally', () async {
+    await install(page: true);
+    final state = await service.load();
+    final page = state.items.single;
+    final entry = BookmarkPostEntry(page);
+    List<BookmarkGridEntry> visible(Set<String> rules) =>
+        visibleBookmarkGridEntries([
+          entry,
+        ], filterTags([page.post], rules)).entries;
+
+    expect(visible({'fixture'}), isEmpty);
+    expect(visible({}).single, same(entry));
+    expect(state.membershipsForId(page.id), {local});
+    expect(state.localBookmarkIds, isEmpty);
+    expect(
+      selectBookmarkMembershipPresentation(state, page.uniqueId).isBookmarked,
+      isFalse,
+    );
+  });
+
+  for (final isPage in [true, false]) {
+    test(
+      'received ${isPage ? 'Page' : 'Work'} survives local removal, Undo and cold reopen',
+      () async {
+        final mirror = await install(page: isPage);
+        final owner = (await repository.readMirrorState()).owners[local];
+        final record = (await service.load()).records.single;
+        final target = await service.createGroup('Writable');
+        Future<void> check(bool saved) async {
+          final state = await service.load();
+          expect(state.groupsById[local], mirror);
+          expect(state.mirrors.owners[local], owner);
+          expect(state.records.single, record);
+          expect(state.items, hasLength(isPage ? 1 : 0));
+          expect(state.localBookmarkIds.contains(record.id), saved);
+          expect(state.membershipsForId(record.id), {
+            local,
+            if (saved) target.id,
+          });
+          if (!isPage) return;
+          final page = state.items.single;
+          final presentation = selectBookmarkMembershipPresentation(
+            state,
+            page.uniqueId,
+          );
+          expect(presentation.isBookmarked, saved);
+          expect(presentation.namedGroupCount, saved ? 1 : 0);
+        }
+
+        await check(false);
+        await expectLater(
+          groups.replaceMemberships(local, {}),
+          throwsA(isA<BookmarkMirrorReadOnly>()),
+        );
+        await service.addBookmarksToGroup([record], target.id);
+        await check(true);
+        final removal = await service.removeBookmarksFromGroup([
+          record,
+        ], target.id);
+        expect(removal.deletedCount, 0);
+        await check(false);
+        await service.undoRemoval(removal);
+        await check(true);
+        await Hive.close();
+        await open();
+        await check(true);
+        await service.removeBookmarksFromGroup([record], target.id);
+        await Hive.close();
+        await open();
+        await check(false);
+      },
+    );
+  }
   test(
     'durable bucket patch replays without replacing the base Hive group',
     () async {

@@ -243,7 +243,8 @@ class EditBlacklistActionSheet extends ConsumerWidget {
         .watch(blacklistTagEntriesProvider(config))
         .when(
           data: (entries) {
-            final sources = entries.map((e) => e.source).toSet();
+            final sources = entries.map((e) => e.source).toSet()
+              ..remove(BlacklistSource.mandatory);
 
             return sources.isNotEmpty
                 ? Column(
@@ -264,6 +265,7 @@ class EditBlacklistActionSheet extends ConsumerWidget {
                                 isAntiAlias: true,
                                 filterQuality: FilterQuality.none,
                               ),
+                              BlacklistSource.mandatory ||
                               BlacklistSource.booruSpecific =>
                                 ConfigAwareWebsiteLogo(
                                   url: config.auth.url,
@@ -297,6 +299,7 @@ class EditBlacklistActionSheet extends ConsumerWidget {
                             BlacklistSource.global => Text(
                               context.t.posts.actions.edit_global_blacklist,
                             ),
+                            BlacklistSource.mandatory ||
                             BlacklistSource.booruSpecific => Text(
                               context
                                   .t

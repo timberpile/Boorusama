@@ -1,3 +1,5 @@
+import '../../../core/blacklists/viewer_rules.dart';
+
 import 'package:booru_clients/rule34video.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
@@ -7,7 +9,7 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../core/configs/config/providers.dart';
 import '../../../core/content/content_media_failures.dart';
-import '../../../core/developer_options/blocked_media_placeholder.dart';
+import '../../../core/content/media_access_placeholder.dart';
 import '../../../core/posts/post/types.dart';
 import '../../../core/settings/providers.dart';
 import '../../../core/settings/routes.dart';
@@ -228,7 +230,17 @@ class _Rule34VideoMediaState extends ConsumerState<Rule34VideoMedia>
     }
     if (_player == null) _reportRatio(_aspectRatio(state.presentation));
     if (state.failure == Rule34VideoViewerFailure.contentBlocked) {
-      return const BlockedMediaPlaceholder(borderRadius: BorderRadius.zero);
+      final access = widget.request.access;
+      final post = state.hiddenPost;
+      if (access != null && post != null) {
+        return ViewerBlacklist(
+          access: access,
+          posts: [post],
+          selected: post,
+          hidden: true,
+        );
+      }
+      return MediaAccessPlaceholder(blacklisted: state.blacklisted);
     }
     final session = _session;
     if (!widget.canRetain ||

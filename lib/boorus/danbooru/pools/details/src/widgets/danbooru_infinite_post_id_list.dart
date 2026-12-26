@@ -81,7 +81,8 @@ class DanbooruInfinitePostIdList extends ConsumerWidget {
                 ? (context, itemBuilder) => PostGridSliver<Post>(
                     postController: controller,
                     itemBuilder: itemBuilder,
-                    emptyBuilder: (context) => controller.count.value == null
+                    emptyBuilder: (context) =>
+                        controller.exactResultCount == null
                         ? Padding(
                             padding: const EdgeInsets.all(16),
                             child: Text(

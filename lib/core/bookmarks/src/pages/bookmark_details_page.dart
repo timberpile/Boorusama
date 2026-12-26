@@ -2,6 +2,7 @@ import '../providers/bookmark_read_access.dart';
 
 import 'dart:async';
 
+import '../../../posts/details/src/providers/viewer_source_access_provider.dart';
 import '../../../posts/details/src/types/viewer_entry.dart';
 import '../../../backups/mitemite/providers.dart';
 import '../../../backups/mitemite/actions.dart';
@@ -130,6 +131,15 @@ class _BookmarkDetailsPageState extends ConsumerState<BookmarkDetailsPage> {
   @override
   Widget build(BuildContext context) {
     final library = ref.watch(bookmarkProvider).valueOrNull;
+
+    // A publisher may withdraw a membership without changing reader policy.
+    ref.listen(bookmarkProvider, (_, _) {
+      for (final entry in _entries.whereType<PostViewerEntry>()) {
+        if (entry.source?.displayExceptions == null) continue;
+        final visibility = savedViewerPostVisibleProvider(entry);
+        if (ref.exists(visibility)) ref.invalidate(visibility);
+      }
+    });
 
     return MixedPostDetailsPage(
       posts: widget.posts,

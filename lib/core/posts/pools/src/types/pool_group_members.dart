@@ -14,9 +14,11 @@ final class PoolGroupMembers {
     required this.access,
     required this.fetchPosts,
     this.accessibleTotal,
+    this.denied,
   });
 
   final ContentAccessContext access;
+  final bool Function(int)? denied;
   final int? Function(List<int>)? accessibleTotal;
   final Future<List<Post>> Function(List<int> ids) fetchPosts;
   final _cursorScope = const Uuid().v4();
@@ -147,10 +149,13 @@ final class PoolGroupMembers {
               sourcePosition: position,
               availability: hydrated.containsKey(ids[position])
                   ? MemberAvailability.available
+                  : (denied?.call(ids[position]) ?? false)
+                  ? MemberAvailability.unavailable
                   : MemberAvailability.unknown,
             ),
         ],
         sourceTotal: ids.length,
+        incompleteManifest: !exactTotalAllowed,
         total: accessibleTotal == null
             ? ids.length
             : exactTotalAllowed

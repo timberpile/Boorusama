@@ -1,3 +1,4 @@
+import '../../../../blacklists/viewer_rules.dart';
 import '../../../../navigation/destination_activity.dart';
 
 // Flutter imports:
@@ -60,6 +61,7 @@ class PostDetailsPageScaffold<T extends Post> extends ConsumerStatefulWidget {
     this.hasMediaPager,
     this.mediaNavigationBuilder,
     this.pagePostBuilder,
+    this.postVisible,
     this.groupHeaderActions = const [],
     this.pageSummaryPreviewBuilder,
     this.pageWrapperBuilder,
@@ -86,6 +88,7 @@ class PostDetailsPageScaffold<T extends Post> extends ConsumerStatefulWidget {
 
   /// The selected real Post in a media-pager entry; never a synthetic Group Post.
   final Post? Function(int)? pagePostBuilder;
+  final bool Function(int)? postVisible;
   final Widget Function(BuildContext, int, Widget)? pageWrapperBuilder;
   final PostDetailsUIBuilder? uiBuilder;
   final Set<DetailsPart>? preferredParts;
@@ -119,7 +122,9 @@ class _PostDetailPageScaffoldState<T extends Post>
   int get _pageCount => widget.sequence?.entries.length ?? _posts.length;
   Post? _directPostAt(int page) => widget.sequence == null
       ? _posts.elementAtOrNull(page)
-      : widget.sequence!.postAt(page);
+      : (widget.postVisible?.call(page) ?? true)
+      ? widget.sequence!.postAt(page)
+      : null;
   Post? _postAt(int page) =>
       _directPostAt(page) ?? widget.pagePostBuilder?.call(page);
   bool get _isPostPage => _postAt(_controller.page) != null;
@@ -468,6 +473,26 @@ class _PostDetailPageScaffoldState<T extends Post>
             (widget.hasMediaPager?.call(index) ?? false),
         headerActions: widget.groupHeaderActions,
         leftActions: [
+          if (widget.groupHeaderActions.isEmpty)
+            ValueListenableBuilder(
+              valueListenable: _controller.currentPage,
+              builder: (context, index, _) => Consumer(
+                builder: (_, ref, _) {
+                  final post = _directPostAt(index);
+                  if (post == null) return const SizedBox.shrink();
+                  final key = viewerPostAccess(
+                    ref,
+                    post,
+                    source: widget.sequence?.entries
+                        .elementAtOrNull(index)
+                        ?.source,
+                  );
+                  return key == null
+                      ? const SizedBox.shrink()
+                      : ViewerBlacklist(access: key, posts: [post]);
+                },
+              ),
+            ),
           if (widget.controller?.dislclaimer != null)
             KurumiCircularIconButton(
               icon: const Icon(
@@ -588,7 +613,12 @@ class _PostDetailPageScaffoldState<T extends Post>
               if (widget.viewerWarning case final warning?)
                 Align(
                   alignment: Alignment.topCenter,
-                  child: warning,
+                  // The fallback can coexist with both Single and Details
+                  // chrome. Leave the 48dp controls and their margins clear.
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 64),
+                    child: warning,
+                  ),
                 ),
             ],
           ),

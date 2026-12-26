@@ -1,3 +1,4 @@
+import '../../../blacklists/session.dart';
 import '../providers/bookmark_read_access.dart';
 import '../providers/native_work_mosaic_cover.dart';
 
@@ -12,6 +13,7 @@ import '../../../blacklists/providers.dart';
 import '../../../configs/config/types.dart';
 import '../../../configs/manage/widgets.dart';
 import '../../../content/types.dart';
+import '../../../content/media_access_placeholder.dart';
 import '../../../content/groups/group_capability.dart';
 import '../../../content/groups/group_source_provider.dart';
 import '../../../content/groups/group_visibility.dart';
@@ -160,25 +162,39 @@ class BookmarkNativeGroupCard extends ConsumerWidget {
   }
 }
 
+int? nativeCoverPostId(GroupCover cover) {
+  final key = cover.representedPost?.sourceKey;
+  return key != null && key.startsWith('id:')
+      ? int.tryParse(key.substring(3))
+      : null;
+}
+
+bool? _nativeCoverMatch(GroupCover cover, Set<String> blacklist) {
+  final facts = cover.visibility;
+  if (facts == null) return null;
+  return groupCoverBlacklistMatch(
+    facts,
+    blacklist,
+    postId: nativeCoverPostId(cover),
+  );
+}
+
+bool _nativeCoverAccessible(GroupCover cover, BooruConfig config) {
+  final facts = cover.visibility;
+  return facts != null &&
+      groupAllowsRating(config, Rating.parse(facts.rating)) &&
+      !facts.deleted &&
+      !facts.banned;
+}
+
 bool nativeGroupCoverAllowed(
   GroupCover? cover,
   BooruConfig config,
   Set<String> blacklist,
-) {
-  final visibility = cover?.visibility;
-  return visibility != null &&
-      visibility.tagCoverage == MetadataCoverage.complete &&
-      groupAllowsRating(config, Rating.parse(visibility.rating)) &&
-      !visibility.deleted &&
-      !visibility.banned &&
-      groupCoverPassesBlacklist(
-        visibility,
-        blacklist,
-        postId: cover?.representedPost?.sourceKey.startsWith('id:') ?? false
-            ? int.tryParse(cover!.representedPost!.sourceKey.substring(3))
-            : null,
-      );
-}
+) =>
+    cover != null &&
+    _nativeCoverAccessible(cover, config) &&
+    _nativeCoverMatch(cover, blacklist) == false;
 
 /// The same retained cover/policy/cache path serves native cards and local
 /// mosaics. A known cached sample may replace a missing thumbnail; no original
@@ -219,8 +235,17 @@ class BookmarkNativeGroupCover extends ConsumerWidget {
         reader: BookmarkReaderRequest.reference(bookmark.reference),
       );
     }
-    if (blacklist.hasError ||
-        !nativeGroupCoverAllowed(cover, config, blacklist.requireValue)) {
+    final id = nativeCoverPostId(cover);
+    final match = blacklist.hasError
+        ? null
+        : _nativeCoverMatch(
+            cover,
+            displayRulesFor(ref.watch, config, blacklist.requireValue)(id),
+          );
+    if (match ?? false) {
+      return const MediaAccessPlaceholder.blacklistedCover();
+    }
+    if (match == null || !_nativeCoverAccessible(cover, config)) {
       return _NativeCoverFailure(onFailed: onFailed);
     }
     final selectedUrl = defaultStaticGridThumbnailUrl(

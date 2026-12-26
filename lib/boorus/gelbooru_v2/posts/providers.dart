@@ -2,7 +2,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
-import '../../../core/blacklists/providers.dart';
+import '../../../core/posts/details/src/providers/detail_strip.dart';
 import '../../../core/configs/config/types.dart';
 import '../../../core/posts/details/types.dart';
 import '../../../core/posts/post/providers.dart';
@@ -73,12 +73,7 @@ final gelbooruV2ChildPostsProvider = FutureProvider.autoDispose
       (ref, params) {
         final (filter, config, post) = params;
 
-        return ref
-            .watch(originAwarePostRepoProvider(config))
-            .getPostsFromTagWithBlacklist(
-              tag: post.relationshipQuery,
-              blacklist: ref.watch(blacklistTagsProvider(filter).future),
-            );
+        return detailStripPosts(ref, filter, config, post.relationshipQuery);
       },
     );
 

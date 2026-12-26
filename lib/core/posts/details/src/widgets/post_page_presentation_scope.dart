@@ -1,3 +1,4 @@
+import '../../../../content/content_access_provider.dart';
 import '../types/viewer_entry.dart';
 
 // Package imports:
@@ -99,10 +100,24 @@ class PostPagePresentationScope extends ConsumerWidget {
         (groupBuilder == null ? null : access?.config) ??
         BooruConfig.empty;
 
+    final needsPolicy =
+        binding == null &&
+        config != BooruConfig.empty &&
+        post?.origin.booruType == config.auth.booruType &&
+        post?.origin.sourceHost == normalizePostSourceHost(config.url) &&
+        !(ref
+                .watch(contentEffectiveBlacklistProvider(config.id))
+                .asData
+                ?.value
+                .isEmpty ??
+            false);
+    final reader = needsPolicy
+        ? ref.watch(contentProfileAccessProvider(config.id))
+        : access;
     return CurrentBooruConfigScope(
       config: config,
-      accessKey: access?.key,
-      requireAccess: binding != null,
+      accessKey: reader?.key,
+      requireAccess: binding != null || needsPolicy,
       bookmarkId: binding?.bookmarkId,
       child: InheritedPost(
         presentationContext: presentation?.context,

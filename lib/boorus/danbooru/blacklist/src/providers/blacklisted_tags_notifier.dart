@@ -129,7 +129,10 @@ class DanbooruBlacklistTagRepository implements BlacklistTagRefRepository {
   const DanbooruBlacklistTagRepository();
 
   @override
-  Set<String> getBlacklistedTags(Ref ref, BooruConfigAuth config) {
+  ({Set<String> personal, Set<String> mandatory}) getBlacklistedTags(
+    Ref ref,
+    BooruConfigAuth config,
+  ) {
     // Server preferences enrich local filtering; they are not permission to
     // read an already cached image. Never hold the local library behind a
     // pending/failed current-user request. Watching the AsyncValue still updates
@@ -139,7 +142,7 @@ class DanbooruBlacklistTagRepository implements BlacklistTagRefRepository {
         .valueOrNull;
 
     if (currentUser == null) {
-      return {};
+      return (personal: <String>{}, mandatory: <String>{});
     }
 
     final danbooruBlacklistedTags =
@@ -149,10 +152,14 @@ class DanbooruBlacklistTagRepository implements BlacklistTagRefRepository {
     final booru = ref.watch(danbooruProvider);
     final censoredTagsBanned = booru.hasCensoredTagsBanned(config.url);
 
-    return {
-      ...danbooruBlacklistedTags,
-      if (!isUnverified && censoredTagsBanned && !currentUser.level.isGoldPlus)
-        ...kCensoredTags,
-    };
+    return (
+      personal: danbooruBlacklistedTags.toSet(),
+      mandatory: <String>{
+        if (!isUnverified &&
+            censoredTagsBanned &&
+            !currentUser.level.isGoldPlus)
+          ...kCensoredTags,
+      },
+    );
   }
 }

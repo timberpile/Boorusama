@@ -1,3 +1,4 @@
+import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/providers.dart';
 import 'package:boorusama/core/posts/favorites/providers.dart';
@@ -79,6 +80,31 @@ void main() {
       container.read(currentReadOnlyBooruConfigAuthProvider),
       selectedProfile.auth,
     );
+  });
+
+  testWidgets('selection transfers follow the current reader policy', (
+    tester,
+  ) async {
+    final policy = StateProvider<AsyncValue<Set<String>>>(
+      (_) => const AsyncLoading(),
+    );
+    await _pumpActions(
+      tester,
+      isDevEnvironment: false,
+      width: 620,
+      policy: policy,
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(DanbooruMultiSelectionActions)),
+    );
+    expect(find.text('Download'), findsNothing);
+    container.read(policy.notifier).state = const AsyncData(<String>{});
+    await tester.pumpAndSettle();
+    expect(find.text('Download').hitTestable(), findsOneWidget);
+    container.read(policy.notifier).state = const AsyncData({'-absent'});
+    await tester.pumpAndSettle();
+    expect(find.text('Download'), findsNothing);
+    expect(find.text('Bookmark'), findsOneWidget);
   });
 
   for (final width in [210.0, 360.0]) {
@@ -344,21 +370,23 @@ Future<void> _pumpActions(
   _RecordingNavigatorObserver? navigator,
   double width = 210,
   BooruConfig? actionProfile,
+  StateProvider<AsyncValue<Set<String>>>? policy,
 }) async {
   await tester.runAsync(() => LocaleSettings.setLocaleRaw(locale));
   addTearDown(
     () => tester.runAsync(() => LocaleSettings.setLocaleRaw('en-US')),
   );
 
-  final config =
-      BooruConfig.defaultConfig(
-        booruType: BooruType.danbooru,
-        url: 'https://danbooru.donmai.us',
-        customDownloadFileNameFormat: null,
-      ).copyWith(
-        login: loggedIn ? 'test-account' : '',
-        apiKey: loggedIn ? 'test-api-key' : '',
-      );
+  final config = BooruConfig.fromJson({
+    ...BooruConfig.defaultConfig(
+      booruType: BooruType.danbooru,
+      url: 'https://danbooru.donmai.us',
+      customDownloadFileNameFormat: null,
+    ).toJson(),
+    'id': '00000000-0000-4000-8000-000000000033',
+    'login': loggedIn ? 'test-account' : '',
+    'apiKey': loggedIn ? 'test-api-key' : '',
+  });
   final targetConfig = actionProfile ?? config;
   final posts = List<Post>.generate(
     selectedCount,
@@ -412,6 +440,10 @@ Future<void> _pumpActions(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        contentEffectiveBlacklistProvider.overrideWith(
+          (ref, _) =>
+              policy == null ? const AsyncData(<String>{}) : ref.watch(policy),
+        ),
         booruConfigProvider.overrideWith(
           () => BooruConfigNotifier(initialConfigs: [config, ?actionProfile]),
         ),

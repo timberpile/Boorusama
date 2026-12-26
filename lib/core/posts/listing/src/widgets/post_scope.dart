@@ -1,3 +1,7 @@
+import '../../../../content/content_access_provider.dart';
+import '../../../../content/content_access.dart';
+import '../../../../blacklists/session.dart';
+
 import 'dart:async';
 
 // Package imports:
@@ -36,6 +40,7 @@ PostGridController<T> createScopedPostGridController<T extends Post>({
   bool forcedPageMode = false,
   VoidCallback? onRefresh,
   List<Object> Function(List<T>)? selectionKeysBuilder,
+  bool Function()? hasUnresolvedMembers,
   Map<String, bool> initialFilterSelection = const {},
   bool retainItemsOnContinuationError = false,
   bool retainItemsOnRefresh = false,
@@ -68,6 +73,7 @@ PostGridController<T> createScopedPostGridController<T extends Post>({
   initialPage: initialPage,
   onRefresh: onRefresh,
   selectionKeysBuilder: selectionKeysBuilder,
+  hasUnresolvedMembers: hasUnresolvedMembers,
   onError: (message) => read(loggerProvider).error('Posts', message),
   initialFilterSelection: initialFilterSelection,
   retainItemsOnContinuationError: retainItemsOnContinuationError,
@@ -243,6 +249,9 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
         },
       );
 
+    final profile = ref.watchConfig;
+    final key = ref.watch(contentProfileAccessProvider(profile.id))?.key;
+    bindGridBlacklist(ref, _controller, profile, key, () => mounted);
     return _PostScope<T>(
       controller: _controller,
       child: widget.builder(context, _controller),
@@ -343,4 +352,66 @@ class _PostScope<T extends Post> extends InheritedWidget {
   bool updateShouldNotify(_PostScope oldWidget) {
     return controller != oldWidget.controller;
   }
+}
+
+void bindGridBlacklist(
+  WidgetRef ref,
+  PostGridController<Post> controller,
+  BooruConfig config,
+  ContentAccessKey? key,
+  bool Function() current,
+) {
+  final context = ref.context;
+  final session = ref.watch(blacklistSessionProvider);
+  final selection = session[key] ?? const DisplayExceptions();
+  final origins = ref.watch(blacklistTagEntriesProvider(config.filter));
+  final entries = origins.asData?.value;
+  final tags =
+      ref.watch(blacklistTagsProvider(config.filter)).asData?.value ??
+      const <String>{};
+  final keys = tags.map(blacklistRuleKey).toSet();
+  final locked = <String>{
+    ...effectiveBlacklistTags(keys, entries ?? const {}, keys),
+    for (final entry in entries ?? const <BlacklistedTagEntry>[])
+      if (entry.source == BlacklistSource.mandatory)
+        blacklistRuleKey(entry.tag),
+  };
+  controller.resetSession = ref.read(blacklistSessionProvider.notifier).reset;
+  controller.applyDisabledRules = (proposed) {
+    if (!current() ||
+        key == null ||
+        entries == null ||
+        origins.isLoading ||
+        !identical(
+          ref.read(blacklistTagEntriesProvider(config.filter)),
+          origins,
+        ) ||
+        ref.read(contentAccessContextProvider(key)) == null) {
+      return const {};
+    }
+    final allowed = proposed.difference(
+      effectiveBlacklistTags(proposed, entries, proposed),
+    );
+    final store = ref.read(blacklistSessionProvider.notifier);
+    final removed = selection.paused
+        .difference(allowed)
+        .intersection(controller.activeFilters.value.keys.toSet());
+    if (removed.isNotEmpty) store.pause(key, removed, false);
+    if (allowed.isNotEmpty) store.pause(key, allowed, true);
+    return allowed;
+  };
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!context.mounted ||
+        !identical(ref.read(blacklistSessionProvider), session)) {
+      return;
+    }
+    controller.synchronizeSession(
+      key,
+      origins.isLoading || entries == null
+          ? const DisplayExceptions()
+          : selection,
+      locked,
+      session.isNotEmpty,
+    );
+  });
 }

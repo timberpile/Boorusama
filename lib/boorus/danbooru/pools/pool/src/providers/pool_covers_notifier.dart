@@ -172,6 +172,16 @@ class PoolCoversNotifier
     await Future.wait(waiting);
   }
 
+  /// Re-evaluate only the retained designated cover. Never change the
+  /// source availability assessment or discover an alternative.
+  PoolCover? designatedCover(DanbooruPool pool, Set<String> rules) {
+    final id = poolAvailabilityCandidates(pool).firstOrNull;
+    final dto = _facts[id];
+    if (dto == null || id == null) return null;
+    final result = assessSafebooruPool(pool, {id: dto}, arg, rules);
+    return result.covers.firstOrNull;
+  }
+
   PoolAssessment? assessment(DanbooruPool pool) {
     final saved = _assessments[pool.id];
     return saved?.$1 == pool ? saved?.$2 : null;
@@ -251,14 +261,15 @@ class PoolCoversNotifier
       // A failed lookup leaves a candidate retryable on ordinary listing reload.
       (_) {},
       (result) {
-        final posts = {for (final post in result.posts) post.id: post};
+        final covers = {
+          for (final post in result.posts) post.id: PoolCover.fromPost(post),
+        };
         final resolved = {
           for (final entry in candidates.entries)
             if (_lastCandidates[entry.key] == entry.value)
-              entry.key: switch (posts[entry.value.postId]) {
-                final post? => PoolCover.fromPost(post),
-                _ => PoolCover.empty(entry.value.postId),
-              },
+              entry.key:
+                  covers[entry.value.postId] ??
+                  PoolCover.empty(entry.value.postId),
         };
         if (resolved.isNotEmpty) state = {...state, ...resolved};
       },

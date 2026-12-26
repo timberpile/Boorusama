@@ -1,3 +1,5 @@
+import 'package:boorusama/core/blacklists/providers.dart';
+import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:i18n/i18n.dart';
 
@@ -1036,8 +1038,17 @@ void main() {
                 ),
                 mediaOverrides: [
                   booruGroupCapabilityProvider.overrideWith((ref, _) => null),
-                  if (group != null)
+                  if (group != null) ...[
                     mediaGroupProvider.overrideWith((ref, _) => group),
+                    contentAccessContextProvider.overrideWith(
+                      (ref, key) =>
+                          key == group.access!.key ? group.access : null,
+                    ),
+                    blacklistTagEntriesProvider.overrideWith((ref, _) => {}),
+                    contentEffectiveBlacklistProvider.overrideWith(
+                      (ref, _) => const AsyncData(<String>{}),
+                    ),
+                  ],
                   booruPostPresentationProvider.overrideWith(
                     (ref, _) => const GenericPostPresentation(),
                   ),

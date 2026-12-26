@@ -1,3 +1,4 @@
+import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:boorusama/boorus/gelbooru/gelbooru.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/ddos/handler/providers.dart';
@@ -88,6 +89,10 @@ void main() {
       final context = tester.element(postTile(101));
       final container = ProviderScope.containerOf(context, listen: false);
       await container.read(bookmarkProvider.future);
+      await harness.pumpUntil(
+        tester,
+        () => container.read(contentProfileAccessProvider(config.id)) != null,
+      );
       Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => Consumer(

@@ -48,9 +48,13 @@ final class Danbooru extends Booru {
       _sites.firstWhereOrNull((e) => url.contains(e.url))?.aiTagSupport ??
       false;
 
-  bool hasCensoredTagsBanned(String url) =>
-      _sites.firstWhereOrNull((e) => url.contains(e.url))?.censoredTagsBanned ??
-      false;
+  bool hasCensoredTagsBanned(String url) {
+    final site = url.endsWith('/') ? url : '$url/';
+    return _sites
+            .firstWhereOrNull((e) => site.startsWith(e.url))
+            ?.censoredTagsBanned ??
+        false;
+  }
 
   String cheetsheet(String url) {
     return '$url/wiki_pages/help:cheatsheet';

@@ -1,3 +1,4 @@
+import '../blacklists/session.dart';
 import '../../boorus/nhentai/availability.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -290,3 +291,75 @@ final contentPostVisibilityProvider = Provider.autoDispose
         contentEffectiveBlacklistProvider,
       ],
     );
+
+/// For display and preloading only. The caller binds disabled rule keys to
+/// the current view/occurrence. All other consumers keep the ordinary policy.
+final contentDisplayVisibilityProvider = Provider.autoDispose
+    .family<
+      AsyncValue<bool>,
+      ({ContentAccessKey access, Post post, Set<String> disabled})
+    >(
+      (ref, request) {
+        final key = request.access;
+        if (request.disabled.isEmpty) {
+          return ref.watch(
+            contentPostVisibilityProvider((access: key, post: request.post)),
+          );
+        }
+        final config = ref.watch(contentAccessContextProvider(key))?.config;
+        if (config == null) return const AsyncData(false);
+        if (key.profileId == null) {
+          return ref
+              .watch(globalBlacklistedTagsProvider)
+              .whenData(
+                (rows) => isExactLookupPostVisible(request.post, config, {
+                  for (final row in rows)
+                    if (!request.disabled.contains(blacklistRuleKey(row.name)))
+                      row.name,
+                }),
+              );
+        }
+        final entries = ref.watch(blacklistTagEntriesProvider(config.filter));
+        if (entries.isLoading || entries.hasError || !entries.hasValue) {
+          return const AsyncData(false);
+        }
+        return ref
+            .watch(contentEffectiveBlacklistProvider(config.id))
+            .whenData(
+              (tags) => isExactLookupPostVisible(
+                request.post,
+                config,
+                effectiveBlacklistTags(
+                  tags,
+                  entries.requireValue,
+                  request.disabled,
+                ),
+              ),
+            );
+      },
+      dependencies: [
+        contentPostVisibilityProvider,
+        contentAccessContextProvider,
+        globalBlacklistedTagsProvider,
+        blacklistTagEntriesProvider,
+        contentEffectiveBlacklistProvider,
+      ],
+    );
+
+/// Re-evaluate the session on every change, including after video metadata
+/// resolves. Action providers always use contentPostVisibilityProvider.
+final sessionPostVisibilityProvider = Provider.autoDispose
+    .family<AsyncValue<bool>, ({ContentAccessKey access, Post post})>((
+      ref,
+      request,
+    ) {
+      final key = request.access;
+      final selection = ref.watch(blacklistSessionProvider)[key];
+      return ref.watch(
+        contentDisplayVisibilityProvider((
+          access: key,
+          post: request.post,
+          disabled: selection?.forPost(key, request.post) ?? const <String>{},
+        )),
+      );
+    }, dependencies: [contentDisplayVisibilityProvider]);

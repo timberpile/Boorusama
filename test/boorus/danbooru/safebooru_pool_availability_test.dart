@@ -33,6 +33,33 @@ void main() {
     'file_ext': ext,
     'preview_file_url': 'https://cdn.test/$id.jpg',
   });
+  test(
+    'personal matches retain accessible Safe pool facts without a cover',
+    () {
+      final post = row(1, tags: 'touhou blush');
+      expect(
+        safebooruMemberEvidence(post, config, {'touhou', 'blush'}),
+        PoolMemberEvidence.accessible,
+      );
+      final assessment = assessSafebooruPool(
+        pool([1]),
+        {1: post},
+        config,
+        {'touhou'},
+      );
+      expect(assessment.availability, PoolAvailability.accessible);
+      expect(assessment.coverBlacklisted, isTrue);
+      expect(assessment.covers, isEmpty);
+      expect(
+        safebooruMemberEvidence(
+          row(2, rating: 'e', tags: 'touhou'),
+          config,
+          {},
+        ),
+        PoolMemberEvidence.denied,
+      );
+    },
+  );
   test('bounded candidates retain priority and sharing across manifests', () {
     expect(poolAvailabilityCandidates(pool([1, 2, 3])), [3, 2, 1]);
     expect(poolAvailabilityCandidates(pool([1, 2, 3, 4, 5, 6])), [6, 4, 1]);
@@ -99,6 +126,25 @@ void main() {
     );
     expect(noCover.availability, PoolAvailability.accessible);
   });
+  test(
+    'an allowed member proves availability without replacing a blocked cover',
+    () {
+      final rows = {1: row(1), 2: row(2, tags: 'cat')};
+      final blocked = assessSafebooruPool(pool([1, 2]), rows, config, {'cat'});
+      expect(blocked.availability, PoolAvailability.accessible);
+      expect(blocked.accessibleCount, 2);
+      expect(blocked.coverBlacklisted, isTrue);
+      expect(blocked.covers, isEmpty);
+      expect(
+        assessSafebooruPool(pool([1, 2]), rows, config, {}).coverBlacklisted,
+        isFalse,
+      );
+      expect(
+        assessSafebooruPool(pool([1, 2]), rows, config, null).coverBlacklisted,
+        isFalse,
+      );
+    },
+  );
   test('missing raw facts and unresolved policy never authorize', () {
     for (final value in [
       row(1, rating: null),

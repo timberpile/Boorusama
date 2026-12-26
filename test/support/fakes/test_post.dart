@@ -8,6 +8,7 @@ final class TestPost extends Post {
   TestPost({
     required int id,
     PostOrigin? origin,
+    int? parentId,
     super.booruData = const EmptyPostData(typeKey: 'test'),
     Set<String> tags = const {},
     PostSource? source,
@@ -36,7 +37,8 @@ final class TestPost extends Post {
            rating: Rating.general,
            hasComment: false,
            isTranslated: false,
-           hasParentOrChildren: false,
+           hasParentOrChildren: parentId != null,
+           parentId: parentId,
            source: source ?? PostSource.none(),
            score: 10,
            duration: duration,
