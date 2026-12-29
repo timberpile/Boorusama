@@ -197,6 +197,10 @@ class PostMedia<T extends Post> extends ConsumerWidget {
             post: post,
             poster: poster,
             canStart: active && routeActive,
+            covered:
+                active &&
+                route?.isCurrent == false &&
+                (route?.isActive ?? false),
             canRetain: active && (routeActive || ownsPopup),
             canPrepare: entering && routeActive && !blockedByNavigation,
             aspectRatio: post.videoThumbnailAspectRatio,

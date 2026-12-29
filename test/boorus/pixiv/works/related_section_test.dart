@@ -27,7 +27,7 @@ void main() {
       (
         tester,
       ) async {
-        tester.view.physicalSize = const Size(320, 840);
+        tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1;
         final base = workAccess();
         final access = ContentAccessContext.profile(
@@ -117,7 +117,10 @@ void main() {
             pixivAuthorWorksPreviewProvider.overrideWith((ref, query) {
               queries.add(query);
               return Future.value(
-                PixivIllustListResult(illusts: firstPage.illusts),
+                PixivIllustListResult(
+                  illusts: firstPage.illusts,
+                  hasMore: true,
+                ),
               );
             }),
             pixivRelatedFirstPageProvider.overrideWith((ref, query) {
@@ -211,6 +214,17 @@ void main() {
 
         router.pop();
         await tester.pumpAndSettle();
+        // The Author preview does not opt into a continuation footer, and
+        // the Related preview has no cursor on this terminal page.
+        expect(find.byTooltip('View All'), findsOneWidget);
+        await tester.ensureVisible(find.text('Show 2 more'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Show 2 more'));
+        await tester.pumpAndSettle();
+        expect(find.text('View All'), findsNothing);
+        expect(find.byTooltip('View All'), findsNothing);
+        expect(find.text('Show 2 more'), findsNothing);
+        expect(queries, hasLength(1));
         final oldTap = tester
             .widget<PoolGridItem>(find.byType(PoolGridItem).first)
             .onTap;

@@ -11,6 +11,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/configs/config/types.dart';
 import '../../../core/configs/manage/providers.dart';
+import '../../../core/http/client/providers.dart';
+import '../../../core/http/client/coordination.dart';
 import '../client_provider.dart';
 
 final class Rule34VideoSessionCookies {
@@ -112,11 +114,25 @@ final rule34VideoSignInRevisionProvider = StateProvider.family<int, String>(
   (_, _) => 0,
 );
 
+// A public member lookup may outlive either a login or logout.
+final rule34VideoReaderRevisionProvider = StateProvider.family<int, String>(
+  (_, _) => 0,
+);
+
 class _SessionRecovery {
+  _SessionRecovery(this.previous);
+
+  final Rule34VideoRecoveryStatus previous;
   final token = CancelToken();
   late final Future<bool> result;
-  var waiters = 0;
+  final waiters = <bool Function()>[];
   var confirmedExpired = false;
+  var deferred = false;
+
+  // A tap can join a queued restoration, or leave before admission.
+  ApiRequestClass requestClass() => waiters.any((explicit) => explicit())
+      ? ApiRequestClass.userInitiated
+      : ApiRequestClass.automatic;
 }
 
 final class Rule34VideoSessionNotifier
@@ -187,6 +203,7 @@ final class Rule34VideoSessionNotifier
       );
 
   void _publishSession(Rule34VideoSession session) {
+    ref.read(rule34VideoReaderRevisionProvider(arg).notifier).state++;
     state = AsyncData(session);
     _confirmSignIn();
     ref.read(rule34VideoRecoveryStatusProvider(arg).notifier).state =
@@ -233,12 +250,13 @@ final class Rule34VideoSessionNotifier
     final account = rule34VideoCredentialAccountProvider(id);
     final expected = await ref.read(account.future);
     if (!current()) return false;
-    final signedIn = await ref.read(rule34VideoAutomaticSignInProvider)(
+    final authenticate = ref.read(rule34VideoAutomaticSignInProvider);
+    final signedIn = await authenticate(
       login,
       token,
       current,
       expected,
-    );
+    ).onError<Rule34VideoSignInDeferred>((_, _) => null);
     if (!current() ||
         signedIn == null ||
         (expected != null && signedIn.accountId != expected)) {
@@ -265,6 +283,7 @@ final class Rule34VideoSessionNotifier
     required Rule34VideoSession? expected,
     required CancelToken token,
     bool confirmedExpired = true,
+    bool Function()? automatic,
   }) async {
     if (token.isCancelled ||
         !identical(state.valueOrNull, expected) ||
@@ -274,14 +293,21 @@ final class Rule34VideoSessionNotifier
       return false;
     }
     final status = ref.read(rule34VideoRecoveryStatusProvider(arg).notifier);
+    bool explicit() => !token.isCancelled && !(automatic?.call() ?? false);
     var attempt = _recovery;
     if (attempt == null || attempt.token.isCancelled) {
-      final started = attempt = _recovery = _SessionRecovery();
+      final previous = status.state;
+      if (previous == Rule34VideoRecoveryStatus.failed && !explicit()) {
+        return false;
+      }
+      final started = attempt = _recovery = _SessionRecovery(previous);
       status.state = Rule34VideoRecoveryStatus.signingIn;
       started.result = _recover(expected, started)
           .then((success) {
             if (identical(_recovery, started)) {
-              status.state = success || started.token.isCancelled
+              status.state = started.deferred || started.token.isCancelled
+                  ? previous
+                  : success
                   ? Rule34VideoRecoveryStatus.idle
                   : Rule34VideoRecoveryStatus.failed;
             }
@@ -292,17 +318,21 @@ final class Rule34VideoSessionNotifier
           });
     }
     attempt.confirmedExpired |= confirmedExpired;
-    attempt.waiters++;
+    attempt.waiters.add(explicit);
+    if (attempt.waiters.length > 1 && explicit()) {
+      ref.read(apiRequestCoordinatorProvider).refreshAdmissions();
+    }
     try {
       return await Future.any([
         attempt.result,
         token.whenCancel.then((_) => false),
       ]);
     } finally {
-      if (--attempt.waiters == 0 && identical(_recovery, attempt)) {
+      attempt.waiters.remove(explicit);
+      if (attempt.waiters.isEmpty && identical(_recovery, attempt)) {
         attempt.token.cancel();
         _recovery = null;
-        status.state = Rule34VideoRecoveryStatus.idle;
+        status.state = attempt.previous;
       }
     }
   }
@@ -329,11 +359,14 @@ final class Rule34VideoSessionNotifier
           stored.accountId ==
               ref.read(rule34VideoCredentialAccountProvider(id)).valueOrNull &&
           (expected == null || expected.accountId == stored.accountId)) {
-        final result = await ref.read(rule34VideoAutomaticSignInProvider)(
-          stored.login,
-          token,
-          current,
-          stored.accountId,
+        final result = await runWithApiRequestContext(
+          ApiRequestContext(requestClassResolver: attempt.requestClass),
+          () => ref.read(rule34VideoAutomaticSignInProvider)(
+            stored.login,
+            token,
+            current,
+            stored.accountId,
+          ),
         );
         if (current() &&
             result != null &&
@@ -355,6 +388,9 @@ final class Rule34VideoSessionNotifier
           return true;
         }
       }
+    } on Rule34VideoSignInDeferred {
+      attempt.deferred = true;
+      return false;
     } catch (_) {
       // Transport and storage diagnostics must not expose credentials.
     }
@@ -403,6 +439,7 @@ final class Rule34VideoSessionNotifier
     final store = ref.read(rule34VideoSessionStoreProvider);
     _revision++;
     _cancelRecovery();
+    ref.read(rule34VideoReaderRevisionProvider(profileId).notifier).state++;
     state = const AsyncData(null);
     final credentials = ref.read(rule34VideoCredentialStoreProvider);
     if (forgetCredentials) {

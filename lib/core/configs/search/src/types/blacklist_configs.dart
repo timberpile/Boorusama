@@ -65,6 +65,9 @@ class BlacklistConfigs extends Equatable {
   final String? blacklistedTags;
   final bool enable;
 
+  bool get replacesOtherBlacklists =>
+      enable && combinationMode == BlacklistCombinationMode.replace.id;
+
   String toJsonString() => jsonEncode(toJson());
 
   Map<String, dynamic> toJson() {

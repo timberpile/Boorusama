@@ -32,6 +32,36 @@ final _profile = BooruConfig.defaultConfig(
 );
 
 void main() {
+  test('artist paging reuses the lookup only for the current search', () async {
+    final adapter = _FixtureAdapter((request) {
+      if (request.uri.path == '/models_json.php') {
+        return ResponseBody.fromString(
+          '{"items":[{"model_id":42,"name":"Studio A"}]}',
+          200,
+          headers: {
+            'content-type': ['application/json'],
+          },
+        );
+      }
+      expect(request.uri.queryParameters['model_ids'], '42');
+      return _html(_search);
+    });
+    final container = _container(adapter);
+    addTearDown(container.dispose);
+    final repo = _repository(container, _profile);
+    for (final page in [1, 2, 1]) {
+      final result = await repo.getPosts('artist:"Studio A"', page).run();
+      expect(result.fold((e) => throw e, (value) => value.posts), hasLength(1));
+    }
+    expect(adapter.requests.map((request) => request.uri.path), [
+      '/models_json.php',
+      '/search/',
+      '/search/',
+      '/models_json.php',
+      '/search/',
+    ]);
+  });
+
   test('the quick profile uses the credential-free single-site engine', () {
     expect(BooruType.fromLegacyId(40), BooruType.rule34video);
     const booru = BooruScaffold(config: BooruYamlConfigs.rule34video);

@@ -7,6 +7,7 @@ import '../../../../http/client/coordination.dart';
 bool isFavoriteRequestInterruption(Object error) =>
     error is DioException &&
     (error.type == DioExceptionType.cancel ||
+        error.error is ApiAdmissionExpired ||
         error.error is ApiCooldownException ||
         error.error is ApiRequestDeferredException);
 

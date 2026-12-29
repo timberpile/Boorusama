@@ -17,6 +17,7 @@ import '../../../../../foundation/utils/collection_utils.dart';
 import '../../../../content/types.dart';
 import '../../../../errors/types.dart';
 import '../../../../http/client/coordination.dart';
+import '../../../../http/client/types.dart';
 import '../../../filter/types.dart';
 import '../../../filter/src/types/gif_timing_projection.dart';
 import '../../../filter/src/types/post_media_filter.dart';
@@ -41,6 +42,12 @@ extension TagCountX<T> on Map<String, Set<T>> {
   int get totalNonDuplicatesPostCount => values.expand((e) => e).toSet().length;
 }
 
+/// The page arrived, but cannot be displayed until its filters are verified.
+final class BlacklistVerificationError extends AppError {
+  BlacklistVerificationError({required super.message})
+    : super(type: AppErrorType.loadDataFromServerFailed);
+}
+
 class PostGridController<T extends Post> extends ChangeNotifier
     implements TimelineContinuationController {
   PostGridController({
@@ -52,6 +59,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
     this.debounceDuration = const Duration(milliseconds: 500),
     PageMode pageMode = PageMode.infinite,
     this.blacklistedUrlsFetcher,
+    this.requiredBlacklistedTags,
     this.forcedPageMode = false,
     this.initialPage,
     this.blacklistCounter,
@@ -126,6 +134,7 @@ class PostGridController<T extends Post> extends ChangeNotifier
   Set<String>? blacklistedTags;
   List<List<TagExpression>> _cachedParsedTags = [];
   final Future<Set<String>> Function() blacklistedTagsFetcher;
+  final Future<Set<String>> Function()? requiredBlacklistedTags;
   final void Function(String message) onError;
   final bool Function() mountedChecker;
   List<T> _items = [];
@@ -352,7 +361,33 @@ class PostGridController<T extends Post> extends ChangeNotifier
   }) async {
     final target = errorTarget ?? errors;
     if (_isCurrentRequest(generation)) target.value = null;
-    final result = await fetcher(page).run();
+    final request = fetcher(page);
+    final required = requiredBlacklistedTags;
+    final admitted = required == null
+        ? request
+        : request.flatMap(
+            (posts) =>
+                tryFetchRemoteData(
+                  fetcher: () async {
+                    if (!_isCurrentRequest(generation)) return posts;
+                    final tags = await required();
+                    if (_isCurrentRequest(generation)) {
+                      _setBlacklistRules(tags);
+                    }
+                    return posts;
+                  },
+                ).mapLeft(
+                  (error) => switch (error) {
+                    AppError(
+                      type: AppErrorType.loadDataFromServerFailed,
+                      :final message,
+                    ) =>
+                      BlacklistVerificationError(message: message),
+                    _ => error,
+                  },
+                ),
+          );
+    final result = await admitted.run();
     return result.fold(
       (error) {
         if (_isCurrentRequest(generation)) target.value = error;
@@ -893,7 +928,9 @@ class PostGridController<T extends Post> extends ChangeNotifier
         _loading = true;
         if (advancesDuringLoad) _setPage(page);
         notifyListeners();
-        final token = keepsItems ? CancelToken() : null;
+        final token = keepsItems || cancelRefreshRequests
+            ? CancelToken()
+            : null;
         _continuationToken = token;
         final newItems = token == null
             ? await _fetchPosts(page, generation)

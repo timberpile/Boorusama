@@ -88,8 +88,6 @@ final _detailsUi = PostDetailsUIBuilder(
     ...kFallbackPostDetailsUIBuilder.full,
     DetailsPart.info: (_) => const Rule34VideoInfo(),
     DetailsPart.fileDetails: (_) => const Rule34VideoFileDetails(),
-    DetailsPart.artistPosts: (_) => const Rule34VideoArtistPostsSection(),
-    DetailsPart.uploaderPosts: (_) => const Rule34VideoUploaderSection(),
     DetailsPart.stats: (_) => const Rule34VideoStats(),
     DetailsPart.tags: (context) => const Rule34VideoTagsTile(),
     DetailsPart.toolbar: (_) => const Rule34VideoActionToolbar(),

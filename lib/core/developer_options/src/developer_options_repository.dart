@@ -5,9 +5,13 @@ import 'package:hive_ce/hive.dart';
 import '../types.dart';
 
 const _automaticMediaLoadingEnabledKey = 'automatic_media_loading_enabled';
+const _counterKey = 'rule34video_request_counter';
 const _zoomStudyEnabledKey = 'zoom_study_enabled';
 
 abstract interface class DeveloperOptionsRepository {
+  bool get rule34VideoCounterEnabled;
+  Future<void> saveRule34VideoCounter(bool enabled);
+
   Future<DeveloperOptions> load();
 
   Future<void> save(DeveloperOptions options);
@@ -17,6 +21,18 @@ class HiveDeveloperOptionsRepository implements DeveloperOptionsRepository {
   HiveDeveloperOptionsRepository(this._box);
 
   final Future<Box<bool>> _box;
+
+  // Ready synchronously when the first request coordinator is created.
+  var _counterEnabled = false;
+
+  @override
+  bool get rule34VideoCounterEnabled => _counterEnabled;
+
+  @override
+  Future<void> saveRule34VideoCounter(bool enabled) async {
+    await (await _box).put(_counterKey, enabled);
+    _counterEnabled = enabled;
+  }
 
   @override
   Future<DeveloperOptions> load() async {
@@ -44,7 +60,13 @@ class HiveDeveloperOptionsRepository implements DeveloperOptionsRepository {
   }
 }
 
-DeveloperOptionsRepository createDeveloperOptionsRepository() =>
-    HiveDeveloperOptionsRepository(
-      Hive.openBox<bool>('developer_options'),
-    );
+Future<DeveloperOptionsRepository> createDeveloperOptionsRepository({
+  required bool loadRequestCounter,
+}) async {
+  final box = Hive.openBox<bool>('developer_options');
+  final repository = HiveDeveloperOptionsRepository(box);
+  if (loadRequestCounter) {
+    repository._counterEnabled = (await box).get(_counterKey) ?? false;
+  }
+  return repository;
+}

@@ -15,6 +15,7 @@ import '../foundation/platform.dart';
 import 'router.dart';
 import 'navigation/navigation_controller.dart';
 import 'bookmarks/src/server_favorites/feedback_banner.dart';
+import 'developer_options/rule34video_request_hud.dart';
 import 'settings/providers.dart';
 import 'themes/theme/widgets.dart';
 import 'themes/system_ui.dart';
@@ -29,6 +30,7 @@ class BoorusamaCoreApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final router = ref.watch(routerProvider);
+    final hudAvailable = ref.watch(rule34VideoHudAvailableProvider);
     final toastDuration = ref.watch(toastDurationProvider);
     final appInfo = ref.watch(appInfoProvider);
     final reduceAnimations = ref.watch(
@@ -145,7 +147,15 @@ class BoorusamaCoreApp extends ConsumerWidget {
                                                     .notifyNavigationReadinessChanged();
                                                 return false;
                                               },
-                                              child: child!,
+                                              child: hudAvailable
+                                                  ? Stack(
+                                                      fit: StackFit.expand,
+                                                      children: [
+                                                        child!,
+                                                        const Rule34VideoRequestHud(),
+                                                      ],
+                                                    )
+                                                  : child!,
                                             ),
                                       ),
                                     ),

@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
+import 'package:boorusama/core/http/client/coordination.dart';
 import 'package:boorusama/core/posts/favorites/providers.dart';
 import 'package:boorusama/core/posts/favorites/src/data/confirmed_favorite_repository.dart';
 import 'package:boorusama/core/posts/favorites/src/data/providers.dart';
 import 'package:boorusama/core/posts/favorites/types.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -55,6 +57,12 @@ void main() {
       container.read(favoritesProvider(auth ?? _profile.auth).notifier);
   bool? status(int id, [BooruConfigAuth? auth]) =>
       container.read(favoriteStatusProvider((auth ?? _profile.auth, id)));
+
+  Future<void> startGuardedPreload(FavoritesNotifier observer) =>
+      runWithApiRequestContext(
+        const ApiRequestContext(requestClass: ApiRequestClass.preload),
+        () => observer.checkFavorites([7, 8], canApply: () => true),
+      );
 
   void own(Iterable<int> ids, {FavoriteRead? read}) {
     final observer = notifier();
@@ -174,6 +182,151 @@ void main() {
     },
   );
 
+  test('a shared batch admits only IDs with a current caller', () async {
+    final response = Completer<List<int>?>();
+    var requests = 0;
+    lookup = (ids) {
+      requests++;
+      expect(ids, [7, 8, 9]);
+      return response.future;
+    };
+    var originalCurrent = true;
+    var expiredCurrent = true;
+    final observer = notifier();
+    final original = observer.checkFavorites(
+      [7, 8, 9],
+      canApply: () => originalCurrent,
+    );
+    final active = observer.checkFavorites([7], canApply: () => true);
+    final expired = observer.checkFavorites([
+      8,
+    ], canApply: () => expiredCurrent);
+    originalCurrent = false;
+    expiredCurrent = false;
+    response.complete([7, 8, 9]);
+    await Future.wait([original, active, expired]);
+
+    expect(requests, 1);
+    expect([status(7), status(8), status(9)], [true, null, null]);
+  });
+
+  test('concurrent foreground consumers share just one interrupted preload recovery', () async {
+    final preload = Completer<List<int>?>();
+    final retry = Completer<List<int>?>();
+    final retryStarted = Completer<void>();
+    final requests = <List<int>>[];
+    lookup = (ids) {
+      requests.add(ids);
+      if (requests.length == 1) return preload.future;
+      expect(
+        ApiRequestContext.current().requestClass,
+        ApiRequestClass.userInitiated,
+      );
+      expect(ApiRequestContext.current().allowCooldownRetry, isFalse);
+      retryStarted.complete();
+      return retry.future;
+    };
+    final observer = notifier();
+    final original = expectLater(
+      startGuardedPreload(observer),
+      throwsA(isA<DioException>()),
+    );
+    final first = expectLater(
+      observer.checkFavorites([7], retryWhile: () => true),
+      throwsA(isA<DioException>()),
+    );
+    final second = expectLater(
+      observer.checkFavorites([7], retryWhile: () => true),
+      throwsA(isA<DioException>()),
+    );
+    preload.completeError(_lookupCancellation());
+    await retryStarted.future;
+    final late = expectLater(
+      observer.checkFavorites([7], retryWhile: () => true),
+      throwsA(isA<DioException>()),
+    );
+    retry.completeError(_lookupCancellation());
+    await Future.wait([original, first, second, late]);
+    expect(requests, [
+      [7, 8],
+      [7],
+    ]);
+    expect([status(7), status(8)], [null, null]);
+  });
+
+  for (final cause in [
+    'closed caller',
+    'obsolete auth lifetime',
+    'newer failed mutation',
+  ]) {
+    test(
+      'an interrupted preload cannot trigger recovery after $cause',
+      () async {
+        final response = Completer<List<int>?>();
+        var requests = 0;
+        lookup = (ids) {
+          requests++;
+          return response.future;
+        };
+        final observer = notifier();
+        final original = expectLater(
+          startGuardedPreload(observer),
+          throwsA(isA<DioException>()),
+        );
+        var current = true;
+        final active = observer.checkFavorites([7], retryWhile: () => current);
+        switch (cause) {
+          case 'closed caller':
+            current = false;
+          case 'obsolete auth lifetime':
+            container.invalidate(favoritesProvider(_profile.auth));
+            expect(status(7), isNull);
+          case 'newer failed mutation':
+            add = (_) async => AddFavoriteStatus.failure;
+            expect(await observer.add(7), AddFavoriteStatus.failure);
+        }
+        response.completeError(_lookupCancellation());
+        await Future.wait([original, active]);
+        expect(requests, 1);
+        expect([status(7), status(8)], [null, null]);
+      },
+    );
+  }
+
+  test('lookup errors and server cooldowns do not trigger recovery', () async {
+    for (final error in [
+      const FormatException(),
+      DioException(
+        requestOptions: RequestOptions(),
+        error: ApiCooldownException(
+          ApiQuotaKey.fromUri(Uri.parse(_profile.url)),
+          DateTime(2030),
+        ),
+      ),
+    ]) {
+      final response = Completer<List<int>?>();
+      var requests = 0;
+      lookup = (_) {
+        requests++;
+        return response.future;
+      };
+      container.invalidate(favoriteRepoProvider(_profile.auth));
+      final observer = notifier();
+      final original = expectLater(
+        startGuardedPreload(observer),
+        throwsA(same(error)),
+      );
+      final active = expectLater(
+        observer.checkFavorites([7], retryWhile: () => true),
+        throwsA(same(error)),
+      );
+      response.completeError(error);
+      await Future.wait([original, active]);
+      expect(requests, 1);
+      expect(status(7), isNull);
+    }
+  });
+
   test('unsupported and inconclusive lookups leave unknown; confirmed negatives work', () async {
     expect(notifier().repo.supportsFavoriteLookup, false);
     await notifier().checkFavorites([7]);
@@ -261,6 +414,11 @@ void main() {
     },
   );
 }
+
+DioException _lookupCancellation() => DioException(
+  requestOptions: RequestOptions(),
+  type: DioExceptionType.cancel,
+);
 
 final _profile = _config();
 

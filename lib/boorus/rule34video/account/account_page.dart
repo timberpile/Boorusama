@@ -157,7 +157,11 @@ class _AccountPageState extends ConsumerState<Rule34VideoAccountPage> {
     try {
       await ref
           .read(rule34VideoSessionProvider(profile.id).notifier)
-          .recover(expected: expected, token: token);
+          .recover(
+            expected: expected,
+            token: token,
+            automatic: () => automaticAttempt != null,
+          );
     } finally {
       _recovery = null;
       if (token.isCancelled) _attempted = null;

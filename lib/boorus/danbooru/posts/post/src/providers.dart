@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:foundation/foundation.dart';
 import 'package:i18n/i18n.dart';
 
 // Project imports:
@@ -18,14 +19,41 @@ import '../../../../../core/posts/post/providers.dart';
 import '../../../../../core/posts/post/types.dart';
 import '../../../../../core/settings/providers.dart';
 import '../../../../../core/settings/src/types/utils.dart';
+import '../../../../../foundation/loggers/providers.dart';
+import '../../../../../foundation/platform.dart';
+import '../../../api_read_authority.dart';
+import '../../../blacklist/providers.dart';
 import '../../../client_provider.dart';
+import '../../../configs/providers.dart';
 import '../../../constants.dart';
 import '../../../tags/_shared/tag_list_notifier.dart';
 import '../../../tags/tag/providers.dart';
 import '../../../users/user/providers.dart';
+import '../../favorites/src/types/favorite.dart';
 import '../../votes/providers.dart';
 import 'converter.dart';
+import 'danbooru_post.dart' show kCensoredTags;
 import 'danbooru_post_data.dart';
+
+/// Browse can defer account enrichment once its blacklist policy allows it.
+final class DanbooruBrowseFetchOptions extends PostFetchOptions {
+  const DanbooruBrowseFetchOptions({required this.isCurrent});
+
+  final bool Function() isCurrent;
+}
+
+/// Marks a Favorites page read whose owning profile must still be active.
+final class DanbooruOwnFavoritesFetchOptions extends PostFetchOptions {
+  const DanbooruOwnFavoritesFetchOptions({
+    required this.owner,
+    required this.isCurrent,
+    this.retrySelfProof = false,
+  });
+
+  final String owner;
+  final bool Function() isCurrent;
+  final bool retrySelfProof;
+}
 
 final danbooruPostRepoProvider =
     Provider.family<PostRepository<Post>, BooruConfigSearch>((
@@ -34,6 +62,8 @@ final danbooruPostRepoProvider =
     ) {
       final client = ref.watch(danbooruClientProvider(config.auth));
       final tagComposer = ref.watch(danbooruTagQueryComposerProvider(config));
+      var disposed = false;
+      ref.onDispose(() => disposed = true);
 
       return PostRepositoryBuilder(
         onConsumePreparedPosts: (posts) async {
@@ -57,26 +87,50 @@ final danbooruPostRepoProvider =
           final pageSize = limit == null
               ? null
               : effectivePostsPerPage(config.auth.booruType, limit);
-          final posts = await client
-              .getPosts(
-                page: page,
-                tags: tags,
-                limit: pageSize,
-              )
-              .then(
-                (value) => value
-                    .map(
-                      (e) => postDtoToPost(
-                        e,
-                        PostMetadata(
-                          page: page,
-                          search: tags.join(' '),
-                          limit: pageSize,
-                        ),
-                      ),
-                    )
-                    .toList(),
-              );
+          // XHR cannot verify the listing, so Web retains ordinary lookups.
+          final observeOwnFavorites =
+              isNotWeb() &&
+                  options is DanbooruOwnFavoritesFetchOptions &&
+                  options.owner == config.auth.login &&
+                  config.auth.anonymousReadScope == null &&
+                  ref
+                      .read(danbooruLoginDetailsProvider(config.auth))
+                      .hasLogin() &&
+                  _hasExactFavoritesOwner(tags, options.owner)
+              ? _beginOwnFavoritesRead(ref, config.auth, options)
+              : null;
+          final fetched = observeOwnFavorites == null
+              ? (
+                  value: await client.getPosts(
+                    page: page,
+                    tags: tags,
+                    limit: pageSize,
+                  ),
+                  verified: false,
+                )
+              : await readDanbooruWithAuthority(
+                  config.auth,
+                  '/posts.json',
+                  query: {
+                    if (tags.isNotEmpty) 'tags': tags.join(' '),
+                    'page': page,
+                    'limit': ?pageSize,
+                  },
+                  fetch: (receive) => client.getPosts(
+                    page: page,
+                    tags: tags,
+                    limit: pageSize,
+                    onResponse: receive,
+                  ),
+                );
+          final metadata = PostMetadata(
+            page: page,
+            search: tags.join(' '),
+            limit: pageSize,
+          );
+          final posts = fetched.value
+              .map((post) => postDtoToPost(post, metadata))
+              .toList();
 
           int? total;
           bool? hasMore;
@@ -117,13 +171,59 @@ final danbooruPostRepoProvider =
                 : null,
           );
           return (options?.cascadeRequest ?? true)
-              ? transformPosts(ref, result, config)
+              ? transformPosts(
+                  ref,
+                  result,
+                  config,
+                  browseIsCurrent: options is DanbooruBrowseFetchOptions
+                      ? () => !disposed && options.isCurrent()
+                      : null,
+                  observeOwnFavorites: observeOwnFavorites == null
+                      ? null
+                      : (posts) {
+                          if (fetched.verified) {
+                            unawaited(observeOwnFavorites(posts));
+                          }
+                        },
+                )
               : result;
         },
         getSettings: () async =>
             ref.read(listingSettingsForAuthProvider(config.auth)),
       );
     });
+
+bool _hasExactFavoritesOwner(List<String> tags, String owner) {
+  final terms = tags.join(' ').toLowerCase().split(RegExp(r'\s+'));
+  return terms.where((term) => term.startsWith('ordfav:')).singleOrNull ==
+      buildFavoriteQuery(owner).toLowerCase();
+}
+
+Future<void> Function(List<Post>) _beginOwnFavoritesRead(
+  Ref ref,
+  BooruConfigAuth auth,
+  DanbooruOwnFavoritesFetchOptions options,
+) {
+  final request = ApiRequestContext.current();
+  final favorites = ref.read(favoritesProvider(auth).notifier);
+  final read = favorites.beginRead();
+  bool isCurrent() =>
+      !(request.cancelToken?.isCancelled ?? false) &&
+      (request.canStart?.call() ?? true) &&
+      (request.canAdmit?.call() ?? true) &&
+      options.isCurrent();
+
+  return (posts) async {
+    final ids = posts.map((post) => post.id).where((id) => id > 0);
+    if (!isCurrent() || ids.isEmpty) return;
+    final verified = await ref
+        .read(danbooruFavoritesSelfProvider(auth))
+        .verify(retryUnverified: options.retrySelfProof);
+    if (!verified || !isCurrent()) return;
+
+    favorites.observeOwnFavorites(ids, read, owner: options.owner);
+  };
+}
 
 typedef PostFetchTransformer = Future<PostResult<Post>> Function(
   PostResult<Post> posts,
@@ -132,55 +232,144 @@ typedef PostFetchTransformer = Future<PostResult<Post>> Function(
 Future<PostResult<Post>> transformPosts(
   Ref ref,
   PostResult<Post> r,
-  BooruConfigSearch config,
-) async {
+  BooruConfigSearch config, {
+  void Function(List<Post>)? observeOwnFavorites,
+  bool Function()? browseIsCurrent,
+}) async {
   final posts = filterDanbooruPosts(
     r.posts,
     config.filter.bannedPostVisibility.isHidden,
   );
 
-  final user = await ref.read(danbooruCurrentUserProvider(config.auth).future);
+  final inherited = ApiRequestContext.current();
+  bool canApply() =>
+      (browseIsCurrent?.call() ?? true) &&
+      !(inherited.cancelToken?.isCancelled ?? false) &&
+      (inherited.canStart?.call() ?? true) &&
+      (inherited.canAdmit?.call() ?? true);
 
-  if (user != null) {
-    final ids = posts.map((e) => e.id).toList();
-
-    final inherited = ApiRequestContext.current();
-    final preloadContext = ApiRequestContext(
-      requestClass: ApiRequestClass.preload,
-      admissionBehavior: ApiAdmissionBehavior.dropIfUnavailable,
-      cancelToken: inherited.cancelToken,
-      canStart: inherited.canStart,
-      allowCooldownRetry: false,
-    );
-    unawaited(
-      runWithApiRequestContext(preloadContext, () async {
-        try {
-          await ref
-              .read(favoritesProvider(config.auth).notifier)
-              .checkFavorites(ids);
-        } catch (error) {
-          if (!isFavoriteRequestInterruption(error)) rethrow;
-        }
-      }),
-    );
-    unawaited(
-      runWithApiRequestContext(preloadContext, () async {
-        try {
-          await ref
-              .read(danbooruPostVotesProvider(config.auth).notifier)
-              .getVotes(posts);
-        } catch (error) {
-          if (!isFavoriteRequestInterruption(error)) rethrow;
-        }
-      }),
-    );
-    ref.read(danbooruTagListProvider(config.auth).notifier).removeTags(ids);
-  }
-
-  return r.copyWith(
+  final result = r.copyWith(
     posts: posts,
     exactResultCount: () => r.exactResultCount == null ? null : posts.length,
   );
+  final deferAccount =
+      browseIsCurrent != null &&
+      (config.filter.blacklistConfigs?.replacesOtherBlacklists ?? false);
+  if (deferAccount && !canApply()) return result;
+
+  final userProvider = danbooruCurrentUserProvider(config.auth).future;
+  // The account future is shared across queries. A replaced page revokes its
+  // own enrichment without cancelling an account read other consumers need.
+  final currentUser = browseIsCurrent == null
+      ? ref.read(userProvider)
+      : runWithApiRequestContext(
+          ApiRequestContext(
+            requestClass: deferAccount
+                ? ApiRequestClass.automatic
+                : inherited.requestClass,
+          ),
+          () => ref.read(userProvider),
+        );
+
+  if (browseIsCurrent != null) {
+    final logger = ref.read(loggerProvider);
+    final tagsBeforeEnrichment = deferAccount
+        ? ref.read(danbooruTagListProvider(config.auth))
+        : null;
+    // Merge's required blacklist owns the account error, not the Posts read.
+    if (!deferAccount && await currentUser.onError((_, _) => null) == null) {
+      return result;
+    }
+    unawaited(() async {
+      try {
+        if ((deferAccount && await currentUser == null) || !canApply()) return;
+        final eligible =
+            posts.any((post) => post.tags.any(kCensoredTags.contains))
+            ? eligibleBrowsePosts(
+                posts,
+                ref.read(danbooruBrowseMandatoryTagsProvider(config.auth)),
+              )
+            : posts;
+        if (eligible.isEmpty) return;
+        await _preloadPostState(
+          ref,
+          config.auth,
+          eligible,
+          inherited,
+          canApply: canApply,
+          tagsBeforeEnrichment: tagsBeforeEnrichment,
+        );
+      } catch (error) {
+        if (canApply() && !isFavoriteRequestInterruption(error)) {
+          logger.warn('Danbooru Browse', 'Account enrichment failed');
+        }
+      }
+    }());
+    return result;
+  }
+
+  observeOwnFavorites?.call(r.posts);
+  final user = observeOwnFavorites == null
+      ? await currentUser
+      : await currentUser.onError((_, _) => null);
+
+  if (user != null) {
+    unawaited(
+      _preloadPostState(
+        ref,
+        config.auth,
+        posts,
+        inherited,
+        preloadFavorites: observeOwnFavorites == null,
+      ),
+    );
+  }
+
+  return result;
+}
+
+Future<void> _preloadPostState(
+  Ref ref,
+  BooruConfigAuth auth,
+  List<Post> posts,
+  ApiRequestContext inherited, {
+  bool preloadFavorites = true,
+  bool Function()? canApply,
+  IMap<int, Post>? tagsBeforeEnrichment,
+}) async {
+  final ids = posts.map((post) => post.id).toList();
+  final preloadContext = ApiRequestContext(
+    requestClass: ApiRequestClass.preload,
+    admissionBehavior: ApiAdmissionBehavior.dropIfUnavailable,
+    cancelToken: inherited.cancelToken,
+    canStart: canApply ?? inherited.canStart,
+    allowCooldownRetry: false,
+  );
+  Future<void> runPreload(Future<void> Function() load) async {
+    try {
+      await runWithApiRequestContext(preloadContext, load);
+    } catch (error) {
+      if (!isFavoriteRequestInterruption(error)) rethrow;
+    }
+  }
+
+  final loads = [
+    if (preloadFavorites)
+      runPreload(
+        () => ref
+            .read(favoritesProvider(auth).notifier)
+            .checkFavorites(ids, canApply: canApply),
+      ),
+    runPreload(
+      () => ref
+          .read(danbooruPostVotesProvider(auth).notifier)
+          .getVotes(posts, canApply: canApply),
+    ),
+  ];
+  ref
+      .read(danbooruTagListProvider(auth).notifier)
+      .removeTags(ids, unchangedSince: tagsBeforeEnrichment);
+  await Future.wait(loads);
 }
 
 List<Post> filterDanbooruPosts(List<Post> source, bool hideBannedPosts) {

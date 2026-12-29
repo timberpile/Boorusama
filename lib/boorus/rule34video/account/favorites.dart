@@ -100,7 +100,7 @@ class _Rule34VideoFavoritesPageState
           _autoAttempt != profile.id) {
         _autoAttempt = profile.id;
         _recovering = true;
-        scheduleMicrotask(() => _recover(profile));
+        scheduleMicrotask(() => _recover(profile, automatic: true));
       }
       final expired = ref.watch(rule34VideoSessionExpiredProvider(profile.id));
       return _Availability(
@@ -124,7 +124,7 @@ class _Rule34VideoFavoritesPageState
     );
   }
 
-  Future<void> _recover(BooruConfig profile) async {
+  Future<void> _recover(BooruConfig profile, {bool automatic = false}) async {
     if (!mounted || !_active || ref.readConfig != profile) {
       _recovering = false;
       return;
@@ -136,7 +136,7 @@ class _Rule34VideoFavoritesPageState
     try {
       await ref
           .read(rule34VideoSessionProvider(profile.id).notifier)
-          .recover(expected: null, token: token);
+          .recover(expected: null, token: token, automatic: () => automatic);
     } finally {
       _pending.remove(token);
       _recoveryToken = null;

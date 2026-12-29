@@ -21,6 +21,7 @@ final class Rule34VideoActionTarget {
     this.viewer,
     this.viewerRequest,
     this.canStart,
+    this.hasUserDemand,
   });
 
   final BooruConfig profile;
@@ -30,6 +31,7 @@ final class Rule34VideoActionTarget {
   final Object? viewer;
   final Rule34VideoViewerRequest? viewerRequest;
   final bool Function()? canStart;
+  final bool Function()? hasUserDemand;
 
   @override
   bool operator ==(Object other) =>
@@ -39,11 +41,19 @@ final class Rule34VideoActionTarget {
       other.postId == postId &&
       identical(other.viewer, viewer) &&
       other.viewerRequest == viewerRequest &&
-      other.canStart == canStart;
+      other.canStart == canStart &&
+      other.hasUserDemand == hasUserDemand;
 
   @override
-  int get hashCode =>
-      Object.hash(profile, generation, postId, viewer, viewerRequest, canStart);
+  int get hashCode => Object.hash(
+    profile,
+    generation,
+    postId,
+    viewer,
+    viewerRequest,
+    canStart,
+    hasUserDemand,
+  );
 }
 
 enum Rule34VideoActionOutcome {
@@ -114,6 +124,7 @@ class Rule34VideoActions
   late Rule34VideoActionTarget _target;
   late CancelToken _route;
   var _suspended = false;
+  Rule34VideoAccountVideoState? _lastViewerStatus;
   var _favoriteRevision = 0;
   var _voteRevision = 0;
 
@@ -140,8 +151,31 @@ class Rule34VideoActions
     ref.listen(savedProfile, (_, current) {
       if (!current) _route.cancel();
     });
+    final request = arg.viewerRequest;
+    if (request != null && request.viewer is Rule34VideoViewerCache) {
+      final viewer = rule34VideoViewerProvider(request);
+      Rule34VideoAccountVideoState? snapshot() =>
+          ref.read(viewer.notifier).statusFor(arg.generation);
+      // A new detail can update idle controls. Rebuilding the same page or
+      // returning from a cover must not undo newer writes or read-backs.
+      ref.listen(viewer, (_, _) {
+        final next = snapshot();
+        if (identical(next, _lastViewerStatus)) return;
+        _lastViewerStatus = next;
+        final previous = state.valueOrNull;
+        if (previous != null &&
+            !previous.busy &&
+            !previous.readRequired &&
+            !(_target.hasUserDemand?.call() ?? false) &&
+            _hasScope) {
+          state = AsyncData(Rule34VideoActionState(confirmed: next));
+        }
+      });
+      _lastViewerStatus = snapshot();
+      return Rule34VideoActionState(confirmed: _lastViewerStatus);
+    }
     return Rule34VideoActionState(
-      confirmed: await _read(client, session, route),
+      confirmed: await _read(client, session, route, automatic: true),
     );
   }
 
@@ -178,7 +212,9 @@ class Rule34VideoActions
         ),
       );
     }
-    await _refresh(previous?.confirmed);
+    if (_target.viewerRequest?.viewer is! Rule34VideoViewerCache) {
+      await _refresh(previous?.confirmed, automatic: true);
+    }
   }
 
   bool get _hasScope =>
@@ -201,12 +237,13 @@ class Rule34VideoActions
     if ((last?.reading ?? false) || !current) {
       return _result(Rule34VideoActionOutcome.ignored);
     }
-    return _refresh(last?.confirmed);
+    return _refresh(last?.confirmed, automatic: false);
   }
 
   Future<Rule34VideoActionResult> _refresh(
-    Rule34VideoAccountVideoState? previous,
-  ) async {
+    Rule34VideoAccountVideoState? previous, {
+    required bool automatic,
+  }) async {
     final route = _route;
     final session = ref
         .read(rule34VideoSessionProvider(_target.profile.id))
@@ -236,6 +273,7 @@ class Rule34VideoActions
       session,
       route,
       path: previous?.detailPath,
+      automatic: automatic,
     );
     if (!_isCurrent(route)) return _result(Rule34VideoActionOutcome.ignored);
     final current = state.requireValue;
@@ -456,6 +494,7 @@ class Rule34VideoActions
       session,
       route,
       path: before.detailPath,
+      automatic: false,
       recover: false,
     );
     final known = isFavorite ? after?.favorite != null : after?.vote != null;
@@ -512,34 +551,39 @@ class Rule34VideoActions
     Rule34VideoAccountClient client,
     Rule34VideoSession session,
     CancelToken route, {
+    required bool automatic,
     String? path,
     bool recover = true,
   }) async {
     if (!_isCurrent(route)) return null;
     try {
-      final confirmed = await runWithApiRequestContext(
-        ApiRequestContext(
-          requestClass: ApiRequestClass.userInitiated,
-          replaySafety: ApiReplaySafety.safeRead,
-          cancelToken: route,
-          canStart: () => _isCurrent(route),
-          allowCooldownRetry: false,
-        ),
-        () => client.videoState(
-          _target.postId,
-          path: path ?? _target.path,
-          cancelToken: route,
-        ),
+      final confirmed = await readRule34VideoStatus(
+        client,
+        session,
+        id: _target.postId,
+        path: path ?? _target.path,
+        token: route,
+        automatic: () => automatic && !(_target.hasUserDemand?.call() ?? false),
+        current: () => _isCurrent(route),
       );
-      if (!_isCurrent(route)) return null;
+      if (confirmed == null || !_isCurrent(route)) return null;
       if (kDebugMode && confirmed.favorite == null && confirmed.vote == null) {
         debugPrint('Rule34Video account state unavailable for this post');
       }
       return confirmed;
     } on Rule34VideoSessionExpiredException {
       _debugOutcome('state', 'read', Rule34VideoActionOutcome.sessionExpired);
-      if (recover && await _expire(session, route) && _isCurrent(route)) {
-        return _read(client, session, route, path: path, recover: false);
+      if (recover &&
+          await _expire(session, route, automatic: automatic) &&
+          _isCurrent(route)) {
+        return _read(
+          client,
+          session,
+          route,
+          automatic: automatic,
+          path: path,
+          recover: false,
+        );
       }
       return null;
     } on DioException catch (error) {
@@ -560,12 +604,21 @@ class Rule34VideoActions
     }
   }
 
-  Future<bool> _expire(Rule34VideoSession session, CancelToken route) async {
+  Future<bool> _expire(
+    Rule34VideoSession session,
+    CancelToken route, {
+    bool automatic = false,
+  }) async {
     if (!_isCurrent(route)) return false;
     try {
       return await ref
           .read(rule34VideoSessionProvider(_target.profile.id).notifier)
-          .recover(expected: session, token: route);
+          .recover(
+            expected: session,
+            token: route,
+            automatic: () =>
+                automatic && !(_target.hasUserDemand?.call() ?? false),
+          );
     } catch (_) {
       return false;
     }

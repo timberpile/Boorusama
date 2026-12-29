@@ -25,7 +25,39 @@ class DanbooruUserDetails extends Equatable {
   List<Object?> get props => [user, previousNames];
 }
 
-const _kCurrentUserIdKey = '_current_uid';
+String _currentUserIdKey(BooruConfigAuth config) =>
+    '_current_uid_${Uri.encodeComponent(config.url)}_${config.login}';
+
+/// Explicit recovery only. Refreshing a failed cold profile also invalidates
+/// its dependent identity. A failed /users read keeps the successful UID.
+final danbooruRetryCurrentUserProvider =
+    Provider.family<Future<UserSelf?> Function(), BooruConfigAuth>((
+      ref,
+      config,
+    ) {
+      return () {
+        final identity = danbooruCurrentUserProvider(config);
+        // A proof-only read can have failed before identity was ever watched.
+        // Replace that settled failure before starting a cold identity read.
+        final state = ref.exists(identity) ? ref.read(identity) : null;
+        if (state == null ||
+            (!state.isLoading &&
+                (state.hasError || state.valueOrNull == null))) {
+          retryFailedDanbooruProfile(
+            ref,
+            config,
+            hasCachedIdentity: () {
+              final cached = ref
+                  .read(persistentCacheStoreProvider)
+                  .get(_currentUserIdKey(config));
+              return (int.tryParse(cached ?? '') ?? 0) > 0;
+            },
+          );
+          if (!ref.read(identity).isLoading) ref.invalidate(identity);
+        }
+        return ref.read(identity.future);
+      };
+    });
 
 final danbooruCurrentUserProvider =
     FutureProvider.family<UserSelf?, BooruConfigAuth>((ref, config) async {
@@ -34,13 +66,12 @@ final danbooruCurrentUserProvider =
 
       // First, we try to get the user id from the cache
       final miscData = ref.watch(persistentCacheStoreProvider);
-      final key =
-          '${_kCurrentUserIdKey}_${Uri.encodeComponent(config.url)}_${config.login}';
+      final key = _currentUserIdKey(config);
       final cached = miscData.get(key);
       var id = cached != null ? int.tryParse(cached) : null;
 
       // If the cached id is null, we need to fetch it from the api
-      if (id == null) {
+      if (id == null || id <= 0) {
         final user = await ref.watch(
           danbooruUserProfileProvider(config).future,
         );

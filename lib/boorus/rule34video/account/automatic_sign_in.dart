@@ -211,6 +211,10 @@ class Rule34VideoCookieJar {
   }
 }
 
+final class Rule34VideoSignInDeferred implements Exception {
+  const Rule34VideoSignInDeferred();
+}
+
 typedef Rule34VideoAutomaticSignIn = Future<Rule34VideoSession?> Function(
   Rule34VideoLoginCredentials login,
   CancelToken token,
@@ -233,10 +237,13 @@ final rule34VideoAutomaticSignInProvider = Provider<Rule34VideoAutomaticSignIn>(
       dio.options.extra[privateRequestDiagnosticsKey] = true;
       dio.options.headers['Referer'] = loginUri.toString();
       final options = Options(responseType: ResponseType.plain);
+      final caller = ApiRequestContext.current();
       try {
         return await runWithApiRequestContext(
           ApiRequestContext(
-            requestClass: ApiRequestClass.userInitiated,
+            requestClassResolver: () => caller.isPassive
+                ? ApiRequestClass.automatic
+                : ApiRequestClass.userInitiated,
             cancelToken: token,
             canStart: current,
             allowCooldownRetry: false,
@@ -353,6 +360,12 @@ final rule34VideoAutomaticSignInProvider = Provider<Rule34VideoAutomaticSignIn>(
                 : null;
           },
         );
+      } on DioException catch (error) {
+        if (error.error is ApiRequestDeferredException ||
+            error.error is ApiCooldownException) {
+          throw const Rule34VideoSignInDeferred();
+        }
+        return null;
       } catch (_) {
         // Credential-bearing requests have no raw errors at the UI boundary.
         return null;

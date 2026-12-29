@@ -3,11 +3,9 @@ import 'dart:async';
 import 'package:booru_clients/rule34video.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:sliver_tools/sliver_tools.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
-import '../account/member_page.dart';
 import '../../../core/configs/config/providers.dart';
 import '../../../core/configs/config/types.dart';
 import '../../../core/content/content_access_provider.dart';
@@ -15,8 +13,6 @@ import '../../../core/content/content_media_access.dart';
 import '../../../core/content/types.dart';
 import '../../../core/http/client/coordination.dart';
 import '../../../core/images/booru_image.dart';
-import '../../../core/navigation/destination_activity.dart';
-import '../../../core/widgets/booru_visibility_detector.dart';
 import '../../../core/posts/details/routes.dart';
 import '../../../core/posts/details/src/types/viewer_entry.dart';
 import '../../../core/posts/details/types.dart';
@@ -26,7 +22,6 @@ import '../../../core/posts/post/types.dart';
 import '../../../core/posts/post/widgets.dart';
 import '../client_provider.dart';
 import '../posts.dart';
-import '../search/query.dart';
 import '../rule34video_repository.dart';
 import 'providers.dart';
 
@@ -60,7 +55,6 @@ class Rule34VideoRelatedSection extends ConsumerWidget {
       title: context.t.post.detail.related_videos,
       posts: preview,
       imageUrl: (post) => post.thumbnailImageUrl,
-      showWhenEmpty: related.next != null,
       compact: true,
       preview: _VideoStrip(
         storageKey: PageStorageKey((request, 'related')),
@@ -470,72 +464,11 @@ class _VideoListPageState<C extends Object>
   }
 }
 
-Future<Rule34VideoPage> _fetchCreatorPage(
-  Rule34VideoClient client, {
-  required int page,
-  required CancelToken token,
-  int? member,
-  String? artist,
-}) async {
-  if (member != null) {
-    return client.memberUploads(member, page: page, cancelToken: token);
-  }
-  final query = await Rule34VideoQuery.compile(
-    [artist!],
-    lookup: (kind, name) =>
-        client.suggest(kind: kind, query: name, cancelToken: token),
-  );
-  return client.list(
-    page: page,
-    query: query.text,
-    filters: query.filters,
-    cancelToken: token,
-  );
-}
-
-void _openCreator(
-  BuildContext context,
-  BooruConfig config,
-  String name, {
-  required ContentAccessKey access,
-  required bool bound,
-  int? member,
-  String? artist,
-  Rule34VideoPage? seed,
-}) {
-  Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => _VideoListPage<int>(
-        config: config,
-        access: access,
-        bound: bound,
-        title: name,
-        seed: seed?.items ?? const [],
-        next: seed == null
-            ? 1
-            : seed.hasMore
-            ? 2
-            : null,
-        fetch: (client, next, token) async {
-          final page = await _fetchCreatorPage(
-            client,
-            page: next,
-            token: token,
-            member: member,
-            artist: artist,
-          );
-          return (items: page.items, next: page.hasMore ? next + 1 : null);
-        },
-      ),
-    ),
-  );
-}
-
 void openRule34VideoUploader(
   BuildContext context,
   BooruConfig config,
   String name,
-  int id,
+  int member,
 ) {
   final container = ProviderScope.containerOf(context, listen: false);
   final bound = container.read(currentContentAccessKeyProvider);
@@ -544,179 +477,24 @@ void openRule34VideoUploader(
   if (access == null || !container.read(_listingAccess(access, config.auth))) {
     return;
   }
-  _openCreator(
-    context,
-    config,
-    name,
-    access: access,
-    bound: bound != null,
-    member: id,
-  );
-}
-
-final _creatorPreviewProvider = FutureProvider.autoDispose
-    .family<Rule34VideoPage?, (Rule34VideoPreviewKey, Rule34VideoViewerCache?)>(
-      (ref, request) {
-        final (key, cache) = request;
-        final token = CancelToken();
-        ref.onDispose(token.cancel);
-        final access = _listingAccess(key.access, key.auth);
-        bool current() => !token.isCancelled && ref.read(access);
-        ref.listen(access, (_, live) {
-          if (!live) token.cancel();
-        });
-        if (!current()) return Future<Rule34VideoPage?>.value();
-        return runWithApiRequestContext(
-          ApiRequestContext(
-            requestClass: ApiRequestClass.userInitiated,
-            replaySafety: ApiReplaySafety.safeRead,
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => _VideoListPage<int>(
+        config: config,
+        access: access,
+        bound: bound != null,
+        title: name,
+        seed: const [],
+        next: 1,
+        fetch: (client, next, token) async {
+          final page = await client.memberUploads(
+            member,
+            page: next,
             cancelToken: token,
-            canStart: current,
-            allowCooldownRetry: false,
-          ),
-          () async {
-            final result = await _fetchCreatorPage(
-              ref.read(rule34VideoClientProvider(key.auth)),
-              page: 1,
-              token: token,
-              member: key.member,
-              artist: key.artist,
-            );
-            if (!current()) return null;
-            cache?.storePreview(key, result);
-            return result;
-          },
-        );
-      },
-    );
-
-class Rule34VideoCreatorPosts extends ConsumerStatefulWidget {
-  const Rule34VideoCreatorPosts({
-    required this.name,
-    this.member,
-    this.artist,
-    super.key,
-  }) : assert(
-         (member == null) != (artist == null),
-         'Select one uploader or artist for the preview',
-       );
-
-  final String name;
-  final int? member;
-  final String? artist;
-
-  @override
-  ConsumerState<Rule34VideoCreatorPosts> createState() =>
-      _Rule34VideoCreatorPostsState();
-}
-
-class _Rule34VideoCreatorPostsState
-    extends ConsumerState<Rule34VideoCreatorPosts> {
-  final _visibility = VisibilityController();
-
-  @override
-  void dispose() {
-    _visibility.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final config = ref.watchConfig;
-    final post = InheritedPost.of<Post>(context);
-    final request = watchRule34VideoViewerRequest(ref, post, config);
-    if (request == null) return const SliverToBoxAdapter();
-    final active =
-        NavigationActivity.of(context) &&
-        (ModalRoute.isCurrentOf(context) ?? true);
-    final viewer = request.viewer;
-    final cache = viewer is Rule34VideoViewerCache ? viewer : null;
-    final access =
-        request.access ??
-        ref.watch(contentProfileAccessProvider(config.id))?.key;
-    if (access == null || !ref.watch(_listingAccess(access, config.auth))) {
-      return const SliverToBoxAdapter();
-    }
-    final bound = request.access != null;
-    final source = (
-      profileId: config.id,
-      auth: config.auth,
-      filter: config.search.filter,
-      access: access,
-      member: widget.member,
-      artist: widget.artist,
-    );
-    return MultiSliver(
-      children: [
-        SliverToBoxAdapter(
-          child: BooruVisibilityDetector(
-            childKey: ValueKey(source),
-            controller: _visibility,
-          ),
-        ),
-        ListenableBuilder(
-          listenable: _visibility,
-          builder: (context, _) {
-            final seed =
-                cache?.readPreview(source) ??
-                (active && _visibility.isVisible
-                    ? ref
-                          .watch(
-                            _creatorPreviewProvider((source, cache)),
-                          )
-                          .asData
-                          ?.value
-                    : null);
-            final posts = _visiblePosts(
-              ref,
-              config,
-              access,
-              seed?.items ?? const [],
-            ).take(artistUploaderPreviewPostLimit).toList();
-            return SliverDetailsPostList(
-              title: widget.name,
-              subtitle: widget.artist == null
-                  ? context.t.post.detail.uploader
-                  : context.t.post.detail.artist,
-              childPadding: EdgeInsets.zero,
-              compact: true,
-              onTap: () {
-                if (widget.member case final id?) {
-                  openRule34VideoMember(context, config, id, widget.name);
-                  return;
-                }
-                _openCreator(
-                  context,
-                  config,
-                  widget.name,
-                  access: access,
-                  bound: bound,
-                  member: widget.member,
-                  artist: widget.artist,
-                  seed: seed,
-                );
-              },
-              child: SliverToBoxAdapter(
-                child: posts.isEmpty
-                    ? const SizedBox.shrink()
-                    : _VideoStrip(
-                        storageKey: PageStorageKey((request, source)),
-                        posts: posts,
-                        auth: config.auth,
-                        onTap: (index) => _openVideo(
-                          ref,
-                          config,
-                          access,
-                          bound,
-                          posts,
-                          index,
-                        ),
-                      ),
-              ),
-            );
-          },
-        ),
-      ],
-    );
-  }
+          );
+          return (items: page.items, next: page.hasMore ? next + 1 : null);
+        },
+      ),
+    ),
+  );
 }

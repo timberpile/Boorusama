@@ -6,6 +6,7 @@ import '../../../core/configs/config/types.dart';
 import '../../../core/content/content_access.dart';
 import '../../../core/content/content_access_provider.dart';
 import '../../../core/http/client/coordination.dart';
+import '../../../foundation/loggers.dart';
 import '../client_provider.dart';
 import 'work_mapper.dart';
 
@@ -26,15 +27,32 @@ final pixivRelatedFirstPageProvider = FutureProvider.autoDispose
         final client = ref.watch(pixivClientProvider(access.config!.auth));
         final token = CancelToken();
         ref.onDispose(token.cancel);
-        final page = await client.getRelatedIllusts(
-          illustId: query.illustId,
-          cancelToken: token,
-        );
-        if (token.isCancelled ||
-            ref.read(contentAccessContextProvider(query.access)) != access) {
-          throw StateError('Pixiv related artwork access changed');
+        bool current() =>
+            !token.isCancelled &&
+            ref.read(contentAccessContextProvider(query.access)) == access;
+        try {
+          final page = await client.getRelatedIllusts(
+            illustId: query.illustId,
+            cancelToken: token,
+          );
+          if (!current()) {
+            throw StateError('Pixiv related artwork access changed');
+          }
+          return filterPixivRelatedPage(page, query, access, blacklist);
+        } catch (error, stack) {
+          if (current()) {
+            ref
+                .read(loggerProvider)
+                .handledError(
+                  'Pixiv',
+                  'load_related_works_preview',
+                  error: error,
+                  stackTrace: stack,
+                  outcome: 'retry_available',
+                );
+          }
+          rethrow;
         }
-        return filterPixivRelatedPage(page, query, access, blacklist);
       },
       dependencies: [
         contentAccessContextProvider,
@@ -72,19 +90,31 @@ class PixivRelatedSession {
   PixivRelatedCursor? _cursor;
   final _seenCursors = <PixivRelatedCursor>{};
   final _seenArtworks = <int>{};
-  var _nextPage = 1;
+  var _page = 1;
+  ({PixivRelatedCursor? next, Set<int> ids})? _pending;
 
   Future<PixivIllustListResult> fetch(int page) async {
     final first = page == 1;
-    if (!first && page != _nextPage) {
-      throw StateError('Pixiv related artworks require sequential pages');
+    // The grid can still reject a fetched page while mapping or admitting it.
+    // Only a request for the following page confirms the previous result.
+    if (!first) {
+      final pending = _pending;
+      if (page == _page + 1 && pending != null) {
+        final next = pending.next;
+        if (next == null) return const PixivIllustListResult();
+        _seenArtworks.addAll(pending.ids);
+        _seenCursors.add(next);
+        _cursor = next;
+        _page = page;
+      } else if (page != _page) {
+        throw StateError('Pixiv related artworks require sequential pages');
+      }
+      _pending = null;
     }
-    final cursor = first ? null : _cursor;
-    if (!first && cursor == null) return const PixivIllustListResult();
-
     final request = ApiRequestContext.current();
     final seed = first ? _firstPage : null;
-    final result = seed ?? await load(cursor, request.cancelToken);
+    final result =
+        seed ?? await load(first ? null : _cursor, request.cancelToken);
     if ((request.cancelToken?.isCancelled ?? false) ||
         !(request.canAdmit?.call() ?? true)) {
       throw StateError('Pixiv related artwork request cancelled');
@@ -92,18 +122,21 @@ class PixivRelatedSession {
 
     if (first) {
       _firstPage = null;
+      _page = 1;
+      _cursor = null;
       _seenArtworks.clear();
       _seenCursors.clear();
     }
+    final ids = <int>{};
+    final illusts = [
+      for (final dto in result.illusts)
+        if (dto.id case final id?
+            when !_seenArtworks.contains(id) && ids.add(id))
+          dto,
+    ];
     final next = result.nextCursor;
-    _cursor = next != null && _seenCursors.add(next) ? next : null;
-    _nextPage = page + 1;
-    return PixivIllustListResult(
-      illusts: [
-        for (final dto in result.illusts)
-          if (dto.id case final id? when _seenArtworks.add(id)) dto,
-      ],
-      hasMore: _cursor != null,
-    );
+    final hasMore = next != null && !_seenCursors.contains(next);
+    _pending = (next: hasMore ? next : null, ids: ids);
+    return PixivIllustListResult(illusts: illusts, hasMore: hasMore);
   }
 }

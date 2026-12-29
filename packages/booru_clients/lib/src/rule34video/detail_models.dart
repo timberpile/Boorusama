@@ -5,11 +5,13 @@ final class Rule34VideoDetailTag {
     required this.kind,
     required this.name,
     this.id,
+    this.image,
   });
 
   final Rule34VideoTermKind kind;
   final String name;
   final int? id;
+  final Uri? image;
 }
 
 final class Rule34VideoMetadata {
@@ -17,6 +19,7 @@ final class Rule34VideoMetadata {
     this.description,
     this.uploader,
     this.uploaderId,
+    this.uploaderAvatar,
     this.uploadedAt,
     this.views,
     this.likeRatio,
@@ -26,6 +29,7 @@ final class Rule34VideoMetadata {
   final String? description;
   final String? uploader;
   final int? uploaderId;
+  final Uri? uploaderAvatar;
   final DateTime? uploadedAt;
   final int? views;
   final int? likeRatio;

@@ -90,9 +90,11 @@ class PostTagListChip extends StatelessWidget {
     this.maxTagWidth,
     this.onTap,
     this.color,
+    this.leading,
   });
 
   final Tag tag;
+  final Widget? leading;
   final Color? color;
   final double? maxTagWidth;
   final void Function()? onTap;
@@ -102,6 +104,7 @@ class PostTagListChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return TagChip(
       text: tag.displayName,
+      leading: leading,
       auth: auth,
       category: tag.category.name,
       postCount: tag.postCount,

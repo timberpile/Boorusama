@@ -28,6 +28,7 @@ class PixivWorkGrid extends ConsumerWidget {
     required this.config,
     required this.fetchPage,
     required this.queryIdentity,
+    this.onPageError,
     this.header,
     this.sliverHeaders = const [],
     this.toolbarControls = const [],
@@ -40,6 +41,7 @@ class PixivWorkGrid extends ConsumerWidget {
   });
   final BooruConfig config;
   final Future<PixivIllustListResult> Function(int page) fetchPage;
+  final void Function(Object error, StackTrace stack)? onPageError;
   final Object queryIdentity;
   final Widget? header;
   final List<Widget> sliverHeaders;
@@ -105,52 +107,64 @@ class PixivWorkGrid extends ConsumerWidget {
       toolbarMenuItems: toolbarMenuItems,
       fetchPage: (page) async {
         final request = ApiRequestContext.current();
-        final source =
-            ref.read(contentGroupSourceProvider(access.key)) as PixivWorkSource;
-        final favoriteRead = favorites.beginRead(
-          config.auth,
-          access.key.authEpoch,
-        );
-        final result = await fetchPage(page);
-        if (!context.mounted) throw StateError('Pixiv Work listing closed');
-        final blacklist = ref
-            .read(contentEffectiveBlacklistProvider(config.id))
-            .requireValue;
-        if ((request.cancelToken?.isCancelled ?? false) ||
-            !(request.canStart?.call() ?? true) ||
-            !(request.canAdmit?.call() ?? true) ||
-            !identical(
-              ref.read(contentAccessContextProvider(access.key)),
-              access,
-            )) {
-          throw StateError('Pixiv Work listing access changed');
-        }
-        final visible = PixivIllustListResult(
-          hasMore: result.hasMore,
-          illusts: [
-            for (final dto in result.illusts)
-              if (pixivWorkPassesFilters(dto, access, blacklist)) dto,
-          ],
-        );
-        favorites.observe(
-          favoriteRead,
-          visible.illusts.where(pixivWorkIsVisible),
-          ownList: visibility,
-        );
-        for (final dto in visible.illusts) {
-          if (pixivWorkIsVisible(dto) &&
-              PixivIllustType.parse(dto.type) != PixivIllustType.ugoira) {
-            source.seedWork(dto, replaceExisting: true);
+        try {
+          final source = ref.read(
+            contentGroupSourceProvider(access.key),
+          ) as PixivWorkSource;
+          final favoriteRead = favorites.beginRead(
+            config.auth,
+            access.key.authEpoch,
+          );
+          final result = await fetchPage(page);
+          if (!context.mounted) throw StateError('Pixiv Work listing closed');
+          final blacklist = ref
+              .read(contentEffectiveBlacklistProvider(config.id))
+              .requireValue;
+          if ((request.cancelToken?.isCancelled ?? false) ||
+              !(request.canStart?.call() ?? true) ||
+              !(request.canAdmit?.call() ?? true) ||
+              !identical(
+                ref.read(contentAccessContextProvider(access.key)),
+                access,
+              )) {
+            throw StateError('Pixiv Work listing access changed');
           }
+          final visible = PixivIllustListResult(
+            hasMore: result.hasMore,
+            illusts: [
+              for (final dto in result.illusts)
+                if (pixivWorkPassesFilters(dto, access, blacklist)) dto,
+            ],
+          );
+          favorites.observe(
+            favoriteRead,
+            visible.illusts.where(pixivWorkIsVisible),
+            ownList: visibility,
+          );
+          for (final dto in visible.illusts) {
+            if (pixivWorkIsVisible(dto) &&
+                PixivIllustType.parse(dto.type) != PixivIllustType.ugoira) {
+              source.seedWork(dto, replaceExisting: true);
+            }
+          }
+          final legacyPageCounts = pixivWorkLegacyPageCounts(visible.illusts);
+          return NativeContentPage(
+            indexForPosition: (position) =>
+                pixivWorkIndexForPagePosition(legacyPageCounts, position),
+            entries: pixivWorkListingEntries(visible, access: access),
+            hasMore: result.hasMore,
+            rawCount: result.illusts.length,
+          );
+        } catch (error, stack) {
+          final report = onPageError;
+          if (report != null &&
+              context.mounted &&
+              !(request.cancelToken?.isCancelled ?? false) &&
+              (request.canAdmit?.call() ?? true)) {
+            report(error, stack);
+          }
+          rethrow;
         }
-        final legacyPageCounts = pixivWorkLegacyPageCounts(visible.illusts);
-        return NativeContentPage(
-          indexForPosition: (position) =>
-              pixivWorkIndexForPagePosition(legacyPageCounts, position),
-          entries: pixivWorkListingEntries(visible, access: access),
-          hasMore: result.hasMore,
-          rawCount: result.illusts.length,
-        );
       },
     );
   }

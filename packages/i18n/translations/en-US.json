@@ -1871,6 +1871,8 @@
     "edit": "Edit",
     "blacklisted_tags": "Blacklisted Tags",
     "load_error": "Failed to load blacklisted tags",
+    "checking": "Checking filters…",
+    "verification_failed": "Couldn’t verify your blacklist. Posts are hidden until verification succeeds.",
     "updated": "Blacklisted tags updated",
     "limitation_notice": "Only support <b>NOT</b> operator, <b>OR</b> operator, <b>score</b> metatag and <b>rating</b> metatag\n\nBlacklisting using other metatags won't work for current version.",
     "failed_to_add": "Failed to add tag",
@@ -1951,6 +1953,9 @@
     "saved_search_labels_description": "*A list of tags to help categorize this search. Space delimited."
   },
   "favorites": {
+    "checking_status": "Checking favorite status",
+    "check_status": "Check favorite status",
+    "status_failed": "Couldn’t check favorite status.",
     "counter": {
       "one": "Favorite",
       "other": "Favorites"

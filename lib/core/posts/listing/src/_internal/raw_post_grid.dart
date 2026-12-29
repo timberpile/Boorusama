@@ -43,6 +43,7 @@ import '../types/page_mode.dart';
 import '../widgets/conditional_value_listenable_builder.dart';
 import '../widgets/post_grid_controller.dart';
 import '../widgets/timeline_header_sliver.dart';
+import '../widgets/timeline_toolbar.dart';
 import 'highres_preview_on_mobile_data_warning_banner.dart';
 import 'swipe_to.dart';
 import 'too_much_cached_images_warning_banner.dart';
@@ -341,26 +342,24 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                         controller: _autoScrollController,
                         slivers: [
                           ...?widget.sliverHeaders,
-                          ValueListenableBuilder(
-                            valueListenable: controller.refreshingNotifier,
-                            builder: (_, refreshing, child) =>
-                                refreshing &&
-                                    !widget.showHeaderWhileRefreshing &&
-                                    !controller.replacingQuery
-                                ? const SliverSizedBox.shrink()
-                                : child!,
-                            child: Consumer(
-                              builder: (_, ref, _) => TimelineHeaderSliver(
-                                keepVisible: ref.watch(
-                                  imageListingSettingsProvider.select(
-                                    (value) => value.keepTimelineToolbarVisible,
-                                  ),
+                          // Hosted headers attach after layout. Bind the slot
+                          // during loading so the first tappable tiles already
+                          // use the toolbar's measured extent.
+                          Consumer(
+                            builder: (_, ref, _) => TimelineHeaderSliver(
+                              keepVisible: ref.watch(
+                                imageListingSettingsProvider.select(
+                                  (value) => value.keepTimelineToolbarVisible,
                                 ),
-                                reduceMotion: ref.watch(
-                                  settingsProvider.select(
-                                    (value) => value.reduceAnimations,
-                                  ),
+                              ),
+                              reduceMotion: ref.watch(
+                                settingsProvider.select(
+                                  (value) => value.reduceAnimations,
                                 ),
+                              ),
+                              child: ValueListenableBuilder(
+                                valueListenable: controller.refreshingNotifier,
+                                builder: _buildHeader,
                                 child: widget.gridHeader,
                               ),
                             ),
@@ -395,8 +394,7 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
                           widget.body,
                           if (pageMode == PageMode.infinite &&
                               widget.showLoadMoreButton &&
-                              (widget.refreshAtStart ||
-                                  controller.hasLoadedPage))
+                              controller.hasLoadedPage)
                             _buildLoadMore(colorScheme),
                           if (pageMode == PageMode.paginated)
                             ConditionalValueListenableBuilder(
@@ -428,6 +426,31 @@ class _RawPostGridState<T extends Post> extends State<RawPostGrid<T>>
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context, bool refreshing, Widget? child) {
+    if (!refreshing || controller.replacingQuery) return child!;
+    if (widget.showHeaderWhileRefreshing &&
+        controller.requiredBlacklistedTags == null) {
+      return child!;
+    }
+    if (controller.requiredBlacklistedTags == null) {
+      return const SizedBox.shrink();
+    }
+    return TimelineToolbar(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              context.t.blacklisted_tags.checking,
+              style: Theme.of(context).textTheme.bodyLarge,
+            ),
+          ),
+        ),
+      ],
     );
   }
 

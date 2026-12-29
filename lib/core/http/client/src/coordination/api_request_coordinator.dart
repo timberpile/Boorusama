@@ -65,7 +65,13 @@ final class ApiQuotaSnapshot {
 }
 
 final class ApiRequestPermit {
-  ApiRequestPermit._(this._onRelease, {required this.isPassive});
+  ApiRequestPermit._(
+    this._onRelease,
+    this._onDispatch, {
+    required this.isPassive,
+  });
+  final void Function()? _onDispatch;
+  void markDispatched() => _onDispatch?.call();
   final bool isPassive;
   void Function(bool)? _onRelease;
   void release() {
@@ -109,6 +115,35 @@ final class ApiRequestCoordinator {
   static final _legacySafebooruQuota = ApiQuotaKey.fromUri(
     Uri.https('safebooru.donmai.us'),
   );
+  static final _videoQuota = ApiQuotaKey.fromUri(Uri.https('rule34video.com'));
+
+  void Function()? onVideoDataDispatch;
+
+  void recordDataDispatch(RequestOptions options) {
+    final callback = onVideoDataDispatch;
+    if (callback == null) return;
+    final uri = options.uri;
+    if (ApiQuotaKey.fromUri(uri) != _videoQuota ||
+        uri.path.startsWith('/contents/') ||
+        uri.path.startsWith('/get_file/')) {
+      return;
+    }
+    callback();
+  }
+
+  // Two denials in a minute suspend speculative work, not explicit recovery.
+  void recordForbidden(ApiQuotaKey key) {
+    if (key != _videoQuota) return;
+    final q = _quota(key);
+    final now = _elapsed();
+    final last = q.lastDenial;
+    q.lastDenial = now;
+    const window = Duration(minutes: 1);
+    if (last != null && now - last < window) {
+      q.passivePauseUntil = now + window;
+      _drain(key);
+    }
+  }
 
   // Donmai's legacy safe frontend shares the main service. Normalize only
   // accounting here so transport origin checks still separate credentials.
@@ -235,6 +270,14 @@ final class ApiRequestCoordinator {
           continue;
         }
         final passive = candidate.context.isPassive;
+        if (passive && now < q.passivePauseUntil) {
+          q.waiters.remove(candidate);
+          candidate.finish();
+          candidate.result.completeError(
+            const ApiRequestDeferredException(ApiWaitReason.passiveBudget),
+          );
+          continue;
+        }
         if (q.inFlight >= q.policy.maxInFlight ||
             (passive && q.passiveInFlight >= q.policy.maxPassiveInFlight)) {
           candidate.reason = ApiWaitReason.concurrency;
@@ -311,18 +354,24 @@ final class ApiRequestCoordinator {
       // Classification is fixed at admission, even if shared ownership changes
       // while a dispatched credential rotation finishes.
       w.result.complete(
-        ApiRequestPermit._((started) {
-          if (!started) {
-            for (final rule in rules) {
-              rule.refund(start, _elapsed());
+        ApiRequestPermit._(
+          (started) {
+            if (!started) {
+              for (final rule in rules) {
+                rule.refund(start, _elapsed());
+              }
+              if (passive) q.passiveStarts.remove(start);
+              if (bulk) q.bulkStarts.remove(start);
             }
-            if (passive) q.passiveStarts.remove(start);
-            if (bulk) q.bulkStarts.remove(start);
-          }
-          q.inFlight--;
-          if (passive) q.passiveInFlight--;
-          _drain(key);
-        }, isPassive: passive),
+            q.inFlight--;
+            if (passive) q.passiveInFlight--;
+            _drain(key);
+          },
+          // This site's single in-flight slot prevents later starts overtaking
+          // the reservation while its dispatch callbacks run.
+          key == _videoQuota ? () => start.at = _elapsed() : null,
+          isPassive: passive,
+        ),
       );
     }
     _publish(key);
@@ -418,6 +467,8 @@ final class _Quota {
   var inFlight = 0;
   var passiveInFlight = 0;
   var penalty = 0;
+  Duration? lastDenial;
+  Duration passivePauseUntil = Duration.zero;
   Timer? timer;
   Duration? blockedUntil;
   DateTime? retryAt;
@@ -425,7 +476,7 @@ final class _Quota {
 
 final class _Start {
   _Start(this.at);
-  final Duration at;
+  Duration at;
 }
 
 final class _RuleState {

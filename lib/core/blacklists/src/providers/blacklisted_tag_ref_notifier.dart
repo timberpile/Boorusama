@@ -93,10 +93,9 @@ Set<BlacklistedTagEntry> combineBlacklistEntries(
 
   if (!configs.enable) return currentTags;
 
-  final mode = BlacklistCombinationMode.fromString(configs.combinationMode);
   final blacklistTags = queryAsList(configs.blacklistedTags).toList();
 
-  if (mode == BlacklistCombinationMode.replace) {
+  if (configs.replacesOtherBlacklists) {
     return blacklistTags
         .map(
           (e) => BlacklistedTagEntry(

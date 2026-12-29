@@ -1,15 +1,18 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../../foundation/info/package_info.dart';
 import '../../../../foundation/platform.dart';
+import '../../../developer_options/providers.dart';
 import '../search/settings_search.dart';
 import '../search/settings_search_catalog.dart';
 import 'settings_page_scaffold.dart';
 
 /// Shared navigation for the mobile settings list and the desktop sidebar.
-class SettingsNavigationPane extends StatelessWidget {
+class SettingsNavigationPane extends ConsumerWidget {
   const SettingsNavigationPane({
     required this.entries,
     required this.onSelected,
@@ -30,7 +33,7 @@ class SettingsNavigationPane extends StatelessWidget {
   final PageStorageKey<String>? storageKey;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     return SettingsSearchPane(
       showSearch: SettingsPageDynamicScope.of(context).options.showSearch,
       entries: entries,
@@ -38,6 +41,8 @@ class SettingsNavigationPane extends StatelessWidget {
         context.t,
         sections: {for (final entry in entries) entry.id: entry.title},
         isMobile: isAndroid() || isIOS(),
+        showDevTools: ref.watch(isDevEnvironmentProvider),
+        showRequestCounter: ref.watch(rule34VideoHudAvailableProvider),
       ),
       labels: (
         hint: context.t.search.hint,

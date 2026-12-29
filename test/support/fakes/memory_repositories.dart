@@ -576,6 +576,14 @@ final class MemoryDeveloperOptionsRepository
   DeveloperOptions _options;
 
   @override
+  var rule34VideoCounterEnabled = false;
+
+  @override
+  Future<void> saveRule34VideoCounter(bool enabled) async {
+    rule34VideoCounterEnabled = enabled;
+  }
+
+  @override
   Future<DeveloperOptions> load() async => _options;
 
   @override

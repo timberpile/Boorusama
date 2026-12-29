@@ -99,14 +99,6 @@ chmod +x "$fake_bin"/*
 
 failures=0
 
-if grep -Fq 'signingConfigs.getByName("debug")' "$gradle_file" ||
-  ! grep -Fq 'gradle.taskGraph.whenReady' "$gradle_file"; then
-  echo 'not ok - Gradle release signing fails closed'
-  failures=$((failures + 1))
-else
-  echo 'ok - Gradle release signing fails closed'
-fi
-
 run_success() {
   local description=$1
   shift
@@ -129,6 +121,58 @@ run_failure() {
   fi
   echo "ok - $description"
 }
+
+# A build type overrides flavor signing. Allow only the three direct flavor
+# assignments in this Gradle DSL, so overrides and fallback expressions fail.
+check_gradle_signing() {
+  awk '
+    {
+      sub(/\/\/.*/, "")
+      gsub(/[[:space:]]/, "")
+      if ($0 == "productFlavors{") flavors = depth + 1
+      if (flavors && depth == flavors && /^create\("(preview|prod|dev)"\)\{$/) {
+        split($0, parts, "\"")
+        flavor = parts[2]
+      }
+      if (/signingConfig/ && $0 != "signingConfigs{") {
+        key = flavor == "preview" ? "debug" : "release"
+        if (!flavor || depth != flavors + 1 ||
+            $0 != "signingConfig=signingConfigs.getByName(\"" key "\")") bad = 1
+        seen[flavor]++
+      }
+      if ($0 == "gradle.taskGraph.whenReady{" || guard) guard = guard $0
+      depth += gsub(/{/, "")
+      depth -= gsub(/}/, "")
+      if (depth <= flavors) flavor = ""
+      if (depth < flavors) flavors = 0
+    }
+    END {
+      expected = "gradle.taskGraph.whenReady{valprotectedReleaseTaskSelected=allTasks.any{"
+      expected = expected "it.project==project&&it.name.contains(\"release\",ignoreCase=true)&&"
+      expected = expected "!it.name.contains(\"PreviewRelease\")}"
+      expected = expected "if(protectedReleaseTaskSelected&&!hasValidKeystore){throwGradleException("
+      exit (bad || seen["preview"] != 1 || seen["prod"] != 1 || seen["dev"] != 1 ||
+            index(guard, expected) != 1)
+    }
+  ' "$1"
+}
+
+run_success 'only Preview uses debug signing and protected releases fail closed' \
+  check_gradle_signing "$gradle_file"
+unsafe_gradle="$test_root/unsafe.gradle.kts"
+sed '/^ *release {$/a\ signingConfig = signingConfigs.getByName("debug")' \
+  "$gradle_file" >"$unsafe_gradle"
+run_failure 'release build type cannot override flavor signing' check_gradle_signing "$unsafe_gradle"
+for flavor in prod dev; do
+  sed "/create(\"$flavor\") {/,/^ *}/s/getByName(\"release\")/getByName(\"debug\")/" \
+    "$gradle_file" >"$unsafe_gradle"
+  run_failure "$flavor cannot use debug signing" check_gradle_signing "$unsafe_gradle"
+done
+sed 's/getByName("release")/getByName("release") ?: signingConfigs.getByName("debug")/' \
+  "$gradle_file" >"$unsafe_gradle"
+run_failure 'debug signing fallback is rejected' check_gradle_signing "$unsafe_gradle"
+sed 's/"PreviewRelease"/"ProdRelease"/' "$gradle_file" >"$unsafe_gradle"
+run_failure 'production cannot bypass the missing-key gate' check_gradle_signing "$unsafe_gradle"
 
 export PATH="$fake_bin:$PATH"
 export ANDROID_KEYSTORE_BASE64

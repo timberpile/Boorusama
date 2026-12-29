@@ -2,12 +2,83 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
+import '../../../../../core/blacklists/providers.dart';
 import '../../../../../core/blacklists/types.dart';
 import '../../../../../core/configs/config/types.dart';
 import '../../../client_provider.dart';
+import '../../../configs/providers.dart';
 import '../../../danbooru.dart';
 import '../../../posts/post/types.dart';
 import '../../../users/user/providers.dart';
+import '../../../users/user/types.dart';
+
+// A cached UID alone does not establish access to restricted posts. Keep
+// this policy local to remote Browse so cached library reads remain offline.
+final danbooruBrowseMandatoryTagsProvider = Provider.autoDispose
+    .family<Set<String>, BooruConfigAuth>((ref, auth) {
+      if (auth.anonymousReadScope != null ||
+          auth.isUnverified() ||
+          !ref.watch(danbooruLoginDetailsProvider(auth)).hasLogin() ||
+          !ref.watch(danbooruProvider).hasCensoredTagsBanned(auth.url)) {
+        return const {};
+      }
+      final user = ref.watch(danbooruCurrentUserProvider(auth)).asData?.value;
+      if (hasVerifiedDanbooruServerBlacklist(auth, user) &&
+          user!.level.isGoldPlus) {
+        return const {};
+      }
+      return kCensoredTags.toSet();
+    });
+
+List<Post> eligibleBrowsePosts(List<Post> posts, Set<String> mandatory) =>
+    mandatory.isEmpty
+    ? posts
+    : posts.where((post) => !post.tags.any(mandatory.contains)).toList();
+
+/// Remote Browse must have confirmed account rules before publishing tiles.
+/// Other consumers keep using the normal combined blacklist projection.
+final danbooruBrowseBlacklistProvider = FutureProvider.autoDispose
+    .family<Set<String>, BooruConfigFilter>((ref, filter) async {
+      if (filter.blacklistConfigs?.replacesOtherBlacklists ?? false) {
+        // Replace has no dependency on either personal blacklist store.
+        return {
+          ...ref.watch(danbooruBrowseMandatoryTagsProvider(filter.auth)),
+          for (final entry in combineBlacklistEntries(
+            {},
+            filter.blacklistConfigs,
+          ))
+            entry.tag,
+        };
+      }
+      var disposed = false;
+      ref.onDispose(() => disposed = true);
+      // Transport failures must not expose request details to the grid logger
+      // or bypass the same fail-closed recovery as an incomplete response.
+      final user = await ref
+          .watch(
+            danbooruCurrentUserProvider(filter.auth).future,
+          )
+          .onError((_, _) => null);
+      if (disposed || !hasVerifiedDanbooruServerBlacklist(filter.auth, user)) {
+        throw const FormatException('Danbooru server blacklist is unavailable');
+      }
+      // The combined policy also watches the editable server list. Let that
+      // provider replace any retained fallback before reading the projection.
+      final serverTags = await ref.watch(
+        danbooruBlacklistedTagsProvider(filter.auth).future,
+      );
+      if (disposed || serverTags == null) {
+        throw const FormatException('Danbooru server blacklist is unavailable');
+      }
+      return ref.watch(blacklistTagsProvider(filter).future);
+    });
+
+bool hasVerifiedDanbooruServerBlacklist(BooruConfigAuth auth, UserSelf? user) {
+  if (user == null || user.id <= 0 || !user.hasServerBlacklist) return false;
+  String normalize(String name) => name.replaceAll(' ', '_').toLowerCase();
+  final login = auth.login;
+  return login != null && normalize(login) == normalize(user.name);
+}
 
 final danbooruBlacklistedTagsProvider =
     AsyncNotifierProvider.family<

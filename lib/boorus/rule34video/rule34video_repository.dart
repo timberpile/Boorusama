@@ -1,5 +1,6 @@
 import 'package:booru_clients/rule34video.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/boorus/defaults/types.dart';
@@ -113,6 +114,7 @@ final class Rule34VideoRepository extends BooruRepositoryDefault {
   @override
   PostRepository<Post> post(BooruConfigSearch config) {
     final composer = tagComposer(config);
+    (List<String>, Rule34VideoQuery)? previous;
 
     Future<PostResult<Post>> fetch(List<String> tags, int page) async {
       if (!rule34VideoAllowsExplicit(config.filter)) {
@@ -146,17 +148,26 @@ final class Rule34VideoRepository extends BooruRepositoryDefault {
           );
         }
       }
-      final query = await Rule34VideoQuery.compile(
-        tags,
-        lookup: (kind, name) =>
-            client.suggest(kind: kind, query: name, cancelToken: token),
-      );
+      final cached = previous;
+      if (page == 1) previous = null;
+      final query = page > 1 && cached != null && listEquals(cached.$1, tags)
+          ? cached.$2
+          : await Rule34VideoQuery.compile(
+              tags,
+              lookup: (kind, name) =>
+                  client.suggest(kind: kind, query: name, cancelToken: token),
+            );
       final result = await client.list(
         page: page,
         query: query.text,
         filters: query.filters,
         cancelToken: token,
       );
+      if (page == 1 &&
+          !(token?.isCancelled ?? false) &&
+          tags.any(rule34VideoRequiresNameLookup)) {
+        previous = (List.of(tags), query);
+      }
       if (!(token?.isCancelled ?? false) && result.videoTypes.isNotEmpty) {
         final types = ref.read(rule34VideoTypesProvider(config.auth).notifier);
         final old = types.state;

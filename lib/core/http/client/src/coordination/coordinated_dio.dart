@@ -45,6 +45,30 @@ bool isApiSafeRead(RequestOptions options) {
       options.method.toUpperCase() == 'HEAD';
 }
 
+/// A session guard may need to discard a response before returning it to Dio.
+/// Bind accounting to this exchange, never to the replacement session.
+mixin DiscardedResponseAccounting implements HttpClientAdapter {
+  final _budgets = Expando<ApiRequestCoordinator>();
+
+  void recordGuardedDispatch(RequestOptions options) {
+    _budgets[options]?.recordDataDispatch(options);
+  }
+
+  void recordDiscardedResponse(RequestOptions options, ResponseBody response) {
+    final budget = _budgets[options];
+    if (budget == null) return;
+    _budgets[options] = null;
+    final key = ApiQuotaKey.fromUri(options.uri);
+    if (response.statusCode == 403) budget.recordForbidden(key);
+    if (response.statusCode == 429) {
+      budget.recordRateLimit(
+        key,
+        retryAfter: _header(response.headers, 'retry-after'),
+      );
+    }
+  }
+}
+
 final class CoordinatedHttpClientAdapter implements HttpClientAdapter {
   CoordinatedHttpClientAdapter(this.delegate, this.coordinator);
   final HttpClientAdapter delegate;
@@ -167,8 +191,16 @@ final class CoordinatedHttpClientAdapter implements HttpClientAdapter {
         context.onStarted?.call();
         started = true;
         transportState?.call(current.uri, true);
+        permit.markDispatched();
+        final exchange = current.copyWith(followRedirects: false);
+        if (delegate case final DiscardedResponseAccounting guard) {
+          // Guarded transports can still reject the exchange locally.
+          guard._budgets[exchange] = coordinator;
+        } else {
+          coordinator.recordDataDispatch(exchange);
+        }
         final originalBody = await delegate.fetch(
-          current.copyWith(followRedirects: false),
+          exchange,
           requestStream,
           cancelFuture,
         );
@@ -178,6 +210,7 @@ final class CoordinatedHttpClientAdapter implements HttpClientAdapter {
           permit,
           onFinished: () => transportState?.call(trackedUri, false),
         ).response;
+        if (body.statusCode == 403) coordinator.recordForbidden(key);
         if (body.statusCode == 429) {
           final header = _header(body.headers, 'retry-after');
           options.extra[_cooldownKey] = ApiCooldownException(

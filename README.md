@@ -204,9 +204,16 @@ fvm flutter run --flavor dev -d DEVICE_ID
 
 Replace `DEVICE_ID` with the identifier printed by `fvm flutter devices`.
 
-The flavor is required because the Android project defines both `dev` and
-`prod`. The dev build uses the application ID
-`com.timberpile.boorusama.dev`, so it can coexist with a production build.
+Android requires a flavor. The `dev` build (`com.timberpile.boorusama.dev`)
+can coexist with `prod`. For a third, optimized local build, run:
+
+```bash
+fvm flutter run --flavor preview --release
+```
+
+**Boorusama Timber Preview** (`com.timberpile.boorusama.preview`) uses
+the local Android debug key and skips app updates. Running another branch
+with this flavor replaces only the preview app and reuses its data.
 
 If the phone is missing, check `usbipd list` in Windows and `lsusb` in WSL. If
 ADB reports insufficient permissions, ensure the

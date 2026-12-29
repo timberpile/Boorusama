@@ -12,6 +12,7 @@ class ExpandableSliverGrid extends StatefulWidget {
     required this.shouldLimit,
     this.buttonBuilder,
     this.onShowAll,
+    this.hasMoreBeyondPreview = false,
     this.showCollapseButtonWhenExpanded = true,
     super.key,
   });
@@ -28,6 +29,7 @@ class ExpandableSliverGrid extends StatefulWidget {
   )?
   buttonBuilder;
   final VoidCallback? onShowAll;
+  final bool hasMoreBeyondPreview;
   final bool showCollapseButtonWhenExpanded;
 
   @override
@@ -44,7 +46,7 @@ class _ExpandableSliverGridState extends State<ExpandableSliverGrid> {
     if (limit == null) {
       final canCollapse =
           _expandCount > 0 && widget.showCollapseButtonWhenExpanded;
-      final showNavButton = canCollapse && widget.onShowAll != null;
+      final onShowAll = widget.onShowAll;
 
       return MultiSliver(
         children: [
@@ -73,19 +75,30 @@ class _ExpandableSliverGridState extends State<ExpandableSliverGrid> {
                             onTap: () => setState(() => _expandCount = 0),
                           ),
                     ),
-                    if (showNavButton) ...[
+                    if (onShowAll != null) ...[
                       const SizedBox(width: 8),
                       const SizedBox(
                         height: 24,
                         child: VerticalDivider(),
                       ),
                       IconButton(
-                        onPressed: widget.onShowAll,
+                        onPressed: onShowAll,
                         icon: const Icon(Symbols.arrow_forward_ios),
                         tooltip: context.t.generic.action.view_all,
                       ),
                     ],
                   ],
+                ),
+              ),
+            )
+          else if (widget.hasMoreBeyondPreview && onShowAll != null)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: _ExpandCollapseButton(
+                  icon: Symbols.arrow_forward,
+                  text: context.t.generic.action.view_all,
+                  onTap: onShowAll,
                 ),
               ),
             ),

@@ -247,7 +247,7 @@ final class _Rule34VideoAdapter implements HttpClientAdapter {
       );
     // The media adapter calls this method again for every redirect. Disabling
     // adapter-level redirects keeps each destination under the same policy.
-    return delegate.fetch(
+    final response = delegate.fetch(
       options.copyWith(
         followRedirects: false,
         headers: headers,
@@ -256,6 +256,30 @@ final class _Rule34VideoAdapter implements HttpClientAdapter {
       null,
       cancelFuture,
     );
+    if (!poster) return response;
+    return response.then((body) async {
+      final type = body.headers.entries
+          .where(
+            (header) => header.key.toLowerCase() == Headers.contentTypeHeader,
+          )
+          .expand((header) => header.value)
+          .firstOrNull
+          ?.split(';')
+          .first
+          .trim()
+          .toLowerCase();
+      if (body.statusCode == 200 &&
+          type != null &&
+          !type.startsWith('image/') &&
+          type != 'application/octet-stream') {
+        await body.stream.listen(null).cancel();
+        throw DioException(
+          requestOptions: options,
+          message: 'Rule34Video expected an image',
+        );
+      }
+      return body;
+    });
   }
 
   @override

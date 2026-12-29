@@ -144,8 +144,13 @@ Rule34VideoItem? _card(Element card) {
   );
 }
 
-Rule34VideoDetail parseRule34VideoDetail(String markup, int requestedId) {
-  final document = parse(markup);
+Rule34VideoDetail parseRule34VideoDetail(String markup, int requestedId) =>
+    parseRule34VideoDetailDocument(parse(markup), requestedId);
+
+Rule34VideoDetail parseRule34VideoDetailDocument(
+  Document document,
+  int requestedId,
+) {
   final canonical = _resolve(
     document.querySelector('link[rel="canonical"]')?.attributes['href'],
   );

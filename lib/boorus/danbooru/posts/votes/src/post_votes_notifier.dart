@@ -123,9 +123,9 @@ class PostVotesNotifier
     return success;
   }
 
-  Future<void> getVotes(List<Post> posts) async {
+  Future<void> getVotes(List<Post> posts, {bool Function()? canApply}) async {
     final user = await ref.read(danbooruCurrentUserProvider(arg).future);
-    if (user == null) return;
+    if (user == null || !(canApply?.call() ?? true)) return;
 
     final postIds = posts.map((e) => e.id).toList();
     final postIdsToFetch = VotesStateHelpers.filterPostIdsNeedingFetch(
@@ -140,6 +140,7 @@ class PostVotesNotifier
       postIdsToFetch,
       user.id,
     );
+    if (!(canApply?.call() ?? true)) return;
     // A preload may finish after favoriting or a vote mutation. Only apply
     // results to entries that still have the state this request observed.
     final unchangedIds = [

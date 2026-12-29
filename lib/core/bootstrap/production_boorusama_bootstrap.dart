@@ -3,6 +3,7 @@ import 'dart:async';
 
 // Flutter imports:
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show appFlavor;
 
 // Package imports:
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -49,6 +50,7 @@ import '../cache/misc_data_store.dart';
 import '../configs/config/data.dart';
 import '../configs/config/types.dart';
 import '../debug/data.dart';
+import '../developer_options/providers.dart' show rule34VideoHudAvailable;
 import '../developer_options/src/developer_options_repository.dart';
 import '../developer_options/types.dart';
 import '../downloads/downloader/providers.dart';
@@ -169,7 +171,9 @@ final class ProductionBoorusamaBootstrap implements BoorusamaBootstrap {
       );
 
       logger.debugBoot('Initialize developer options repository');
-      final developerOptionsRepository = createDeveloperOptionsRepository();
+      final developerOptionsRepository = await createDeveloperOptionsRepository(
+        loadRequestCounter: rule34VideoHudAvailable(appFlavor),
+      );
       final developerOptions = kEnvironment == 'dev'
           ? await developerOptionsRepository.load()
           : DeveloperOptions.defaults;

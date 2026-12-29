@@ -115,6 +115,13 @@ class _DestinationActivityHostState extends State<DestinationActivityHost>
       widget.onActivityChanged?.call(active);
       return _BranchActivity(
         active: active,
+        // The observer's stack changes before its listenables notify the UI.
+        isForeground: () =>
+            mounted &&
+            widget.selected &&
+            _foreground &&
+            shell != null &&
+            identical(widget.coverage.top, shell),
         selectionChromeActive: ownsChrome,
         child: child!,
       );
@@ -126,10 +133,12 @@ class _DestinationActivityHostState extends State<DestinationActivityHost>
 class _BranchActivity extends InheritedWidget {
   const _BranchActivity({
     required this.active,
+    required this.isForeground,
     required this.selectionChromeActive,
     required super.child,
   });
   final bool active;
+  final bool Function() isForeground;
   final bool selectionChromeActive;
   @override
   bool updateShouldNotify(_BranchActivity oldWidget) =>
@@ -155,9 +164,51 @@ class NavigationActivity extends InheritedWidget {
     this.selectionChromeActive,
     required super.child,
     super.key,
-  });
+  }) : _pageForeground = null;
+
+  const NavigationActivity._page({
+    required this.active,
+    required this.selectionChromeActive,
+    required bool Function() isForeground,
+    required super.child,
+  }) : _pageForeground = isForeground;
+
+  final bool Function()? _pageForeground;
   final bool active;
   final bool? selectionChromeActive;
+
+  /// Follow the page, not a transient menu or cell, through an async action.
+  /// A root route can cover a branch while its local route is still current.
+  static bool Function() captureForeground(BuildContext context) {
+    final route = ModalRoute.of(context);
+    final activity = context
+        .getElementForInheritedWidgetOfExactType<NavigationActivity>();
+    final branch = context
+        .getElementForInheritedWidgetOfExactType<_BranchActivity>();
+    final intent = context
+        .getElementForInheritedWidgetOfExactType<NavigationIntentScope>();
+    bool isForeground() {
+      if (activity != null) {
+        if (!activity.mounted) return false;
+        final scope = activity.widget as NavigationActivity;
+        final page = scope._pageForeground;
+        if (page != null) return page();
+        // Nested scopes can restrict a page, never uncover its branch.
+        if (!scope.active) return false;
+      }
+      return branch == null ||
+          (branch.mounted && (branch.widget as _BranchActivity).isForeground());
+    }
+
+    return () =>
+        (route?.isCurrent ?? true) &&
+        isForeground() &&
+        (intent == null ||
+            (intent.mounted &&
+                (intent.widget as NavigationIntentScope).notifier?.value !=
+                    true));
+  }
+
   static bool selectionChromeOf(BuildContext context) {
     final activity = context
         .dependOnInheritedWidgetOfExactType<NavigationActivity>();
@@ -234,7 +285,8 @@ class _DestinationPageActivityState
     final branch = context
         .dependOnInheritedWidgetOfExactType<_BranchActivity>();
     final observer = _observer;
-    return NavigationActivity(
+    return NavigationActivity._page(
+      isForeground: () => mounted && (branch?.isForeground() ?? true),
       active: _current && (branch?.active ?? true),
       // Dialogs suspend input, but retain the underlying page's selection chrome.
       selectionChromeActive:

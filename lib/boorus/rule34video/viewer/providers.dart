@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:booru_clients/rule34video.dart';
+import 'package:clock/clock.dart';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/boorus/booru/types.dart';
 import '../../../core/configs/config/types.dart';
 import '../../../core/configs/manage/providers.dart';
+import '../../../core/http/client/providers.dart';
 import '../../../core/content/content_access_provider.dart';
 import '../../../core/content/content_media_access.dart';
 import '../../../core/content/types.dart';
@@ -15,36 +17,21 @@ import '../../../core/http/client/coordination.dart';
 import '../../../core/posts/post/types.dart';
 import '../../../core/settings/providers.dart';
 import '../../../core/settings/types.dart';
+import '../account/session.dart';
+import '../account/client_provider.dart';
 import '../client_provider.dart';
 import '../posts.dart';
 import '../rule34video_repository.dart';
 
 typedef Rule34VideoQuality = ({int? height, String label});
 
-typedef Rule34VideoPreviewKey = ({
-  String profileId,
-  BooruConfigAuth auth,
-  BooruConfigSearchFilter filter,
-  ContentAccessKey access,
-  int? member,
-  String? artist,
-});
-
 class Rule34VideoViewerCache {
-  final _previews = <Rule34VideoPreviewKey, Rule34VideoPage>{};
+  final _denied = <Rule34VideoViewerRequest>{};
 
-  Rule34VideoPage? readPreview(Rule34VideoPreviewKey key) {
-    final page = _previews.remove(key);
-    if (page != null) _previews[key] = page;
-    return page;
-  }
-
-  void storePreview(Rule34VideoPreviewKey key, Rule34VideoPage page) {
+  void _deny(Rule34VideoViewerRequest request) {
     if (_closed) return;
-    _previews
-      ..remove(key)
-      ..[key] = page;
-    if (_previews.length > 12) _previews.remove(_previews.keys.first);
+    _denied.add(request);
+    if (_denied.length > 12) _denied.remove(_denied.first);
   }
 
   final _entries =
@@ -83,14 +70,14 @@ class Rule34VideoViewerCache {
   }
 
   void forgetProfile(String id) {
+    _denied.removeWhere((key) => key.profileId == id);
     _entries.removeWhere((key, _) => key.profileId == id);
-    _previews.removeWhere((key, _) => key.profileId == id);
   }
 
   void close() {
     _closed = true;
+    _denied.clear();
     _entries.clear();
-    _previews.clear();
   }
 }
 
@@ -226,7 +213,43 @@ class Rule34VideoViewerController
   BooruConfigSearchFilter? _filter;
   Rule34VideoViewerCache? _cache;
 
+  // Signed URLs stay with the live preparation, never in the route cache.
+  Rule34VideoDetail? _prepared;
+  Timer? _expiry;
+  DateTime? _resolvedAt;
+
+  Object? _signedGeneration;
+  Rule34VideoAccountVideoState? _status;
+  var _failedPlayback = false;
+
+  Rule34VideoAccountVideoState? statusFor(Object generation) =>
+      identical(generation, _signedGeneration) ? _status : null;
+
+  Duration get _remaining {
+    final resolved = _resolvedAt;
+    if (resolved == null) return Duration.zero;
+    final age = clock.now().difference(resolved);
+    if (age.isNegative) return Duration.zero;
+    return const Duration(minutes: 15) - age;
+  }
+
+  void _prepareUntilExpiry(Rule34VideoDetail detail) {
+    final remaining = _remaining;
+    if (remaining <= Duration.zero) return;
+    _prepared = detail;
+    _expiry = Timer(remaining, _clearPrepared);
+  }
+
+  void _clearPrepared() {
+    _expiry?.cancel();
+    _expiry = null;
+    _prepared = null;
+    _resolvedAt = null;
+  }
+
   void _cachePresentation() {
+    // A private page and its controls belong to this live reader alone.
+    if (_signedGeneration != null) return;
     final filter = _filter;
     final data = _presentation;
     if (filter != null && data != null) {
@@ -282,9 +305,30 @@ class Rule34VideoViewerController
     }
 
     ref.listen(profile, (_, _) => policyChanged());
+    void revokeReader() {
+      if (_signedGeneration != null) {
+        discard();
+      } else {
+        _clearPrepared();
+      }
+    }
+
+    ref.listen(
+      rule34VideoReaderRevisionProvider(arg.profileId),
+      (_, _) => revokeReader(),
+    );
+    if (_cache != null) {
+      ref.listen(rule34VideoSessionProvider(arg.profileId), (_, next) {
+        if (_signedGeneration != null &&
+            !identical(next.asData?.value?.generation, _signedGeneration)) {
+          revokeReader();
+        }
+      });
+    }
     if (bound != null) ref.listen(bound, (_, _) => policyChanged());
     ref.onDispose(() {
       _disposed = true;
+      _clearPrepared();
       _owner = null;
       _preparationOwners.clear();
       _pending?.cancel();
@@ -292,7 +336,11 @@ class Rule34VideoViewerController
     });
     return Rule34VideoViewerState(
       presentation: _presentation,
-      failure: _profileFailure,
+      failure:
+          _profileFailure ??
+          ((_cache?._denied.contains(arg) ?? false)
+              ? Rule34VideoViewerFailure.accessDenied
+              : null),
     );
   }
 
@@ -309,12 +357,23 @@ class Rule34VideoViewerController
       _playback &&
       state.failure != Rule34VideoViewerFailure.contentBlocked;
 
+  bool get hasPreparedPlayback =>
+      _prepared != null && _remaining > Duration.zero;
+
+  bool get _requiresRetry =>
+      _failedPlayback ||
+      state.failure == Rule34VideoViewerFailure.accessDenied ||
+      state.failure == Rule34VideoViewerFailure.rateLimited;
+
   void prepare(Object owner) {
     if (_disposed || !_liveProfile || !_preparationOwners.add(owner)) {
       return;
     }
-    if (_owner == null && _pending == null && _presentation == null) {
-      unawaited(_load(speculative: true));
+    if (_owner == null &&
+        _pending == null &&
+        _presentation == null &&
+        !_requiresRetry) {
+      unawaited(_load());
     }
   }
 
@@ -327,11 +386,37 @@ class Rule34VideoViewerController
     if (_disposed || !_liveProfile) return;
     final unchanged = identical(owner, _owner) && _playback == playback;
     if (unchanged) return;
+    final released = _owner == null;
     _owner = owner;
+    final promoted = playback && !_playback;
     _playback = playback;
-    if (_pending != null) return;
+    if (_pending != null) {
+      // A queued preload may only have a passive-window timer left.
+      if (promoted) ref.read(apiRequestCoordinatorProvider).refreshAdmissions();
+      return;
+    }
+    if (_requiresRetry) return;
+    if (_prepared != null && _remaining <= Duration.zero) _clearPrepared();
+    final prepared = _prepared;
+    if (playback && prepared != null && _presentation != null) {
+      if (!_visible(_presentation!)) {
+        _blockContent(_presentation!);
+        return;
+      }
+      _expiry?.cancel();
+      _expiry = null;
+      _prepared = null;
+      state = Rule34VideoViewerState(
+        presentation: _presentation,
+        detail: prepared,
+        qualityIndex: _qualityIndex(prepared),
+        revision: ++_revision,
+      );
+      return;
+    }
+    // A reparented widget may reclaim the controller before _stop publishes.
     if (playback &&
-        state.detail == null &&
+        (released || state.detail == null) &&
         state.failure != Rule34VideoViewerFailure.contentBlocked) {
       unawaited(_load());
     } else if (!playback && state.detail != null) {
@@ -344,17 +429,30 @@ class Rule34VideoViewerController
     }
   }
 
-  void release(Object owner) {
+  void release(Object owner, {bool covered = false}) {
     if (!identical(owner, _owner)) return;
     _owner = null;
     _playback = false;
     if (_preparationOwners.isEmpty || state.detail != null) {
-      _stop();
+      final resume = covered && _cache != null && state.variant != null;
+      if (resume) _prepareUntilExpiry(state.detail!);
+      _stop(keepPrepared: resume);
     }
+  }
+
+  void forgetPreparation() => _clearPrepared();
+
+  void playbackFailed(Object owner, int revision) {
+    if (!ownsPlayback(owner) || state.revision != revision) return;
+    _failedPlayback = true;
+    _clearPrepared();
   }
 
   void discard() {
     if (_disposed) return;
+    _signedGeneration = null;
+    _status = null;
+    _failedPlayback = false;
     _presentation = null;
     _manualQuality = null;
     _visibility?.close();
@@ -362,11 +460,15 @@ class Rule34VideoViewerController
     _stop(keepContentFailure: false);
   }
 
-  void _stop({bool keepContentFailure = true}) {
-    final failure =
-        keepContentFailure &&
-            state.failure == Rule34VideoViewerFailure.contentBlocked
-        ? Rule34VideoViewerFailure.contentBlocked
+  void _stop({bool keepContentFailure = true, bool keepPrepared = false}) {
+    if (!keepPrepared) _clearPrepared();
+    final failure = _failedPlayback
+        ? Rule34VideoViewerFailure.unavailable
+        : keepContentFailure &&
+              (state.failure == Rule34VideoViewerFailure.rateLimited ||
+                  state.failure == Rule34VideoViewerFailure.contentBlocked ||
+                  state.failure == Rule34VideoViewerFailure.accessDenied)
+        ? state.failure
         : _profileFailure;
     _owner = null;
     _preparationOwners.clear();
@@ -391,7 +493,8 @@ class Rule34VideoViewerController
 
   void retry(Object owner) {
     if (!owns(owner) || _pending != null) return;
-    unawaited(_load());
+    _cache?._denied.remove(_request);
+    unawaited(_load(retry: true));
   }
 
   void selectQuality(int index, {required int revision}) {
@@ -428,10 +531,28 @@ class Rule34VideoViewerController
         : ref.read(settingsProvider).viewer.postQuality;
   }
 
-  Future<void> _load({bool speculative = false}) async {
+  int? _qualityIndex(Rule34VideoDetail detail) {
+    final selected = _manualQuality == null
+        ? -1
+        : detail.playback.indexWhere(
+            (variant) =>
+                (height: variant.height, label: variant.label) ==
+                _manualQuality,
+          );
+    return selected >= 0
+        ? selected
+        : rule34VideoInitialQuality(detail, _profileQuality());
+  }
+
+  Future<void> _load({bool retry = false}) async {
+    _failedPlayback = false;
+    _status = null;
+    _clearPrepared();
     _pending?.cancel();
     final cancellation = _pending = CancelToken();
     final revision = ++_revision;
+    final reader = rule34VideoReaderRevisionProvider(_request.profileId);
+    final readerAtStart = ref.read(reader);
     bool current() =>
         !_disposed &&
         _liveProfile &&
@@ -444,61 +565,96 @@ class Rule34VideoViewerController
       revision: revision,
     );
     try {
-      final client = ref.read(
-        speculative
-            ? rule34VideoViewerPreloadClientProvider(_request.auth)
-            : rule34VideoClientProvider(_request.auth),
+      // Only a scoped viewer may use saved cookies. Restoring a local session
+      // does not log in, probe identity or turn guest reads into private ones.
+      final readerSession = rule34VideoSessionProvider(_request.profileId);
+      final stored = _cache == null ? null : ref.read(readerSession);
+      final session = stored != null && stored.isLoading
+          ? await ref.read(readerSession.future)
+          : stored?.asData?.value;
+      if (!current()) return;
+      final context = ApiRequestContext(
+        requestClassResolver: () =>
+            _playback ? ApiRequestClass.interactive : ApiRequestClass.preload,
+        replaySafety: ApiReplaySafety.safeRead,
+        cancelToken: cancellation,
+        canStart: current,
+        allowCooldownRetry: false,
       );
-      final detail = await runWithApiRequestContext(
-        ApiRequestContext(
-          requestClassResolver: () => _playback
-              ? ApiRequestClass.interactive
-              : speculative
-              ? ApiRequestClass.preload
-              : ApiRequestClass.userInitiated,
-          replaySafety: ApiReplaySafety.safeRead,
-          cancelToken: cancellation,
-          canStart: current,
-          allowCooldownRetry: false,
-        ),
-        () => client.detail(
-          _request.id,
+      final Rule34VideoDetail detail;
+      Rule34VideoAccountVideoState? status;
+      if (session != null) {
+        if (readerAtStart != ref.read(reader) ||
+            !identical(
+              ref
+                  .read(rule34VideoSessionProvider(_request.profileId))
+                  .asData
+                  ?.value,
+              session,
+            )) {
+          throw const Rule34VideoAccountIdentityUnavailable();
+        }
+        _signedGeneration = session.generation;
+        final client = ref.read(
+          rule34VideoAccountClientProvider(_request.profileId),
+        );
+        if (client == null) throw const Rule34VideoAccountIdentityUnavailable();
+        final result = await readRule34VideoViewerDetail(
+          client,
+          session,
+          id: _request.id,
           path: _request.path,
-          cancelToken: cancellation,
-        ),
-      );
+          context: context,
+          retry: retry,
+        );
+        detail = result.detail;
+        status = result.status;
+      } else {
+        final client = ref.read(
+          !_playback
+              ? rule34VideoViewerPreloadClientProvider(_request.auth)
+              : rule34VideoClientProvider(_request.auth),
+        );
+        detail = await runWithApiRequestContext(
+          context,
+          () => client.detail(
+            _request.id,
+            path: _request.path,
+            cancelToken: cancellation,
+          ),
+        );
+      }
       if (!current()) return;
       final presentation = Rule34VideoViewerPresentation(detail);
       if (!await _authorize(presentation, cancellation) || !current()) {
         if (current()) _blockContent(presentation);
         return;
       }
-      final selected = _manualQuality == null
-          ? -1
-          : detail.playback.indexWhere(
-              (variant) =>
-                  (height: variant.height, label: variant.label) ==
-                  _manualQuality,
-            );
+      _status = status;
       _presentation = presentation;
       _cachePresentation();
+      // Do not extend freshness on promotion or repeated returns.
+      if (detail.playback.isNotEmpty && ref.read(reader) == readerAtStart) {
+        _resolvedAt = clock.now();
+        if (!_playback) _prepareUntilExpiry(detail);
+      }
       state = Rule34VideoViewerState(
         presentation: _presentation,
         detail: _playback ? detail : null,
-        qualityIndex: !_playback
-            ? null
-            : selected >= 0
-            ? selected
-            : rule34VideoInitialQuality(detail, _profileQuality()),
+        qualityIndex: _playback ? _qualityIndex(detail) : null,
         revision: revision,
       );
     } catch (error) {
       if (current()) {
+        if (error is DioException && error.response?.statusCode == 403) {
+          _cache?._deny(_request);
+        }
         // Exception text can contain URLs or response bodies. Keep the
         // user-visible result to the coarse failure category.
         state = Rule34VideoViewerState(
           presentation: _presentation,
           failure: switch (error) {
+            Rule34VideoViewerDenied() => Rule34VideoViewerFailure.accessDenied,
             DioException(:final response) when response?.statusCode == 403 =>
               Rule34VideoViewerFailure.accessDenied,
             DioException(:final response) when response?.statusCode == 429 =>
@@ -577,6 +733,10 @@ class Rule34VideoViewerController
   }
 
   void _blockContent(Rule34VideoViewerPresentation presentation) {
+    _clearPrepared();
+    _signedGeneration = null;
+    _status = null;
+    _failedPlayback = false;
     _presentation = null;
     _manualQuality = null;
     _cache?.forgetProfile(_request.profileId);

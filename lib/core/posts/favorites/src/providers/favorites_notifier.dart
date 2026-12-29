@@ -1,9 +1,12 @@
 // Package imports:
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:foundation/foundation.dart';
 
 // Project imports:
 import '../../../../configs/config/types.dart';
+import '../../../../configs/manage/providers.dart';
+import '../../../../http/client/coordination.dart';
 import '../../../post/types.dart';
 import '../data/providers.dart';
 import '../types/types.dart';
@@ -38,10 +41,22 @@ final favoriteStatusProvider = Provider.autoDispose
 final _favoriteStatusLoaderProvider = FutureProvider.autoDispose
     .family<void, (BooruConfigAuth, IList<int>)>(
       (ref, params) {
-        ref.watch(favoriteRepoProvider(params.$1));
+        final (auth, ids) = params;
+        ref.watch(favoriteRepoProvider(auth));
+        var listening = true;
+        ref.onCancel(() => listening = false);
+        ref.onResume(() => listening = true);
+        ref.onDispose(() => listening = false);
         return ref
-            .watch(favoritesProvider(params.$1).notifier)
-            .checkFavorites(params.$2);
+            .watch(favoritesProvider(auth).notifier)
+            .checkFavorites(
+              ids,
+              retryWhile: () =>
+                  listening &&
+                  ref
+                      .read(booruConfigProvider)
+                      .any((profile) => profile.auth == auth),
+            );
       },
     );
 
@@ -100,6 +115,44 @@ final class FavoriteRead {
   final int _sequence;
 }
 
+final class _FavoriteLookup {
+  _FavoriteLookup(Set<int> ids, bool Function()? canApply)
+    : isGuardedPreload =
+          canApply != null && ApiRequestContext.current().isPassive,
+      _guards = {
+        if (canApply != null)
+          for (final id in ids) id: [canApply],
+      };
+
+  final bool isGuardedPreload;
+  final Map<int, List<bool Function()>> _guards;
+  late final Future<void> done;
+
+  // Only the IDs a caller asked for gain that caller's admission.
+  void join(int id, bool Function()? canApply) {
+    if (canApply == null) {
+      _guards.remove(id);
+    } else {
+      _guards[id]?.add(canApply);
+    }
+  }
+
+  Iterable<int> admittedIds(Set<int> ids) sync* {
+    if (_guards.isEmpty) {
+      yield* ids;
+      return;
+    }
+    final admissions = Map<bool Function(), bool>.identity();
+    for (final id in ids) {
+      final guards = _guards[id];
+      if (guards == null ||
+          guards.any((guard) => admissions.putIfAbsent(guard, guard))) {
+        yield id;
+      }
+    }
+  }
+}
+
 class FavoritesNotifier
     extends FamilyNotifier<IMap<int, bool>, BooruConfigAuth> {
   @override
@@ -115,13 +168,16 @@ class FavoritesNotifier
 
   Object? _lifetime;
   late FavoriteMutationTracker<int> _mutations;
-  late Map<int, Future<void>> _pendingLookups;
+  late Map<int, _FavoriteLookup> _pendingLookups;
   final _observedAt = <int, int>{};
   final _mutatedAt = <int, int>{};
   var _mutationRevision = 0;
   var _readSequence = 0;
 
   FavoriteRepository get repo => ref.read(favoriteRepoProvider(arg));
+
+  /// Observe a batch without admitting a stale result or starting a tile read.
+  Future<void>? pendingLookup(int postId) => _pendingLookups[postId]?.done;
 
   /// Capture immediately before dispatching an authenticated source read.
   FavoriteRead beginRead() =>
@@ -169,7 +225,12 @@ class FavoritesNotifier
       identical(_lifetime, read._lifetime) &&
       arg.anonymousReadScope == null;
 
-  Future<void> checkFavorites(Iterable<int> postIds) async {
+  /// A foreground caller can recover once from an interrupted preload it joined.
+  Future<void> checkFavorites(
+    Iterable<int> postIds, {
+    bool Function()? canApply,
+    bool Function()? retryWhile,
+  }) async {
     final repository = repo;
     if (!repository.supportsFavoriteLookup || arg.anonymousReadScope != null) {
       return;
@@ -178,43 +239,102 @@ class FavoritesNotifier
     final lookups = _pendingLookups;
     final missing = <int>{};
     final pending = <Future<void>>{};
+    final joinedPreloads = <_FavoriteLookup, Set<int>>{};
+    final lifetime = _lifetime;
+    final mutationRevision = _mutationRevision;
     for (final id in postIds) {
       if (state.containsKey(id) || _mutations.isPending(id)) continue;
       final lookup = lookups[id];
       if (lookup == null) {
         missing.add(id);
       } else {
-        pending.add(lookup);
+        lookup.join(id, canApply);
+        if (retryWhile != null && lookup.isGuardedPreload) {
+          joinedPreloads.putIfAbsent(lookup, () => {}).add(id);
+        } else {
+          pending.add(lookup.done);
+        }
       }
     }
     if (missing.isNotEmpty) {
-      late final Future<void> lookup;
-      lookup = _lookupFavorites(repository, missing).whenComplete(() {
-        for (final id in missing) {
-          if (identical(lookups[id], lookup)) lookups.remove(id);
-        }
-      });
+      final lookup = _FavoriteLookup(missing, canApply);
+      lookup.done = _lookupFavorites(repository, missing, lookup).whenComplete(
+        () {
+          for (final id in missing) {
+            if (identical(lookups[id], lookup)) lookups.remove(id);
+          }
+        },
+      );
       for (final id in missing) {
         lookups[id] = lookup;
       }
-      pending.add(lookup);
+      pending.add(lookup.done);
+    }
+    final interrupted = <int>{};
+    for (final entry in joinedPreloads.entries) {
+      pending.add(
+        entry.key.done.onError<Object>((error, stackTrace) {
+          final cooldown =
+              error is DioException && error.error is ApiCooldownException;
+          if (cooldown || !isFavoriteRequestInterruption(error)) {
+            Error.throwWithStackTrace(error, stackTrace);
+          }
+          interrupted.addAll(entry.value);
+        }),
+      );
     }
     await Future.wait(pending);
+    if (interrupted.isEmpty || retryWhile == null) return;
+
+    final caller = ApiRequestContext.current();
+    bool isCurrent() =>
+        lifetime != null &&
+        identical(_lifetime, lifetime) &&
+        arg.anonymousReadScope == null &&
+        !(caller.cancelToken?.isCancelled ?? false) &&
+        (caller.canStart?.call() ?? true) &&
+        (caller.canAdmit?.call() ?? true) &&
+        (canApply?.call() ?? true) &&
+        retryWhile();
+    if (!isCurrent()) return;
+
+    final unresolved = [
+      for (final id in interrupted)
+        if (!state.containsKey(id) &&
+            !_mutations.isPending(id) &&
+            (_mutatedAt[id] ?? 0) <= mutationRevision)
+          id,
+    ];
+    if (unresolved.isEmpty) return;
+
+    // The old batch may have failed between server slices. Retry once from
+    // the waiting consumer's context, with only the IDs it still needs.
+    await runWithApiRequestContext(
+      ApiRequestContext(
+        requestClass: ApiRequestClass.userInitiated,
+        replaySafety: ApiReplaySafety.safeRead,
+        cancelToken: caller.cancelToken,
+        canStart: isCurrent,
+        allowCooldownRetry: false,
+      ),
+      () => checkFavorites(unresolved, canApply: isCurrent),
+    );
   }
 
   Future<void> _lookupFavorites(
     FavoriteRepository repository,
     Set<int> ids,
+    _FavoriteLookup lookup,
   ) async {
     final read = beginRead();
     final favoritedPosts = await repository.filterFavoritedPosts(
       ids.toList(),
     );
-    if (favoritedPosts == null) return;
+    if (favoritedPosts == null || !_accepts(read)) return;
     final favoritedIds = favoritedPosts.toSet();
     if (!ids.containsAll(favoritedIds)) return;
     observeFavorites({
-      for (final id in ids) id: favoritedIds.contains(id),
+      for (final id in lookup.admittedIds(ids)) id: favoritedIds.contains(id),
     }, read);
   }
 

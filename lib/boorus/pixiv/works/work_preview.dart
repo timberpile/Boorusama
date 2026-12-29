@@ -52,6 +52,7 @@ class PixivWorksPreview<T> extends ConsumerStatefulWidget {
     required this.listing,
     required this.title,
     required this.onShowAll,
+    this.showContinuation = false,
     this.subtitle,
     super.key,
   });
@@ -62,6 +63,7 @@ class PixivWorksPreview<T> extends ConsumerStatefulWidget {
   final String title;
   final String? subtitle;
   final void Function(WidgetRef, T) onShowAll;
+  final bool showContinuation;
 
   @override
   ConsumerState<PixivWorksPreview<T>> createState() =>
@@ -146,6 +148,7 @@ class _PixivWorksPreviewState<T> extends ConsumerState<PixivWorksPreview<T>> {
         limit: _limit,
         itemCount: entries.length,
         onShowAll: openTimeline,
+        hasMoreBeyondPreview: widget.showContinuation && listing.hasMore,
         builder: (context, index) {
           final entry = entries[index];
           return switch (entry) {

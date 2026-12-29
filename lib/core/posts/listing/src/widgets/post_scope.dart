@@ -45,6 +45,7 @@ PostGridController<T> createScopedPostGridController<T extends Post>({
   bool retainItemsOnContinuationError = false,
   bool retainItemsOnRefresh = false,
   bool cancelRefreshRequests = false,
+  Future<Set<String>> Function()? requiredBlacklistedTags,
 }) => PostGridController<T>(
   fetcher: fetcher,
   readGifTiming: (post) =>
@@ -54,8 +55,10 @@ PostGridController<T> createScopedPostGridController<T extends Post>({
     identityExtractor: duplicateIdentity,
   ),
   blacklistedTagsFetcher: () => mounted()
-      ? read(blacklistTagsProvider(filter()).future)
+      ? requiredBlacklistedTags?.call() ??
+            read(blacklistTagsProvider(filter()).future)
       : Future.value({}),
+  requiredBlacklistedTags: requiredBlacklistedTags,
   pageMode: pageMode,
   blacklistedUrlsFetcher: () async {
     try {
@@ -90,6 +93,9 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
     this.pageMode,
     this.cancelRefreshRequests = false,
     this.retainItemsOnRefresh = false,
+    this.mandatoryTags = const {},
+    this.requiredBlacklist,
+    this.onBlacklistRetry,
     this.nativeMediaQuery,
     this.initialPage,
     this.duplicateIdentity,
@@ -109,6 +115,11 @@ class PostScope<T extends Post> extends ConsumerStatefulWidget {
   final PageMode? pageMode;
   final bool cancelRefreshRequests;
   final bool retainItemsOnRefresh;
+  final Set<String> mandatoryTags;
+  final AutoDisposeFutureProvider<Set<String>>? requiredBlacklist;
+
+  /// Starts explicit recovery and returns the owning destination's guard.
+  final bool Function() Function()? onBlacklistRetry;
 
   /// Identity of a server-side media query that can change within this scope.
   final String? nativeMediaQuery;
@@ -154,6 +165,8 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
     super.initState();
 
     _queryFetcher = widget.fetcher;
+    final requiredBlacklist = widget.requiredBlacklist;
+    bool Function()? retryIsCurrent;
     _controller = createScopedPostGridController<T>(
       read: ref.read,
       filter: () => ref.readConfigFilter,
@@ -165,6 +178,17 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
           : widget.fetcher,
       cancelRefreshRequests: widget.cancelRefreshRequests,
       retainItemsOnRefresh: widget.retainItemsOnRefresh,
+      requiredBlacklistedTags: requiredBlacklist == null
+          ? null
+          : () async {
+              final current = retryIsCurrent;
+              retryIsCurrent = null;
+              final tags = await ref.read(requiredBlacklist.future);
+              if (current != null && !current()) {
+                throw const FormatException('Filter check interrupted');
+              }
+              return tags;
+            },
       duplicateIdentity: widget.duplicateIdentity,
       duplicateCheckMode: widget.duplicateCheckMode,
       pageMode:
@@ -175,7 +199,17 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
       mounted: () => mounted,
       forcedPageMode: widget.pageMode != null,
       initialPage: widget.initialPage,
-      onRefresh: widget.onRefresh,
+      onRefresh: requiredBlacklist == null
+          ? widget.onRefresh
+          : () {
+              // The grid also refreshes on mount. Only an explicit retry of a
+              // failed page should replace a settled account failure.
+              retryIsCurrent =
+                  _controller.errors.value is BlacklistVerificationError
+                  ? widget.onBlacklistRetry?.call()
+                  : null;
+              widget.onRefresh?.call();
+            },
       selectionKeysBuilder: widget.selectionKeysBuilder,
       retainItemsOnContinuationError:
           ref.readConfigAuth.booruType == BooruType.rule34video,
@@ -232,7 +266,8 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
         },
       )
       ..listen(
-        blacklistTagsProvider(ref.watchConfigFilter),
+        widget.requiredBlacklist ??
+            blacklistTagsProvider(ref.watchConfigFilter),
         (previous, next) {
           if (previous != next) {
             next.when(
@@ -251,7 +286,14 @@ class _PostScopeState<T extends Post> extends ConsumerState<PostScope<T>> {
 
     final profile = ref.watchConfig;
     final key = ref.watch(contentProfileAccessProvider(profile.id))?.key;
-    bindGridBlacklist(ref, _controller, profile, key, () => mounted);
+    bindGridBlacklist(
+      ref,
+      _controller,
+      profile,
+      key,
+      () => mounted,
+      mandatoryTags: widget.mandatoryTags,
+    );
     return _PostScope<T>(
       controller: _controller,
       child: widget.builder(context, _controller),
@@ -359,8 +401,9 @@ void bindGridBlacklist(
   PostGridController<Post> controller,
   BooruConfig config,
   ContentAccessKey? key,
-  bool Function() current,
-) {
+  bool Function() current, {
+  Set<String> mandatoryTags = const {},
+}) {
   final context = ref.context;
   final session = ref.watch(blacklistSessionProvider);
   final selection = session[key] ?? const DisplayExceptions();
@@ -371,6 +414,7 @@ void bindGridBlacklist(
       const <String>{};
   final keys = tags.map(blacklistRuleKey).toSet();
   final locked = <String>{
+    ...mandatoryTags,
     ...effectiveBlacklistTags(keys, entries ?? const {}, keys),
     for (final entry in entries ?? const <BlacklistedTagEntry>[])
       if (entry.source == BlacklistSource.mandatory)
@@ -389,9 +433,11 @@ void bindGridBlacklist(
         ref.read(contentAccessContextProvider(key)) == null) {
       return const {};
     }
-    final allowed = proposed.difference(
-      effectiveBlacklistTags(proposed, entries, proposed),
-    );
+    final allowed = proposed
+        .difference(mandatoryTags)
+        .difference(
+          effectiveBlacklistTags(proposed, entries, proposed),
+        );
     final store = ref.read(blacklistSessionProvider.notifier);
     final removed = selection.paused
         .difference(allowed)

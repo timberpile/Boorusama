@@ -14,6 +14,7 @@ import 'raw_tag_chip.dart';
 class TagChip extends ConsumerWidget {
   const TagChip({
     required this.text,
+    this.leading,
     required this.auth,
     super.key,
     this.category,
@@ -27,6 +28,7 @@ class TagChip extends ConsumerWidget {
   });
 
   final String text;
+  final Widget? leading;
   final String? category;
   final int? postCount;
   final BooruConfigAuth auth;
@@ -49,6 +51,7 @@ class TagChip extends ConsumerWidget {
 
     return RawTagChip(
       text: displayText,
+      leading: leading,
       subtitle: subtitle,
       onTap: onTap,
       maxWidth: maxWidth,

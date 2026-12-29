@@ -35,6 +35,13 @@ HTTPS origins with the default port:
   60/minute. The rule applies to the actual www API origin, including final
   admitted redirect hops.
 
+Rule34Video uses an app-defined limit of one HTML request in flight and
+two seconds between transport starts across profiles. Two 403 responses
+within a minute pause queued and new automatic reads and preloads for one
+minute. A tap or swipe can promote a queued read without starting a duplicate.
+Explicit work still observes site spacing and any 429 cooldown. Playback
+bytes do not consume HTML permits.
+
 No synthetic 24/minute add-on remains. Other installations do not inherit an
 engine's numeric policy: AiBooru, Ponybooru and Asiachan are separate documented
 or unknown cases. Unknown does not imply unlimited upstream capacity. Server

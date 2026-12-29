@@ -214,6 +214,7 @@ class BatchedDetailsPreviewGrid extends StatelessWidget {
     required this.builder,
     required this.limit,
     this.onShowAll,
+    this.hasMoreBeyondPreview = false,
     super.key,
   });
 
@@ -221,6 +222,7 @@ class BatchedDetailsPreviewGrid extends StatelessWidget {
   final Widget Function(BuildContext, int) builder;
   final BatchedPreview limit;
   final VoidCallback? onShowAll;
+  final bool hasMoreBeyondPreview;
 
   @override
   Widget build(BuildContext context) => ExpandableSliverGrid(
@@ -234,6 +236,7 @@ class BatchedDetailsPreviewGrid extends StatelessWidget {
       expandCount: expandCount,
     ),
     onShowAll: onShowAll,
+    hasMoreBeyondPreview: hasMoreBeyondPreview,
     showCollapseButtonWhenExpanded: false,
   );
 }

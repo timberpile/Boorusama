@@ -111,8 +111,9 @@ class _MixedPostDetailsImagePreloaderState
   PixivUgoiraRequest? _preparingNeighbor;
   ValueNotifier<int?>? _settled;
   int? _lastSettled;
-  int? _preparationIndex;
-  var _swipeDirection = 1;
+  ({int? index, bool dragging})? _preparationTarget;
+  Rule34VideoViewerRequest? _selectedRequest;
+  ProviderSubscription<bool>? _selectedReady;
   var _preparationScheduled = false;
   final _preparationOwner = Object();
   Rule34VideoViewerRequest? _preparationRequest;
@@ -142,8 +143,8 @@ class _MixedPostDetailsImagePreloaderState
 
   void _scheduleRule34Preparation() {
     if (_preparationScheduled) return;
-    if (_preparation == null) {
-      final index = _rule34Neighbor();
+    if (_preparation == null && _selectedReady == null) {
+      final index = _rule34Neighbor().index;
       if (index == null ||
           index < 0 ||
           index >= widget.pageCount ||
@@ -160,47 +161,103 @@ class _MixedPostDetailsImagePreloaderState
     binding.ensureVisualUpdate();
   }
 
-  int? _rule34Neighbor() {
+  ({int? index, bool dragging}) _rule34Neighbor() {
     final settled = _settled?.value ?? _lastSettled;
-    if (settled == null || _pageViewController == null) return null;
+    if (settled == null || _pageViewController == null) {
+      return (index: null, dragging: false);
+    }
     final precise = _controller.precisePage.value ?? settled.toDouble();
     final offset = precise - settled;
-    final direction = offset.abs() < .001
-        ? _swipeDirection
-        : offset.sign.toInt();
-    return settled + direction;
+    if (offset.abs() < .001) {
+      return (
+        index: _settled?.value == null ? null : settled + 1,
+        dragging: false,
+      );
+    }
+    return (index: settled + offset.sign.toInt(), dragging: true);
   }
 
   void _rule34PositionChanged() {
-    if (_settled?.value case final page?) {
-      if (_lastSettled case final previous? when previous != page) {
-        _swipeDirection = (page - previous).sign;
-      }
-      _lastSettled = page;
-    }
-    final index = _rule34Neighbor();
-    if (index == _preparationIndex) return;
-    _preparationIndex = index;
+    _lastSettled = _settled?.value ?? _lastSettled;
+    final target = _rule34Neighbor();
+    if (target == _preparationTarget) return;
+    _preparationTarget = target;
     _scheduleRule34Preparation();
   }
 
   void _syncRule34Preparation() {
-    final index = _rule34Neighbor();
+    final (:index, :dragging) = _rule34Neighbor();
     final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (index == null ||
-        index < 0 ||
-        index >= widget.pageCount ||
-        (lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
-        !NavigationActivity.of(context) ||
-        ModalRoute.isCurrentOf(context) == false ||
+    final settled = _settled?.value;
+    final promoted =
+        _preparationRequest != null &&
+        settled != null &&
+        settled >= 0 &&
+        settled < widget.pageCount &&
+        _preparationRequest?.id == widget.postAt(settled)?.id;
+    if ((lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
         !ref.read(automaticMediaLoadingEnabledProvider)) {
       _releaseRule34Preparation();
       return;
     }
+    if (!NavigationActivity.of(context) ||
+        ModalRoute.isCurrentOf(context) == false) {
+      _pauseRule34Preparation();
+      return;
+    }
+    final request = index == null || index < 0 || index >= widget.pageCount
+        ? null
+        : _rule34RequestAt(index);
+    // At rest wait for the selected source. Admission priority cannot preempt
+    // a speculative read that already took the first available origin slot.
+    final waitForSelected =
+        request != null &&
+        !dragging &&
+        settled != null &&
+        settled >= 0 &&
+        settled < widget.pageCount &&
+        widget.postAt(settled)?.origin.booruType == BooruType.rule34video;
+    final current = waitForSelected ? _rule34RequestAt(settled) : null;
+    if (current != _selectedRequest) {
+      _selectedReady?.close();
+      _selectedRequest = current;
+      _selectedReady = current == null
+          ? null
+          : ref.listenManual(
+              rule34VideoViewerProvider(current)
+                  .select((state) => state.variant != null),
+              (_, _) => _scheduleRule34Preparation(),
+            );
+    }
+    if (waitForSelected &&
+        (_selectedReady?.read() != true || current == request)) {
+      if (request != _preparationRequest ||
+          _preparation?.controller.hasPreparedPlayback != true) {
+        _releaseRule34Preparation(promoted: promoted);
+      }
+      return;
+    }
+    if (request != _preparationRequest) {
+      _releaseRule34Preparation(promoted: promoted);
+      if (request != null) {
+        _preparationRequest = request;
+        final subscription = ref.listenManual(
+          rule34VideoViewerProvider(request).notifier,
+          (_, _) {},
+        );
+        _preparation = (
+          subscription: subscription,
+          controller: subscription.read(),
+        );
+      }
+    }
+    _preparation?.controller.prepare(_preparationOwner);
+  }
+
+  Rule34VideoViewerRequest? _rule34RequestAt(int index) {
     final post = widget.postAt(index);
     if (post == null || post.origin.booruType != BooruType.rule34video) {
-      _releaseRule34Preparation();
-      return;
+      return null;
     }
     final binding = widget.sequence?.entries[index].source;
     final access = binding == null
@@ -218,8 +275,7 @@ class _MixedPostDetailsImagePreloaderState
                     .asData
                     ?.value !=
                 true)) {
-      _releaseRule34Preparation();
-      return;
+      return null;
     }
     final profiles = ref.read(booruConfigProvider);
     final config =
@@ -228,7 +284,7 @@ class _MixedPostDetailsImagePreloaderState
         (binding == null && profiles.contains(widget.fallbackConfig)
             ? widget.fallbackConfig
             : null);
-    final request = config == null || !_canPrepare(config, binding, post)
+    return config == null || !_canPrepare(config, binding, post)
         ? null
         : rule34VideoViewerRequest(
             post,
@@ -245,25 +301,14 @@ class _MixedPostDetailsImagePreloaderState
                     ? null
                     : ref.read(contentProfileAccessProvider(config.id))?.key),
           );
-    if (request != _preparationRequest) {
-      final settled = _settled?.value;
-      final promoted =
-          settled != null &&
-          _preparationRequest?.id == widget.postAt(settled)?.id;
-      _releaseRule34Preparation(promoted: promoted);
-      if (request != null) {
-        _preparationRequest = request;
-        final subscription = ref.listenManual(
-          rule34VideoViewerProvider(request).notifier,
-          (_, _) {},
-        );
-        _preparation = (
-          subscription: subscription,
-          controller: subscription.read(),
-        );
-      }
+  }
+
+  void _pauseRule34Preparation() {
+    // Cancel speculative work on cover, but allow a completed neighbor to
+    // expire normally in its original, access-bound controller.
+    if (_preparation?.controller.hasPreparedPlayback != true) {
+      _releaseRule34Preparation();
     }
-    _preparation?.controller.prepare(_preparationOwner);
   }
 
   void _releaseRule34Preparation({bool promoted = false}) {
@@ -316,7 +361,7 @@ class _MixedPostDetailsImagePreloaderState
     final resumed = active && !_wasActive;
     _wasActive = active;
     if (!active) {
-      _releaseRule34Preparation();
+      _pauseRule34Preparation();
       _metadata.cancel();
       _preloadManager.cancelAll();
     }
@@ -327,7 +372,6 @@ class _MixedPostDetailsImagePreloaderState
       _settled?.removeListener(_rule34PositionChanged);
       _settled = settled;
       _lastSettled = settled?.value;
-      _swipeDirection = 1;
       settled?.addListener(_rule34PositionChanged);
     }
     final controller = PostDetailsPageViewScope.of(context);
@@ -677,6 +721,7 @@ class _MixedPostDetailsImagePreloaderState
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _settled?.removeListener(_rule34PositionChanged);
+    _selectedReady?.close();
     _pageViewController?.precisePage.removeListener(_rule34PositionChanged);
     _releaseRule34Preparation();
     _pageViewController?.currentPage.removeListener(_onPageChanged);

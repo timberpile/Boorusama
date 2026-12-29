@@ -118,6 +118,7 @@ class UserSelf extends Equatable implements User {
     required this.level,
     required this.name,
     required this.blacklistedTags,
+    this.hasServerBlacklist = false,
   });
 
   factory UserSelf.placeholder() => const UserSelf(
@@ -134,8 +135,17 @@ class UserSelf extends Equatable implements User {
   final Username name;
   final Set<String> blacklistedTags;
 
+  /// The response supplied a real account name and an explicit blacklist.
+  final bool hasServerBlacklist;
+
   @override
-  List<Object?> get props => [id, level, name, blacklistedTags];
+  List<Object?> get props => [
+    id,
+    level,
+    name,
+    blacklistedTags,
+    hasServerBlacklist,
+  ];
 }
 
 extension UserSelfX on UserSelf {
@@ -148,6 +158,7 @@ extension UserSelfX on UserSelf {
     level: level ?? this.level,
     name: name ?? this.name,
     blacklistedTags: blacklistedTags,
+    hasServerBlacklist: hasServerBlacklist,
   );
 }
 

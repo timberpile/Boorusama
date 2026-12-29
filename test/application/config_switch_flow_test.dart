@@ -123,10 +123,18 @@ void main() {
           level: UserLevel.gold,
           name: 'fixture-user',
           blacklistedTags: {'server_rule'},
+          hasServerBlacklist: true,
         ),
       );
 
-      await harness.pumpUntilFound(tester, postTile(201));
+      final tile = postTile(201);
+      for (var frame = 0; frame < 40 && tile.evaluate().isEmpty; frame++) {
+        // The verified blacklist is matched on a worker isolate.
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
       await harness.settle(tester);
       expect(postTile(201), findsOneWidget);
       expect(tester.takeException(), isNull);

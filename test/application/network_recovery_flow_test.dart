@@ -24,6 +24,13 @@ void main() {
       (_) => find.byType(ErrorBox),
     ),
     (
+      AppError(
+        type: AppErrorType.loadDataFromServerFailed,
+        message: 'invalid payload',
+      ),
+      (_) => find.byType(ErrorBox),
+    ),
+    (
       ServerError(httpStatusCode: 500, message: 'server unavailable'),
       (error) => find.text('${(error as ServerError).httpStatusCode}'),
     ),
@@ -52,7 +59,18 @@ void main() {
       final controller = postController(tester);
       expect(controller.errors.value, error);
 
-      await tester.tap(find.text(appStrings(tester).generic.action.retry));
+      final strings = appStrings(tester);
+      final message = switch (error) {
+        AppError(type: AppErrorType.cannotReachServer) =>
+          strings.search.errors.cannot_reach_server,
+        AppError() => strings.search.errors.failed_to_load_data,
+        ServerError() => strings.search.errors.database_timeout,
+        _ => throw StateError('Unexpected recovery fixture'),
+      };
+      expect(find.text(message).hitTestable(), findsOneWidget);
+      final retry = find.text(strings.generic.action.retry).hitTestable();
+      expect(retry, findsOneWidget);
+      await tester.tap(retry);
       await harness.pumpUntil(
         tester,
         () =>
@@ -100,7 +118,11 @@ void main() {
     expect(postController(tester).errors.value, isA<AppError>());
     expect(_pages(backend), [1, 2]);
 
-    await tester.tap(find.text(appStrings(tester).generic.action.retry));
+    final retry = find
+        .text(appStrings(tester).generic.action.retry)
+        .hitTestable();
+    expect(retry, findsOneWidget);
+    await tester.tap(retry);
     await harness.pumpUntil(
       tester,
       () =>

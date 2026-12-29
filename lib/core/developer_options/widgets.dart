@@ -10,13 +10,21 @@ import '../settings/src/pages/performance_diagnostics_page.dart';
 import '../settings/src/widgets/settings_page_scaffold.dart';
 import 'l10n.dart';
 import 'providers.dart';
+import 'rule34video_request_hud.dart';
 
 class DeveloperOptionsPage extends ConsumerWidget {
   const DeveloperOptionsPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (!ref.watch(isDevEnvironmentProvider)) return const SizedBox.shrink();
+    final showCounter = ref.watch(rule34VideoHudAvailableProvider);
+    if (!ref.watch(isDevEnvironmentProvider)) {
+      if (!showCounter) return const SizedBox.shrink();
+      return SettingsPageScaffold(
+        title: Text(context.t.developerOptions.title),
+        children: const [Rule34VideoRequestSwitch()],
+      );
+    }
 
     final automaticMediaLoadingEnabled = ref.watch(
       automaticMediaLoadingEnabledProvider,
@@ -44,6 +52,7 @@ class DeveloperOptionsPage extends ConsumerWidget {
             ),
           ),
         ),
+        if (showCounter) const Rule34VideoRequestSwitch(),
         const OpenLinkFileTile(),
         KurumiSwitchListTile(
           title: Text(l10n.zoomStudy),

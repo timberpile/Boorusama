@@ -12,6 +12,27 @@ void main() {
     String name,
   ) => throw StateError('Unexpected suggestion request');
 
+  test('repeat names resolve once per kind for tracking and listing', () async {
+    const terms = 'artist:"Studio A" -artist:"Studio A" tag:"Studio A"';
+    final seen = <Rule34VideoTermKind>[];
+    Future<List<Rule34VideoSuggestion>> lookup(
+      Rule34VideoTermKind kind,
+      String name,
+    ) async {
+      seen.add(kind);
+      return [Rule34VideoSuggestion(kind: kind, id: 42, name: name)];
+    }
+
+    final compiled = await Rule34VideoQuery.compile([terms], lookup: lookup);
+    expect(compiled.filters.excludeArtists, {42});
+    expect(compiled.filters.includeArtists, isEmpty);
+    expect(compiled.filters.includeTags, {42});
+    expect(seen, [Rule34VideoTermKind.artist, Rule34VideoTermKind.tag]);
+    seen.clear();
+    await Rule34VideoQuery.resolveNames(terms, lookup);
+    expect(seen, [Rule34VideoTermKind.artist, Rule34VideoTermKind.tag]);
+  });
+
   test(
     'tracking preserves literal whitespace and resolves named entities once',
     () async {

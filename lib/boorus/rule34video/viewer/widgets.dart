@@ -89,6 +89,7 @@ class Rule34VideoMedia extends ConsumerStatefulWidget {
     required this.canStart,
     required this.canRetain,
     this.canPrepare = false,
+    this.covered = false,
     this.onAspectRatio,
     required this.aspectRatio,
     required this.heroTag,
@@ -106,6 +107,7 @@ class Rule34VideoMedia extends ConsumerStatefulWidget {
   final bool canStart;
   final bool canRetain;
   final bool canPrepare;
+  final bool covered;
   final ValueChanged<double>? onAspectRatio;
   final double? aspectRatio;
   final String heroTag;
@@ -150,13 +152,18 @@ class _Rule34VideoMediaState extends ConsumerState<Rule34VideoMedia>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_foreground) {
+      ref
+          .read(rule34VideoViewerProvider(widget.request).notifier)
+          .forgetPreparation();
+    }
     _updateSession();
     setState(() {});
   }
 
   void _updateSession() {
     if ((!widget.canRetain && !widget.canPrepare) || !_foreground) {
-      _release();
+      _release(covered: widget.covered && _foreground);
       return;
     }
     if (_scheduled || (!widget.canStart && !widget.canPrepare)) return;
@@ -194,17 +201,19 @@ class _Rule34VideoMediaState extends ConsumerState<Rule34VideoMedia>
     });
   }
 
-  void _release() {
+  void _release({bool covered = false}) {
     final session = _session;
     _session = null;
     _playOnReady = false;
     _player = null;
-    session?.controller.release(session.owner);
+    session?.controller.release(session.owner, covered: covered);
   }
 
   @override
   void deactivate() {
-    _release();
+    // A Navigator overlay can reparent this element before isCurrent changes.
+    // Revoke the stream now, keeping only the live controller's fresh source.
+    _release(covered: _foreground && widget.canStart);
     super.deactivate();
   }
 
@@ -323,7 +332,10 @@ class _Rule34VideoMediaState extends ConsumerState<Rule34VideoMedia>
         _reportRatio(_player?.aspectRatio);
         widget.onFrameRendered();
       },
-      errorBuilder: (_) => failure(Rule34VideoViewerFailure.unavailable),
+      errorBuilder: (_) {
+        session.controller.playbackFailed(session.owner, state.revision);
+        return failure(Rule34VideoViewerFailure.unavailable);
+      },
       onOpenSettings: () => openImageViewerSettingsPage(ref),
     );
   }

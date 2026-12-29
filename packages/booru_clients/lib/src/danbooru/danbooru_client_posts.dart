@@ -12,6 +12,7 @@ mixin DanbooruClientPosts {
     int? page,
     int? limit,
     List<String>? tags,
+    void Function(Response<dynamic>)? onResponse,
   }) async {
     final response = await dio.get(
       '/posts.json',
@@ -22,6 +23,7 @@ mixin DanbooruClientPosts {
       },
     );
 
+    onResponse?.call(response);
     return (response.data as List)
         .map((item) => PostDto.fromJson(item))
         .toList();

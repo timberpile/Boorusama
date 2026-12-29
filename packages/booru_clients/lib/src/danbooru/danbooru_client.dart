@@ -76,11 +76,14 @@ class DanbooruClient
   @override
   Dio get dio => _dio;
 
-  Future<UserDto?> getProfile() async {
+  Future<UserDto?> getProfile({
+    void Function(Response<dynamic>)? onResponse,
+  }) async {
     final response = await dio.get(
       '/profile.json',
     );
 
+    onResponse?.call(response);
     final user = UserDto.fromJson(response.data);
 
     if (user.id == null) return null;

@@ -1,5 +1,23 @@
 part of 'parsers.dart';
 
+Uri? _entityImage(Element? anchor, String directory) {
+  final wrapper = anchor?.children
+      .where((e) => e.classes.contains('wrap_image'))
+      .singleOrNull;
+  final image = wrapper?.children
+      .where((e) => e.localName == 'img')
+      .singleOrNull;
+  try {
+    final uri = _poster(image?.attributes['src']);
+    return uri != null && uri.path.startsWith('/contents/$directory/')
+        ? uri
+        : null;
+  } on FormatException {
+    // A parseable URI may still contain invalid UTF-8 in a path segment.
+    return null;
+  }
+}
+
 List<Rule34VideoDetailTag> _groupedTags(Document document, int videoId) {
   final tags = <(Rule34VideoTermKind, int), Rule34VideoDetailTag>{};
   for (final group in document.querySelectorAll('.vp-info .vp-group')) {
@@ -34,10 +52,32 @@ List<Rule34VideoDetailTag> _groupedTags(Document document, int videoId) {
           !uri.path.startsWith(path)) {
         continue;
       }
-      tags.putIfAbsent((
-        kind,
-        id,
-      ), () => Rule34VideoDetailTag(kind: kind, name: name, id: id));
+      final key = (kind, id);
+      final previous = tags[key];
+      final ownLink = item.children
+          .where(
+            (child) =>
+                child.localName == 'a' && child.attributes.containsKey('href'),
+          )
+          .singleOrNull;
+      final image = !identical(link, ownLink)
+          ? null
+          : switch (kind) {
+              Rule34VideoTermKind.artist => _entityImage(link, 'models'),
+              Rule34VideoTermKind.category => _entityImage(link, 'categories'),
+              _ => null,
+            };
+      // Keep the first searchable label, but never guess between conflicting images.
+      tags[key] = Rule34VideoDetailTag(
+        kind: kind,
+        name: previous?.name ?? name,
+        id: id,
+        image:
+            previous == null ||
+                (previous.image == image && previous.name == name)
+            ? image
+            : null,
+      );
     }
   }
   return List.unmodifiable(tags.values);
@@ -47,10 +87,14 @@ Rule34VideoMetadata _detailMetadata(
   Document document,
   Map<String, Object?>? metadata,
 ) {
-  final uploader = document.querySelector(
+  final uploaders = document.querySelectorAll(
     '.vp-info .vp-credits a[href*="/members/"]',
   );
+  final uploader = uploaders.firstOrNull;
   final uploaderUrl = _resolve(uploader?.attributes['href']);
+  final uploaderId = uploaderUrl == null
+      ? null
+      : rule34VideoMemberId(uploaderUrl);
   int? views;
   final interactions = metadata?['interactionStatistic'];
   if (interactions is List<Object?>) {
@@ -72,7 +116,13 @@ Rule34VideoMetadata _detailMetadata(
         _descriptionFromMarkup(document.querySelector('.vp-info .vp-desc')) ??
         _descriptionText(_string(metadata?['description'])),
     uploader: _text(uploader?.text),
-    uploaderId: uploaderUrl == null ? null : rule34VideoMemberId(uploaderUrl),
+    uploaderId: uploaderId,
+    uploaderAvatar:
+        uploaderId != null &&
+            uploaders.length == 1 &&
+            _text(uploader?.text) != null
+        ? _entityImage(uploader, 'avatars')
+        : null,
     uploadedAt: DateTime.tryParse(_string(metadata?['uploadDate']) ?? ''),
     views: views,
     likeRatio: likeRatio != null && likeRatio <= 100 ? likeRatio : null,

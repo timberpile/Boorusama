@@ -33,6 +33,8 @@ UserSelf userDtoToUserSelf(
     id: d.id ?? 0,
     level: UserLevel.parse(d.level),
     name: d.name ?? 'User',
+    hasServerBlacklist:
+        d.blacklistedTags != null && (d.name?.trim().isNotEmpty ?? false),
     blacklistedTags: d.blacklistedTags == null
         ? defaultBlacklistedTags
         : tagStringToListTagString(d.blacklistedTags ?? ''),

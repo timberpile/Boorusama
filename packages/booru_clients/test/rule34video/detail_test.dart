@@ -9,6 +9,111 @@ import 'package:test/test.dart';
 void main() {
   final fixture = File('test/rule34video/fixtures/detail-enhanced.html');
 
+  test('identity images belong only to their typed, verified anchors', () async {
+    final base = await fixture.readAsString();
+    String image(String path) =>
+        '<div class="wrap_image"><img src="$path"></div>';
+    const avatar = '/contents/avatars/a.png';
+    const model = '/contents/models/m.jpg';
+    const category = '/contents/categories/c.jpg';
+    const decoy = '/contents/avatars/nav.png';
+    final unrelated = '<a href="/members/17/">${image(decoy)}Other</a>';
+    String artist(String child) =>
+        '<span data-item-type="model" data-video-id="42" data-item-id="17"><a href="/models/studio/">${child}Studio</a></span>';
+    final markup =
+        base
+            .replaceFirst(
+              '<div id="tab_video_info"',
+              '$unrelated<div id="tab_video_info"',
+            )
+            .replaceFirst(
+              '/members/58/">Fixture author',
+              '/members/17/">${image(avatar)}Studio',
+            )
+            .replaceFirst(
+              '/categories/studio/">Studio',
+              '/categories/studio/">${image(category)}Studio',
+            )
+            .replaceFirst(
+              'data-cap-noun="artists">',
+              'data-cap-noun="artists">${image(model)}${artist(image(model))}',
+            ) +
+        unrelated;
+    final detail = parseRule34VideoDetail(markup, 42);
+    expect(detail.metadata.uploaderId, 17);
+    expect(detail.metadata.uploaderAvatar?.path, avatar);
+    expect(detail.groupedTags.map((tag) => tag.image?.path), [
+      null,
+      category,
+      model,
+      null,
+      null,
+    ]);
+    for (final token in ['%C3%A9', '%E2%82', '%FF']) {
+      final result = parseRule34VideoDetail(
+        markup.replaceAllMapped(
+          RegExp(r'/contents/(avatars|models|categories)/[amc]\.'),
+          (match) => '/contents/${match[1]}/icon$token.',
+        ),
+        42,
+      );
+      expect(result.metadata.uploaderId, 17);
+      expect(result.groupedTags[2].name, 'Studio');
+      expect(result.playback.single.height, 360);
+      expect([
+        result.metadata.uploaderAvatar,
+        result.groupedTags[1].image,
+        result.groupedTags[2].image,
+      ], everyElement(token == '%C3%A9' ? isNotNull : isNull));
+    }
+    for (final invalid in [
+      '',
+      image(category),
+      image('https://invalid.example$model'),
+      image('$model?query=1'),
+      image('/contents/models/m.html'),
+      image('/contents/models/m%2fx.jpg'),
+      '<img src="$model">',
+      '<span>${image(model)}</span>',
+      image(model) + image(model),
+    ]) {
+      final broken = parseRule34VideoDetail(
+        markup.replaceFirst(artist(image(model)), artist(invalid)),
+        42,
+      );
+      final tag = broken.groupedTags[2];
+      expect(tag.image, isNull);
+      expect(tag.name, 'Studio');
+      expect(tag.id, 17);
+    }
+    final nested = parseRule34VideoDetail(
+      markup.replaceFirst(
+        artist(image(model)),
+        artist(
+          image(model),
+        ).replaceFirst('<a ', '<div><a ').replaceFirst('</a>', '</a></div>'),
+      ),
+      42,
+    );
+    expect(nested.groupedTags[2].image, isNull);
+    final duplicate = parseRule34VideoDetail(
+      markup.replaceFirst(
+        artist(image(model)),
+        artist(image(model)) + artist(image('/contents/models/other.png')),
+      ),
+      42,
+    );
+    expect(duplicate.groupedTags[2].image, isNull);
+    for (final invalid in ['', image(model), image(decoy) + image(avatar)]) {
+      final broken = parseRule34VideoDetail(
+        markup.replaceFirst(image(avatar), invalid),
+        42,
+      );
+      expect(broken.metadata.uploaderAvatar, isNull);
+      expect(broken.metadata.uploaderId, 17);
+    }
+  });
+
   test(
     'detail reads verified groups, optional metadata and embedded blocks',
     () async {

@@ -103,9 +103,6 @@ android {
    
     buildTypes {
         release {
-            if (hasValidKeystore) {
-                signingConfig = signingConfigs.getByName("release")
-            }
             ndk {
                 debugSymbolLevel = "SYMBOL_TABLE"
                 if (!splitPerAbi) {
@@ -118,7 +115,18 @@ android {
     flavorDimensions.add("boorusama")
 
     productFlavors {
+        // A build type overrides flavor signing. Keep release signing here so
+        // preview always uses the local debug key, even with a release key.
+        create("preview") {
+            dimension = "boorusama"
+            resValue("string", "app_name", "Boorusama Timber Preview")
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+            signingConfig = signingConfigs.getByName("debug")
+        }
+
         create("dev") {
+            signingConfig = signingConfigs.getByName("release")
             dimension = "boorusama"
             resValue("string", "app_name", "Boorusama Timber Dev")
             applicationIdSuffix = ".dev"
@@ -126,6 +134,7 @@ android {
         }
 
         create("prod") {
+            signingConfig = signingConfigs.getByName("release")
             dimension = "boorusama"
             resValue("string", "app_name", "Boorusama Timber")
             if (canRequestGithubInstall) {
@@ -156,10 +165,12 @@ dependencies {
 }
 
 gradle.taskGraph.whenReady {
-    val appReleaseTaskSelected = allTasks.any {
-        it.project == project && it.name.contains("release", ignoreCase = true)
+    val protectedReleaseTaskSelected = allTasks.any {
+        it.project == project &&
+            it.name.contains("release", ignoreCase = true) &&
+            !it.name.contains("PreviewRelease")
     }
-    if (appReleaseTaskSelected && !hasValidKeystore) {
+    if (protectedReleaseTaskSelected && !hasValidKeystore) {
         throw GradleException(
             "Release signing configuration is invalid: ${invalidSigningReason()}",
         )

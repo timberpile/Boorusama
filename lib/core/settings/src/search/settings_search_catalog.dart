@@ -10,6 +10,8 @@ List<SettingsSearchItem> buildSettingsSearchCatalog(
   Translations t, {
   required Map<String, String> sections,
   required bool isMobile,
+  bool showDevTools = true,
+  bool showRequestCounter = false,
 }) {
   final items = <SettingsSearchItem>[
     for (final section in sections.entries)
@@ -381,12 +383,21 @@ List<SettingsSearchItem> buildSettingsSearchCatalog(
     keywords: ['recents background'],
   );
 
-  add(
-    'developer_options',
-    'block_automatic_media',
-    t.developerOptions.blockAutomaticMedia,
-    description: t.developerOptions.blockAutomaticMediaDescription,
-  );
+  if (showRequestCounter) {
+    add(
+      'developer_options',
+      'rule34video_request_counter',
+      t.developerOptions.rule34VideoRequestCounter,
+    );
+  }
+  if (showDevTools) {
+    add(
+      'developer_options',
+      'block_automatic_media',
+      t.developerOptions.blockAutomaticMedia,
+      description: t.developerOptions.blockAutomaticMediaDescription,
+    );
+  }
   return items;
 }
 

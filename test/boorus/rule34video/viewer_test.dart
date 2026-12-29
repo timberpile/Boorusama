@@ -3,9 +3,9 @@ import 'package:boorusama/core/blacklists/session.dart';
 import 'package:boorusama/core/posts/post/src/widgets/image_grid_item.dart';
 import 'package:boorusama/core/images/booru_image.dart';
 import 'package:boorusama/core/widgets/date_tooltip.dart';
-import 'package:boorusama/core/widgets/booru_visibility_detector.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -13,6 +13,7 @@ import 'package:booru_clients/rule34video.dart';
 import 'package:boorusama/boorus/rule34video/account/automatic_sign_in.dart';
 import 'package:boorusama/boorus/rule34video/account/client_provider.dart';
 import 'package:boorusama/boorus/rule34video/account/member_page.dart';
+import 'package:boorusama/boorus/rule34video/account/member_avatars.dart';
 import 'package:boorusama/boorus/rule34video/account/session.dart';
 import 'package:boorusama/boorus/rule34video/account/sign_in.dart';
 import 'package:boorusama/boorus/rule34video/account/toolbar.dart';
@@ -29,6 +30,7 @@ import 'package:boorusama/core/boorus/engine/providers.dart';
 import 'package:boorusama/core/boorus/engine/types.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_button_state_provider.dart';
 import 'package:boorusama/core/http/client/providers.dart';
+import 'package:boorusama/core/http/client/coordination.dart';
 import 'package:boorusama/core/posts/details/src/widgets/post_details_image_preloader.dart';
 import 'package:boorusama/core/posts/details/src/widgets/post_details_scope.dart';
 import 'package:boorusama/core/posts/post/types.dart';
@@ -272,8 +274,437 @@ class _Harness {
   );
 }
 
+class _LoginTransport extends HttpOverrides {
+  _LoginTransport({required this.firstStatus});
+
+  final int firstStatus;
+  final starts = <String>[];
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => _LoginClient(this);
+}
+
+class _LoginClient extends Fake implements HttpClient {
+  _LoginClient(this.transport);
+
+  final _LoginTransport transport;
+
+  @override
+  set idleTimeout(Duration value) {}
+
+  @override
+  set connectionTimeout(Duration? value) {}
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    final leg = '$method ${url.path}';
+    transport.starts.add(leg);
+    if (url.origin != rule34VideoSite.origin) throw StateError('Wrong origin');
+    return _LoginRequest(
+      leg,
+      transport.starts.length == 1 ? transport.firstStatus : 200,
+    );
+  }
+}
+
+class _LoginRequest extends Fake implements HttpClientRequest {
+  _LoginRequest(this.leg, this.status);
+
+  final String leg;
+  final int status;
+  @override
+  final headers = _LoginHeaders();
+  @override
+  var followRedirects = false;
+  @override
+  var maxRedirects = 0;
+  @override
+  var persistentConnection = false;
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) {}
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) => stream.drain<void>();
+
+  @override
+  Future<HttpClientResponse> close() async => switch (leg) {
+    _ when status != 200 => _LoginResponse('', statusCode: status),
+    'GET /login/' => _LoginResponse('''
+<form method="post"><input name="username"><input name="pass">
+<input name="remember_me_csrf_token" value="fixture"></form>'''),
+    'POST /login/' => _LoginResponse(
+      'ok',
+      cookies: [
+        'PHPSESSID=fixture; Path=/',
+        '__Host-kt_member_v2=fixture; Secure; Path=/',
+      ],
+    ),
+    'GET /video/18/synthetic/' => _LoginResponse(
+      _page +
+          _accountMarkup(
+            18,
+            'synthetic',
+            favorite: true,
+          ).replaceFirst(RegExp('<link[^>]*>'), ''),
+    ),
+    'GET /' => _LoginResponse(
+      _accountMarkup(18, 'synthetic', favorite: true),
+    ),
+    _ => throw StateError('Unexpected fixture request'),
+  };
+}
+
+class _LoginHeaders extends Fake implements HttpHeaders {
+  _LoginHeaders([this.cookies = const []]);
+
+  final List<String> cookies;
+  // Dio queries the concrete IO headers dynamically.
+  String get protocolVersion => '1.1';
+
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+
+  @override
+  void forEach(void Function(String, List<String>) action) {
+    action('content-type', ['text/html']);
+    if (cookies.isNotEmpty) action('set-cookie', cookies);
+  }
+}
+
+class _LoginResponse extends StreamView<List<int>>
+    implements HttpClientResponse {
+  _LoginResponse(
+    String body, {
+    List<String> cookies = const [],
+    this.statusCode = 200,
+  }) : headers = _LoginHeaders(cookies),
+       super(_body(body));
+
+  static Stream<List<int>> _body(String body) {
+    final controller = StreamController<Uint8List>(
+      onCancel: Future<void>.value,
+    );
+    controller.add(utf8.encode(body));
+    unawaited(controller.close());
+    return controller.stream;
+  }
+
+  @override
+  final HttpHeaders headers;
+  @override
+  final int statusCode;
+  @override
+  String get reasonPhrase => 'OK';
+  @override
+  bool get isRedirect => false;
+  @override
+  List<RedirectInfo> get redirects => const [];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
-  testWidgets('the settled viewer prepares one neighbor before a drag', (
+  setUp(() {
+    final visibility = VisibilityDetectorController.instance;
+    final previous = visibility.updateInterval;
+    visibility.updateInterval = Duration.zero;
+    addTearDown(() => visibility.updateInterval = previous);
+  });
+
+  // Index of the queued login leg when the second denial lands, if any.
+  for (final (scenario, queuedLeg) in const [
+    ('idle', null),
+    ('delayed tap', null),
+    ('delayed background', null),
+    ('queued GET', 0),
+    ('queued POST', 1),
+    ('queued identity', 2),
+    ('cancelled explicit waiter while queued', 0),
+    ('tap while queued', 0),
+    ('joined status denied', null),
+    ('passive budget', null),
+    ('passive budget with session', null),
+    ('passive budget explicit caller', null),
+    ('expired', null),
+    ('cooldown', null),
+    ('login denied', null),
+    ('queued renewal', 0),
+  ]) {
+    testWidgets('toolbar restoration respects the site pause: $scenario', (
+      tester,
+    ) async {
+      final transport = _LoginTransport(
+        firstStatus: switch (scenario) {
+          'login denied' || 'joined status denied' => 403,
+          'queued renewal' => 401,
+          _ => 200,
+        },
+      );
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = transport;
+      addTearDown(() => HttpOverrides.global = previous);
+      final clock = tester.binding.clock;
+      final start = clock.now();
+      final budget = ApiRequestCoordinator(
+        now: clock.now,
+        elapsed: () => clock.now().difference(start),
+        jitter: () => 0,
+      );
+      addTearDown(budget.dispose);
+      final key = ApiQuotaKey.fromUri(rule34VideoSite);
+      final sessions = _ViewerSessionStore();
+      final exhausted = scenario.startsWith('passive budget');
+      final joinedDenial = scenario == 'joined status denied';
+      final delayed = scenario.startsWith('delayed');
+      final visibility = VisibilityDetectorController.instance;
+      if (delayed) visibility.updateInterval = const Duration(seconds: 5);
+      final saved =
+          delayed ||
+              scenario == 'queued renewal' ||
+              joinedDenial ||
+              scenario == 'passive budget with session'
+          ? _viewerSession()
+          : null;
+      sessions.session = saved;
+      final harness = _Harness(
+        overrides: [
+          apiRequestCoordinatorProvider.overrideWithValue(budget),
+          defaultUserAgentProvider.overrideWithValue('fixture'),
+          booruEngineRegistryProvider.overrideWithValue(BooruEngineRegistry()),
+          bookmarkButtonStateProvider.overrideWith(
+            (_, _) => const BookmarkButtonState(isLoading: false),
+          ),
+          booruBuilderProvider.overrideWith((_, _) => Rule34VideoBuilder()),
+          booruRepoProvider.overrideWith((_, _) => null),
+          rule34VideoSessionStoreProvider.overrideWithValue(sessions),
+          rule34VideoCredentialStoreProvider.overrideWithValue(
+            _ViewerCredentials(),
+          ),
+        ],
+      );
+      final id = harness.config.id;
+      final status = rule34VideoRecoveryStatusProvider(id);
+      final listener = harness.container.listen(harness.provider, (_, _) {});
+      addTearDown(listener.close);
+      harness.container.read(harness.provider.notifier).activate(Object());
+      await tester.pump(Duration.zero);
+      harness.adapter.requests.single.respond(200);
+      await tester.pump(Duration.zero);
+      expect(listener.read().presentation, isNotNull);
+      expect(harness.container.read(status), Rule34VideoRecoveryStatus.idle);
+      if (exhausted) {
+        const passive = ApiRequestContext(
+          requestClass: ApiRequestClass.automatic,
+        );
+        for (
+          var i = 0;
+          i < ApiQuotaPolicy.forOrigin(key).passiveWindow.capacity;
+          i++
+        ) {
+          (await budget.acquire(key, context: passive)).release();
+          await tester.pump(const Duration(seconds: 2));
+        }
+      } else if (!joinedDenial && !delayed) {
+        budget.recordForbidden(key);
+        if (queuedLeg == null && scenario != 'login denied') {
+          budget.recordForbidden(key);
+        }
+      }
+      if (scenario == 'expired') await tester.pump(const Duration(minutes: 1));
+      if (scenario == 'cooldown') budget.recordRateLimit(key, retryAfter: '30');
+      final hold = joinedDenial || (queuedLeg == 0 && saved == null)
+          ? await budget.acquire(key)
+          : null;
+      Future<void> mount() => tester.pumpWidget(
+        harness.app(
+          Builder(
+            builder: (context) => Theme(
+              data: Theme.of(context).withBoorusamaColors(),
+              child: CurrentBooruConfigScope(
+                config: harness.config,
+                child: PostDetailsScope<Post>(
+                  initialIndex: 0,
+                  initialThumbnailUrl: null,
+                  posts: [harness.post],
+                  dislclaimer: null,
+                  scrollController: null,
+                  child: Rule34VideoViewerAccount(
+                    key: UniqueKey(),
+                    profile: harness.config,
+                    post: harness.post,
+                    child: InheritedPost(
+                      presentationContext: PostPresentationContext.generic(
+                        harness.post,
+                      ),
+                      child: const CustomScrollView(
+                        slivers: [Rule34VideoActionToolbar()],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          withToast: true,
+        ),
+      );
+      await mount();
+      await tester.pumpAndSettle();
+      final heart = find.widgetWithIcon(IconButton, Symbols.favorite);
+      expect(heart.hitTestable(), findsOneWidget);
+      expect(MediaQuery.textScalerOf(tester.element(heart)).scale(10), 10);
+      const step = Duration(seconds: 2);
+      const login = ['GET /login/', 'POST /login/', 'GET /'];
+      final video = 'GET ${_item.detailPath}';
+      if (delayed) {
+        expect(transport.starts, isEmpty);
+        if (scenario == 'delayed tap') {
+          // The server already has this favorite. Joining the observer must
+          // never turn an intended add into a removal.
+          await tester.tap(heart);
+          await tester.pump(Duration.zero);
+        } else {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          visibility.notifyNow();
+          await tester.pump(step);
+          expect(transport.starts, isEmpty);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+        }
+        visibility.notifyNow();
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+        expect(transport.starts, [video]);
+        expect((tester.widget<IconButton>(heart).icon as Icon).fill, 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+        visibility.notifyNow();
+        return;
+      }
+      if (joinedDenial) {
+        expect(budget.snapshot(key).queued, 1);
+        await tester.tap(heart);
+        await tester.pump();
+        hold!.release();
+        for (var i = 0; i < 3; i++) {
+          await tester.pump(step);
+        }
+        expect(transport.starts, [video]);
+        dismissAllToast();
+        await tester.tap(heart);
+        await tester.pump(Duration.zero);
+        expect(transport.starts, [video, video]);
+        await tester.pumpWidget(const SizedBox.shrink());
+        return;
+      }
+      if (scenario == 'login denied') {
+        expect(transport.starts, [login.first]);
+        expect(
+          harness.container.read(status),
+          Rule34VideoRecoveryStatus.failed,
+        );
+        await tester.pump(const Duration(minutes: 1));
+        await mount();
+        await tester.pumpAndSettle();
+        expect(transport.starts, [login.first]);
+        await tester.tap(heart);
+        await tester.pump(Duration.zero);
+      }
+      final beforePause = [
+        if (saved != null) video,
+        ...login.take(queuedLeg ?? 0),
+      ];
+      if (queuedLeg != null) {
+        if (queuedLeg == 2) await tester.pump(step);
+        expect(transport.starts, beforePause);
+        expect(budget.snapshot(key).queued, 1);
+        expect(
+          harness.container.read(status),
+          Rule34VideoRecoveryStatus.signingIn,
+        );
+        if (scenario == 'tap while queued') {
+          await tester.tap(heart);
+          await tester.pump();
+        }
+        if (scenario == 'cancelled explicit waiter while queued') {
+          final token = CancelToken();
+          final pending = harness.container
+              .read(rule34VideoSessionProvider(id).notifier)
+              .recover(expected: null, token: token);
+          token.cancel();
+          await tester.pump();
+          expect(await pending, isFalse);
+        }
+        budget.recordForbidden(key);
+        hold?.release();
+        await tester.pump(step);
+      }
+      if (exhausted) {
+        expect(budget.snapshot(key).waiting[ApiWaitReason.passiveBudget], 1);
+        if (scenario == 'passive budget explicit caller') {
+          final pending = harness.container
+              .read(rule34VideoSessionProvider(id).notifier)
+              .recover(expected: null, token: CancelToken());
+          await tester.pump(Duration.zero);
+          expect(transport.starts, [login.first]);
+          await tester.pump(step);
+          await tester.pump(step);
+          expect(await pending, isTrue);
+          expect(transport.starts, login);
+          await tester.pumpWidget(const SizedBox.shrink());
+          return;
+        }
+        await tester.tap(heart);
+        await tester.pump(Duration.zero);
+        expect(transport.starts, [saved == null ? login.first : video]);
+      } else if (scenario != 'expired' &&
+          scenario != 'login denied' &&
+          scenario != 'tap while queued') {
+        expect(transport.starts, beforePause);
+        expect(budget.snapshot(key).queued, 0);
+        expect(sessions.session, same(saved));
+        expect(harness.container.read(status), Rule34VideoRecoveryStatus.idle);
+        expect(
+          harness.container.read(rule34VideoSessionExpiredProvider(id)),
+          isFalse,
+        );
+        if (queuedLeg != null) {
+          await tester.pump(const Duration(minutes: 1));
+          expect(transport.starts, beforePause);
+          await tester.pumpWidget(const SizedBox.shrink());
+          return;
+        }
+        await tester.tap(heart);
+        await tester.pump(Duration.zero);
+      }
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(step);
+      }
+      if (scenario != 'cooldown') {
+        expect(transport.starts, [
+          if (scenario == 'login denied') login.first,
+          if (saved == null) ...login,
+          video,
+        ]);
+        expect(sessions.session?.accountId, '10');
+        expect((tester.widget<IconButton>(heart).icon as Icon).fill, 1);
+      } else {
+        expect(transport.starts, isEmpty);
+        expect(harness.container.read(status), Rule34VideoRecoveryStatus.idle);
+      }
+      dismissAllToast();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  testWidgets('the viewer prepares only the neighbor in the drag direction', (
     tester,
   ) async {
     final harness = _Harness(
@@ -323,10 +754,13 @@ void main() {
     details.currentSettledPage.value = 1;
     await tester.pump(Duration.zero);
     await tester.pump(Duration.zero);
-    expect(harness.adapter.requests, hasLength(1));
-    expect(harness.adapter.requests.single.uri.path, '/video/19/synthetic/');
+    expect(harness.adapter.requests, isEmpty);
     expect(find.byType(BooruVideo), findsNothing);
 
+    pager.precisePage.value = 1.2;
+    await tester.pump(Duration.zero);
+    await tester.pump(Duration.zero);
+    expect(harness.adapter.requests.single.uri.path, '/video/19/synthetic/');
     pager.precisePage.value = .8;
     await tester.pump(Duration.zero);
     await tester.pump(Duration.zero);
@@ -359,6 +793,12 @@ void main() {
     addTearDown(dio.close);
     final harness = _Harness(
       overrides: [
+        booruEngineRegistryProvider.overrideWithValue(BooruEngineRegistry()),
+        bookmarkButtonStateProvider.overrideWith(
+          (_, _) => const BookmarkButtonState(isLoading: false),
+        ),
+        booruBuilderProvider.overrideWith((_, _) => Rule34VideoBuilder()),
+        booruRepoProvider.overrideWith((_, _) => null),
         rule34VideoSessionStoreProvider.overrideWithValue(
           _ViewerSessionStore(),
         ),
@@ -389,14 +829,37 @@ void main() {
     );
     await tester.pumpWidget(
       harness.app(
-        ValueListenableBuilder(
-          valueListenable: selected,
-          builder: (_, post, _) => Rule34VideoViewerAccount(
-            profile: harness.config,
-            post: post,
-            child: const Text('Foreground viewer'),
+        Builder(
+          builder: (context) => Theme(
+            data: Theme.of(context).withBoorusamaColors(),
+            child: CurrentBooruConfigScope(
+              config: harness.config,
+              child: PostDetailsScope<Post>(
+                initialIndex: 0,
+                initialThumbnailUrl: null,
+                posts: [harness.post, neighbor],
+                dislclaimer: null,
+                scrollController: null,
+                child: ValueListenableBuilder(
+                  valueListenable: selected,
+                  builder: (_, post, _) => Rule34VideoViewerAccount(
+                    profile: harness.config,
+                    post: post,
+                    child: InheritedPost(
+                      presentationContext: PostPresentationContext.generic(
+                        post,
+                      ),
+                      child: const CustomScrollView(
+                        slivers: [Rule34VideoActionToolbar()],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
+        withToast: true,
       ),
     );
     await tester.pumpAndSettle();
@@ -405,7 +868,7 @@ void main() {
 
     selected.value = neighbor;
     await tester.pump();
-    final context = tester.element(find.text('Foreground viewer'));
+    final context = tester.element(find.byType(Rule34VideoActionToolbar));
     final dialog = showDialog<void>(
       context: context,
       builder: (_) => const AlertDialog(content: Text('Viewer menu')),
@@ -1142,6 +1605,181 @@ void main() {
     },
   );
 
+  for (final scenario in [
+    'queued logout',
+    'prepared logout',
+    'active removal',
+    '403',
+    '429',
+  ]) {
+    testWidgets('signed viewer reader scope: $scenario', (tester) async {
+      final status = int.tryParse(scenario) ?? 200;
+      final transport = _LoginTransport(firstStatus: status);
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = transport;
+      addTearDown(() => HttpOverrides.global = previous);
+      final clock = tester.binding.clock;
+      final start = clock.now();
+      final budget = ApiRequestCoordinator(
+        now: clock.now,
+        elapsed: () => clock.now().difference(start),
+        jitter: () => 0,
+      );
+      addTearDown(budget.dispose);
+      final session = _viewerSession();
+      final h = _Harness(
+        overrides: [
+          defaultUserAgentProvider.overrideWithValue('fixture'),
+          apiRequestCoordinatorProvider.overrideWithValue(budget),
+          rule34VideoSessionStoreProvider.overrideWithValue(
+            _ViewerSessionStore()..session = session,
+          ),
+          rule34VideoCredentialStoreProvider.overrideWithValue(
+            _ViewerCredentials(),
+          ),
+        ],
+      );
+      final cache = Rule34VideoViewerCache();
+      addTearDown(cache.close);
+      final request = rule34VideoViewerRequest(
+        h.post,
+        h.config,
+        viewer: cache,
+      )!;
+      final provider = rule34VideoViewerProvider(request);
+      final listener = h.container.listen(provider, (_, _) {});
+      addTearDown(listener.close);
+      final controller = h.container.read(provider.notifier);
+      final key = ApiQuotaKey.fromUri(rule34VideoSite);
+      final hold = scenario == 'queued logout'
+          ? await budget.acquire(key)
+          : null;
+      final owner = Object();
+      controller.prepare(owner);
+      await tester.pump(Duration.zero);
+      if (hold != null) {
+        expect(budget.snapshot(key).queued, 1);
+      } else {
+        expect(transport.starts, ['GET /video/18/synthetic/']);
+        if (status != 200) {
+          expect(
+            listener.read().failure,
+            status == 403
+                ? Rule34VideoViewerFailure.accessDenied
+                : Rule34VideoViewerFailure.rateLimited,
+          );
+          controller.stopPreparing(owner);
+          await tester.pump(const Duration(minutes: 2));
+          await tester.pump(Duration.zero);
+          controller.prepare(owner);
+          controller.prepare(Object());
+          await tester.pump(const Duration(minutes: 2));
+          controller.activate(owner);
+          await tester.pump(const Duration(minutes: 2));
+          expect(transport.starts, hasLength(1));
+          expect(h.adapter.requests, isEmpty);
+          return;
+        }
+        expect(controller.statusFor(session.generation)?.favorite, isTrue);
+        expect(controller.statusFor(Object()), isNull);
+        expect(cache.read(request, h.config.search.filter), isNull);
+      }
+      if (scenario == 'active removal') {
+        controller.activate(owner);
+        expect(listener.read().variant, isNotNull);
+        h.profiles.setProfiles([]);
+      } else {
+        unawaited(
+          h.container
+              .read(rule34VideoSessionProvider(h.config.id).notifier)
+              .clear(expected: session),
+        );
+      }
+      await tester.pump(Duration.zero);
+      hold?.release();
+      await tester.pump(const Duration(seconds: 4));
+      expect(controller.ownsPlayback(owner), isFalse);
+      expect(controller.statusFor(session.generation), isNull);
+      expect(listener.read().variant, isNull);
+      expect(listener.read().presentation, isNull);
+      expect(transport.starts, hasLength(hold == null ? 1 : 0));
+      expect(h.adapter.requests, isEmpty);
+    });
+  }
+
+  testWidgets('reader change during resolution prevents later reuse', (
+    tester,
+  ) async {
+    final harness = _Harness(
+      overrides: [
+        rule34VideoSessionStoreProvider.overrideWithValue(
+          _ViewerSessionStore(),
+        ),
+        rule34VideoCredentialStoreProvider.overrideWithValue(
+          _ViewerCredentials(configured: false),
+        ),
+      ],
+    );
+    final cache = Rule34VideoViewerCache();
+    addTearDown(cache.close);
+    final provider = rule34VideoViewerProvider(
+      rule34VideoViewerRequest(harness.post, harness.config, viewer: cache)!,
+    );
+    final listener = harness.container.listen(provider, (_, _) {});
+    addTearDown(listener.close);
+    final controller = harness.container.read(provider.notifier);
+    final owner = Object();
+    controller.activate(owner);
+    await tester.pump(Duration.zero);
+    harness.container
+        .read(rule34VideoReaderRevisionProvider(harness.config.id).notifier)
+        .state++;
+    harness.adapter.requests.single.respond(200);
+    await tester.pump(Duration.zero);
+    controller.release(owner, covered: true);
+    controller.activate(owner);
+    await tester.pump(Duration.zero);
+    expect(harness.adapter.requests, hasLength(2));
+    harness.adapter.requests.last.respond(200);
+    await tester.pump(Duration.zero);
+    expect(listener.read().variant, isNotNull);
+  });
+
+  testWidgets('a fresh covered source preserves the chosen rendition', (
+    tester,
+  ) async {
+    final harness = _Harness(
+      overrides: [
+        rule34VideoSessionStoreProvider.overrideWithValue(
+          _ViewerSessionStore(),
+        ),
+        rule34VideoCredentialStoreProvider.overrideWithValue(
+          _ViewerCredentials(configured: false),
+        ),
+      ],
+    );
+    final cache = Rule34VideoViewerCache();
+    addTearDown(cache.close);
+    final provider = rule34VideoViewerProvider(
+      rule34VideoViewerRequest(harness.post, harness.config, viewer: cache)!,
+    );
+    final listener = harness.container.listen(provider, (_, _) {});
+    addTearDown(listener.close);
+    final controller = harness.container.read(provider.notifier);
+    final owner = Object();
+    controller.activate(owner);
+    await tester.pump(Duration.zero);
+    harness.adapter.requests.single.respond(200);
+    await tester.pump(Duration.zero);
+    controller.selectQuality(1, revision: listener.read().revision);
+    controller.release(owner, covered: true);
+    await tester.pump(Duration.zero);
+    expect(listener.read().detail, isNull);
+    controller.activate(owner);
+    expect(listener.read().variant?.height, 720);
+    expect(harness.adapter.requests, hasLength(1));
+  });
+
   testWidgets(
     'manual rendition survives a failed refresh and receives a fresh URL',
     (tester) async {
@@ -1395,7 +2033,7 @@ void main() {
       expect(find.text('About'), findsOneWidget);
       expect(find.byType(Rule34VideoMemberAvatar), findsOneWidget);
       await tester.pump(Duration.zero);
-      expect(memberLookups, [10]);
+      expect(memberLookups, isEmpty);
       expect(find.text('First line.\nSecond line.'), findsOneWidget);
       expect(harness.container.read(other).presentation, isNull);
 
@@ -1479,6 +2117,146 @@ void main() {
       expect(harness.adapter.requests, hasLength(1));
     },
   );
+
+  test(
+    'learned member URLs expire on removal, session or reader change',
+    () async {
+      final h = _Harness(
+        overrides: [
+          contentEffectiveBlacklistProvider.overrideWith(
+            (_, _) => const AsyncData(<String>{}),
+          ),
+          rule34VideoSessionStoreProvider.overrideWithValue(
+            _ViewerSessionStore(),
+          ),
+          rule34VideoCredentialStoreProvider.overrideWithValue(
+            _ViewerCredentials(configured: false),
+          ),
+        ],
+      );
+      final profile = h.config;
+      final index = rule34VideoAvatarIndexProvider(profile.id);
+      final member = rule34VideoMemberProvider((profile, 10));
+      Future<void> visit(String? avatar, {bool clear = false}) async {
+        final before = h.adapter.requests.length;
+        final subscription = h.container.listen(member, (_, _) {});
+        final result = h.container.read(member.future);
+        for (var i = 0; i < 10 && h.adapter.requests.length == before; i++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        expect(h.adapter.requests, hasLength(before + 1));
+        expect(h.adapter.requests.last.uri.path, '/members/10/');
+        if (clear) {
+          await h.container
+              .read(rule34VideoSessionProvider(profile.id).notifier)
+              .clear();
+        }
+        h.adapter.requests.last.respond(
+          200,
+          markup:
+              '''
+        <section class="ma-hero" data-rdp-hero data-user-id="10">
+          <h1 id="rdp-name">Studio</h1>
+          <span class="ma-av"><img src="/contents/avatars/$avatar"></span>
+        </section>''',
+        );
+        await result;
+        subscription.close();
+        h.container.invalidate(member);
+      }
+
+      await visit('a.png');
+      expect(h.container.read(index)[10]?.path, '/contents/avatars/a.png');
+      expect(h.container.read(index)[11], isNull);
+      expect(
+        h.container.read(
+          rule34VideoAvatarIndexProvider(
+            '52883565-b1b5-4650-b340-3bd316aa4693',
+          ),
+        ),
+        isEmpty,
+      );
+      await visit('b.png');
+      expect(h.container.read(index)[10]?.path, '/contents/avatars/b.png');
+      await visit(null);
+      expect(h.container.read(index), isEmpty);
+      await visit('c.png');
+      await visit('stale.png', clear: true);
+      expect(h.container.read(index), isEmpty);
+      await visit('d.png');
+      h.profiles.replace(_hideExplicit(profile));
+      expect(h.container.read(index), isEmpty);
+      h.profiles.setProfiles([]);
+      expect(h.container.read(index), isEmpty);
+    },
+  );
+
+  const cursor =
+      '  <a rel="next" href="?mode=async&amp;function=get_block&amp;block_id=custom_list_videos_related_videos&amp;from_videos=2&amp;video_id=18">Next</a>';
+  for (final empty in [true, false]) {
+    testWidgets(
+      'Related cursor requires inline items and explicit tap (empty $empty)',
+      (tester) async {
+        final harness = _Harness(
+          overrides: [
+            contentEffectiveBlacklistProvider.overrideWith(
+              (_, _) => const AsyncData(<String>{}),
+            ),
+            automaticMediaLoadingEnabledProvider.overrideWithValue(false),
+          ],
+        );
+        await tester.pumpWidget(
+          harness.app(
+            InheritedPost(
+              presentationContext: PostPresentationContext.generic(
+                harness.post,
+              ),
+              child: const CustomScrollView(
+                slivers: [Rule34VideoRelatedSection()],
+              ),
+            ),
+          ),
+        );
+        harness.container.read(harness.provider.notifier).activate(Object());
+        await tester.pump(Duration.zero);
+        final markup = _detailsMarkup.replaceFirst(
+          '</section>',
+          '$cursor</section>',
+        );
+        harness.adapter.requests.single.respond(
+          200,
+          markup:
+              _page +
+              (empty
+                  ? markup.replaceAll('data-video-card-id', 'data-ignored')
+                  : markup),
+        );
+        await tester.pumpAndSettle();
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(minutes: 2));
+        expect(harness.adapter.requests, hasLength(1));
+        final heading = find.text('Related Videos');
+        if (empty) {
+          expect(heading, findsNothing);
+          return;
+        }
+        await tester.tap(heading);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        expect(harness.adapter.requests, hasLength(2));
+        final continuation = harness.adapter.requests.last;
+        expect(continuation.uri.queryParameters['from_videos'], '2');
+        continuation.respond(200, markup: _detailsMarkup);
+        await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('First related clip'), findsOneWidget);
+        expect(harness.adapter.requests, hasLength(2));
+      },
+    );
+  }
 
   testWidgets(
     'related preview and full grid show each card title and duration',
@@ -1581,116 +2359,23 @@ void main() {
   );
 
   testWidgets(
-    'uploader previews survive covering routes and uploads keep their cursor',
+    'explicit File Details uploads keep their cursor',
     (tester) async {
-      final visibility = VisibilityDetectorController.instance;
-      final previousInterval = visibility.updateInterval;
-      visibility.updateInterval = Duration.zero;
-      addTearDown(() => visibility.updateInterval = previousInterval);
-      final scope = Rule34VideoViewerCache();
-      addTearDown(scope.close);
       final harness = _Harness(
         overrides: [
           contentEffectiveBlacklistProvider.overrideWith(
             (_, _) => const AsyncData(<String>{}),
           ),
-          rule34VideoViewerScopeProvider.overrideWithValue(scope),
+
           automaticMediaLoadingEnabledProvider.overrideWithValue(false),
         ],
       );
-      await tester.pumpWidget(
-        harness.app(
-          InheritedPost(
-            presentationContext: PostPresentationContext.generic(harness.post),
-            child: const CustomScrollView(
-              slivers: [
-                Rule34VideoCreatorPosts(name: 'Fixture uploader', member: 10),
-                SliverToBoxAdapter(
-                  child: SizedBox(key: ValueKey('after previews'), height: 1),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      final detector = tester.widget<BooruVisibilityDetector>(
-        find.byType(BooruVisibilityDetector),
-      );
-      final divider = find.byType(Divider);
-      expect(divider, findsNothing);
-      detector.controller.setVisible(true);
-      await tester.pumpAndSettle();
-      await tester.pump(Duration.zero);
-      expect(harness.adapter.requests.single.uri.path, '/members/10/');
-      harness.adapter.requests.single.respond(
-        200,
-        markup: _uploads([21, 22, 46], nextPage: 2),
-      );
-      await tester.pumpAndSettle();
-      final strip = find.byWidgetPredicate(
-        (widget) =>
-            widget is ListView && widget.scrollDirection == Axis.horizontal,
-      );
-      final cards = find.descendant(
-        of: strip,
-        matching: find.byType(ImageGridItem),
-      );
-      final viewport = tester.getRect(strip);
-      final first = tester.getRect(cards.at(0));
-      final second = tester.getRect(cards.at(1));
-      final gap = second.left - first.right;
-      expect(viewport.width, 300);
-      expect(first.left - viewport.left, gap);
-      expect(viewport.right - second.right, gap);
-      expect(find.text('Upload 46').hitTestable(), findsNothing);
-      final thumbnail = tester.getRect(
-        find.descendant(of: cards.first, matching: find.byType(BooruImage)),
-      );
-      final caption = tester.getRect(find.text('Upload 21'));
-      final header = tester.getRect(find.byType(ListTile));
-      expect(thumbnail.height, closeTo(first.width * 9 / 16, .01));
-      expect(caption.top - thumbnail.bottom, 2);
-      expect(viewport.top - header.bottom, 4);
-      expect(header.height, greaterThanOrEqualTo(48));
-      final paragraph = tester.renderObject<RenderParagraph>(
-        find.descendant(
-          of: find.text('Upload 21'),
-          matching: find.byType(RichText),
-        ),
-      );
-      expect(
-        viewport.bottom - thumbnail.bottom,
-        closeTo(paragraph.getMaxIntrinsicHeight(caption.width).ceil() + 4, .01),
-      );
-      expect(
-        tester.getTopLeft(find.byKey(const ValueKey('after previews'))).dy,
-        viewport.bottom,
-      );
-      expect(tester.getRect(divider).width, viewport.width);
-      expect(tester.getTopLeft(divider).dy, viewport.bottom);
-
-      await tester.drag(strip, const Offset(-160, 0));
-      await tester.pumpAndSettle();
-      expect(find.text('Upload 46').hitTestable(), findsOneWidget);
-      await tester.drag(strip, const Offset(160, 0));
-      await tester.pumpAndSettle();
-      final context = tester.element(find.text('Fixture uploader'));
-      final dialog = showDialog<void>(
-        context: context,
-        builder: (_) => const AlertDialog(content: Text('Cover fixture')),
-      );
-      await tester.pumpAndSettle();
-      Navigator.of(context).pop();
-      await tester.pumpAndSettle();
-      await dialog;
-      expect(find.text('Upload 21'), findsOneWidget);
-      expect(harness.adapter.requests, hasLength(1));
-
-      // The File Details uploads shortcut still opens the dedicated grid.
+      await tester.pumpWidget(harness.app(const Text('Open')));
+      final context = tester.element(find.text('Open'));
       openRule34VideoUploader(context, harness.config, 'Fixture uploader', 10);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      expect(harness.adapter.requests, hasLength(2));
+      expect(harness.adapter.requests, hasLength(1));
       expect(harness.adapter.requests.last.uri.path, '/members/10/');
       harness.adapter.requests.last.respond(
         200,
@@ -1698,22 +2383,22 @@ void main() {
       );
       for (
         var frame = 0;
-        frame < 20 && harness.adapter.requests.length < 3;
+        frame < 20 && harness.adapter.requests.length < 2;
         frame++
       ) {
         await tester.pump(const Duration(milliseconds: 16));
       }
-      expect(harness.adapter.requests, hasLength(3));
+      expect(harness.adapter.requests, hasLength(2));
       expect(
         harness.adapter.requests.last.uri.queryParameters['from_videos'],
         '2',
       );
       harness.adapter.requests.last.respond(503, markup: '');
       await tester.pumpAndSettle();
-      expect(harness.adapter.requests, hasLength(3));
+      expect(harness.adapter.requests, hasLength(2));
       await tester.tap(find.text('Retry'));
       await tester.pump(Duration.zero);
-      expect(harness.adapter.requests, hasLength(4));
+      expect(harness.adapter.requests, hasLength(3));
       expect(
         harness.adapter.requests.last.uri.queryParameters['from_videos'],
         '2',
@@ -1725,22 +2410,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Upload 22'), findsOneWidget);
       expect(find.text('Upload 23'), findsOneWidget);
-      expect(harness.adapter.requests, hasLength(4));
+      expect(harness.adapter.requests, hasLength(3));
 
       await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
       await tester.pump(const Duration(milliseconds: 350));
-      expect(harness.adapter.requests, hasLength(5));
+      expect(harness.adapter.requests, hasLength(4));
       expect(
         harness.adapter.requests.last.uri.queryParameters['from_videos'],
         '3',
       );
       harness.adapter.requests.last.respond(200, markup: _uploads([44, 45]));
       await tester.pumpAndSettle();
-      expect(harness.adapter.requests, hasLength(5));
+      expect(harness.adapter.requests, hasLength(4));
       Navigator.of(tester.element(find.byType(CustomScrollView))).pop();
       await tester.pumpAndSettle();
-      expect(find.text('Upload 21'), findsOneWidget);
-      expect(harness.adapter.requests, hasLength(5));
+      expect(find.text('Open'), findsOneWidget);
+      expect(harness.adapter.requests, hasLength(4));
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -1874,11 +2559,14 @@ void main() {
       await tester.pump(Duration.zero);
       harness.adapter.requests.single.respond(
         200,
-        markup: _page + _detailsMarkup,
+        markup:
+            _page +
+            _detailsMarkup.replaceFirst('</section>', '$cursor</section>'),
       );
       await tester.pumpAndSettle();
       final title = find.text('First related clip');
       expect(title, findsNothing);
+      expect(find.text('Related Videos'), findsNothing);
       final store = harness.container.read(blacklistSessionProvider.notifier);
       store.pause(access.key, [rule], true);
       await tester.pumpAndSettle();

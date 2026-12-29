@@ -7,6 +7,7 @@ import 'package:kurumi/material.dart';
 class RawTagChip extends StatelessWidget {
   const RawTagChip({
     required this.text,
+    this.leading,
     super.key,
     this.subtitle,
     this.onTap,
@@ -19,6 +20,7 @@ class RawTagChip extends StatelessWidget {
   });
 
   final String text;
+  final Widget? leading;
   final int maxTextLength;
   final String? subtitle;
   final VoidCallback? onTap;
@@ -41,6 +43,40 @@ class RawTagChip extends StatelessWidget {
     );
     final labelFontSize = labelStyle.fontSize ?? 14;
 
+    final label = ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: maxWidth ?? screenWidth * 0.7,
+      ),
+      child: RichText(
+        overflow: TextOverflow.ellipsis,
+        maxLines: 1,
+        strutStyle: StrutStyle(
+          fontSize: labelFontSize,
+          height: 1,
+          forceStrutHeight: true,
+        ),
+        textHeightBehavior: const TextHeightBehavior(
+          applyHeightToFirstAscent: false,
+          applyHeightToLastDescent: false,
+        ),
+        text: TextSpan(
+          text: _truncateText(text, maxTextLength),
+          style: labelStyle,
+          children: [
+            if (subtitle != null)
+              TextSpan(
+                text: '  $subtitle',
+                style: Kurumi.themeOf(context).textTheme.bodySmall?.copyWith(
+                  fontSize: 11,
+                  color: Kurumi.themeOf(context).brightness.isLight
+                      ? Colors.white.withValues(alpha: 0.85)
+                      : Colors.grey.withValues(alpha: 0.85),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
     return KurumiRawCompactChip(
       onTap: onTap,
       padding: padding,
@@ -52,40 +88,16 @@ class RawTagChip extends StatelessWidget {
             ? BorderSide(color: borderColor!)
             : BorderSide.none,
       ),
-      label: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: maxWidth ?? screenWidth * 0.7,
-        ),
-        child: RichText(
-          overflow: TextOverflow.ellipsis,
-          maxLines: 1,
-          strutStyle: StrutStyle(
-            fontSize: labelFontSize,
-            height: 1,
-            forceStrutHeight: true,
-          ),
-          textHeightBehavior: const TextHeightBehavior(
-            applyHeightToFirstAscent: false,
-            applyHeightToLastDescent: false,
-          ),
-          text: TextSpan(
-            text: _truncateText(text, maxTextLength),
-            style: labelStyle,
-            children: [
-              if (subtitle != null)
-                TextSpan(
-                  text: '  $subtitle',
-                  style: Kurumi.themeOf(context).textTheme.bodySmall?.copyWith(
-                    fontSize: 11,
-                    color: Kurumi.themeOf(context).brightness.isLight
-                        ? Colors.white.withValues(alpha: 0.85)
-                        : Colors.grey.withValues(alpha: 0.85),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
+      label: leading == null
+          ? label
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ExcludeSemantics(child: leading),
+                const SizedBox(width: 4),
+                Flexible(child: label),
+              ],
+            ),
     );
   }
 

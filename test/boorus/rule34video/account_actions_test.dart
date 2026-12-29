@@ -14,6 +14,7 @@ import 'package:boorusama/core/boorus/engine/providers.dart';
 import 'package:boorusama/core/configs/config/data.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
+import 'package:boorusama/core/http/client/coordination.dart';
 import 'package:boorusama/core/navigation/app_navigation_shell.dart';
 import 'package:boorusama/core/navigation/navigation_controller.dart';
 import 'package:boorusama/core/posts/details_parts/src/toolbars/customizable_post_toolbar.dart';
@@ -38,6 +39,126 @@ final _profile = BooruConfig.fromJson({
 const _path = '/video/42/fixture/';
 
 void main() {
+  testWidgets('denied automatic status waits for explicit or new session reads', (
+    tester,
+  ) async {
+    final now = tester.binding.clock.now;
+    final start = now();
+    final coordinator = ApiRequestCoordinator(
+      elapsed: () => now().difference(start),
+    );
+    addTearDown(coordinator.dispose);
+    final store = _SessionStore(_testSession());
+    final second = Completer<ResponseBody>();
+    ResponseBody denied() {
+      final body = StreamController<Uint8List>(onCancel: Future<void>.value);
+      unawaited(body.close());
+      return ResponseBody(body.stream, 403);
+    }
+
+    var recover = false;
+    final adapter = _Adapter((options, _) {
+      if (recover) {
+        final response = _accountVideo(
+          favorite: true,
+          id: int.parse(options.uri.pathSegments[1]),
+        );
+        final body = StreamController<Uint8List>(onCancel: Future<void>.value);
+        unawaited(response.stream.pipe(body));
+        return ResponseBody(body.stream, 200, headers: response.headers);
+      }
+      if (options.uri.path == '/video/43/fixture/') return second.future;
+      return denied();
+    });
+    final container = ProviderContainer(
+      overrides: [
+        booruConfigProvider.overrideWith(
+          () => BooruConfigNotifier(initialConfigs: [_profile]),
+        ),
+        rule34VideoCredentialStoreProvider.overrideWithValue(
+          const _SavedCredentials(),
+        ),
+        rule34VideoSessionStoreProvider.overrideWithValue(store),
+        rule34VideoAccountClientProvider.overrideWith((ref, id) {
+          final session = ref.watch(rule34VideoSessionProvider(id)).asData?.value;
+          if (session == null) return null;
+          final dio = Dio()
+            ..httpClientAdapter = createRule34VideoAccountHttpAdapter(
+              adapter,
+              cookies: session.cookies,
+              current: () => identical(store.session, session),
+            );
+          coordinateApiDio(dio, coordinator);
+          ref.onDispose(dio.close);
+          return Rule34VideoAccountClient(dio);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final sessionProvider = rule34VideoSessionProvider(_profile.id);
+    await container.read(sessionProvider.future);
+    _Harness open(int id) {
+      final provider = rule34VideoActionsProvider(
+        Rule34VideoActionTarget(
+          profile: _profile,
+          generation: store.session!.generation,
+          postId: id,
+          path: '/video/$id/fixture/',
+          viewer: Object(),
+        ),
+      );
+      container.listen(provider, (_, _) {});
+      return _Harness(container, provider);
+    }
+
+    const gap = Duration(seconds: 2);
+    final first = open(42);
+    await tester.pump(Duration.zero);
+    expect(first.current.confirmed, isNull);
+    expect(adapter.requests, hasLength(1));
+    first.controller.suspend();
+    unawaited(first.controller.resume(canStart: () => true));
+    await tester.pump(Duration.zero);
+    await tester.pump(gap);
+    await tester.pump(Duration.zero);
+    final revisit = open(42);
+    await tester.pump(gap);
+    expect(adapter.requests, hasLength(1));
+    expect(first.current.reading, isFalse);
+    open(43);
+    await tester.pump(Duration.zero);
+    expect(adapter.requests.last.uri.path, '/video/43/fixture/');
+    open(44);
+    await tester.pump(Duration.zero);
+    final key = ApiQuotaKey.fromUri(rule34VideoSite);
+    expect(coordinator.snapshot(key).queued, 1);
+    second.complete(denied());
+    await tester.pump(gap);
+    open(45);
+    await tester.pump(gap);
+    expect(coordinator.snapshot(key).queued, 0);
+    expect(adapter.requests, hasLength(2));
+    recover = true;
+    Rule34VideoActionResult? result;
+    unawaited(revisit.controller.refresh().then((value) => result = value));
+    await tester.pump(Duration.zero);
+    expect(adapter.requests, hasLength(3));
+    expect(result?.outcome, Rule34VideoActionOutcome.success);
+    expect(revisit.current.favorite, isTrue);
+    await tester.pump(const Duration(minutes: 1));
+    open(43);
+    await tester.pump(gap);
+    expect(adapter.requests, hasLength(3));
+    store.session = _testSession();
+    container.invalidate(sessionProvider);
+    await container.read(sessionProvider.future);
+    final replacement = open(43);
+    await tester.pump(Duration.zero);
+    expect(replacement.current.favorite, isTrue);
+    expect(adapter.requests, hasLength(4));
+    expect(adapter.requests.last.uri.path, '/video/43/fixture/');
+  });
+
   testWidgets(
     'Favorites honors a saved Hide Explicit edit without an account read',
     (tester) async {
@@ -743,6 +864,7 @@ ResponseBody _security() => _json(
 
 ResponseBody _accountVideo({
   required bool? favorite,
+  int id = 42,
   Rule34VideoVote? vote = Rule34VideoVote.none,
 }) => ResponseBody.fromString(
   '''
@@ -754,7 +876,7 @@ ResponseBody _accountVideo({
   <a class="button_rate rate-like ${vote == Rule34VideoVote.up ? 'voted' : ''}" data-video-id="42" data-vote="5">Like</a>
   ${vote == null ? '' : '<a class="button_rate rate-dislike ${vote == Rule34VideoVote.down ? 'voted' : ''}" data-video-id="42" data-vote="0">Dislike</a>'}
 </div>
-''',
+'''.replaceAll('42', '$id'),
   200,
   headers: {
     Headers.contentTypeHeader: ['text/html'],

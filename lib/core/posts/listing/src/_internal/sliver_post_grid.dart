@@ -77,6 +77,15 @@ class SliverPostGrid<T extends Post> extends StatelessWidget {
 
             return SliverToBoxAdapter(
               child: switch (error) {
+                BlacklistVerificationError() => _CompactListingError(
+                  message: context.t.blacklisted_tags.verification_failed,
+                  retry: () {
+                    // A second tap can arrive before the checking frame.
+                    if (identical(postController.errors.value, error)) {
+                      _onErrorRetry();
+                    }
+                  },
+                ),
                 final AppError e
                     when compactErrors &&
                         (e.type == AppErrorType.loadDataFromServerFailed ||

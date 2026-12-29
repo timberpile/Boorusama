@@ -265,12 +265,13 @@ final class Rule34VideoQuery {
     String query,
     Rule34VideoNameLookup lookup,
   ) async {
+    final resolved = <(Rule34VideoTermKind, String), int>{};
     final output = StringBuffer();
     var start = 0;
     for (final match in _tokens.allMatches(query)) {
       final term = Rule34VideoSearchTerm.parse(match[0]!);
       if (term == null || term.id != null) continue;
-      final id = await _resolve(term, lookup);
+      final id = await _resolve(term, lookup, resolved);
       output.write(query.substring(start, match.start));
       if (term.excluded) output.write('-');
       output.write(
@@ -287,6 +288,7 @@ final class Rule34VideoQuery {
     required Rule34VideoNameLookup lookup,
     bool subscriptions = false,
   }) async {
+    final resolved = <(Rule34VideoTermKind, String), int>{};
     final text = <String>[];
     final include = <Rule34VideoTermKind, Set<int>>{};
     final exclude = <Rule34VideoTermKind, Set<int>>{};
@@ -317,7 +319,7 @@ final class Rule34VideoQuery {
           }
           continue;
         }
-        final id = term.id ?? await _resolve(term, lookup);
+        final id = term.id ?? await _resolve(term, lookup, resolved);
         final wireKind = term.kind == Rule34VideoTermKind.character
             ? Rule34VideoTermKind.tag
             : term.kind;
@@ -383,18 +385,21 @@ final class Rule34VideoQuery {
   static Future<int> _resolve(
     Rule34VideoSearchTerm term,
     Rule34VideoNameLookup lookup,
+    Map<(Rule34VideoTermKind, String), int> resolved,
   ) async {
     final name = term.displayName?.trim();
     if (name == null || name.isEmpty) {
       throw const Rule34VideoQueryException(Rule34VideoQueryProblem.unresolved);
     }
+    final key = (term.kind, name);
+    if (resolved[key] case final id?) return id;
     final ids = {
       for (final suggestion in await lookup(term.kind, name))
         if (suggestion.kind == term.kind &&
             suggestion.name.toLowerCase() == name.toLowerCase())
           suggestion.id,
     };
-    if (ids.length == 1) return ids.single;
+    if (ids.length == 1) return resolved[key] = ids.single;
     throw Rule34VideoQueryException(
       ids.isEmpty
           ? Rule34VideoQueryProblem.unresolved

@@ -60,7 +60,11 @@ class DanbooruTagListNotifier
     state = state.add(postId, post);
   }
 
-  void removeTags(List<int> postIds) {
-    state = state.removeWhere((key, value) => postIds.contains(key));
+  void removeTags(List<int> postIds, {IMap<int, Post>? unchangedSince}) {
+    state = state.removeWhere(
+      (key, value) =>
+          postIds.contains(key) &&
+          (unchangedSince == null || identical(unchangedSince[key], value)),
+    );
   }
 }

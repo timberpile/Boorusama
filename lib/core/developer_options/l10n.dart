@@ -10,6 +10,8 @@ class DeveloperOptionsL10n {
 
   String get title => 'Developer options';
 
+  String get rule34VideoRequestCounter => 'Rule34Video request counter';
+
   String get blockAutomaticMedia => 'Block automatic media loading';
 
   String get blockAutomaticMediaDescription =>

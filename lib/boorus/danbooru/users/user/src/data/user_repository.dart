@@ -33,9 +33,20 @@ class DanbooruUserRepository implements UserRepository<DanbooruUser> {
   Future<DanbooruUser> getUserById(int id) =>
       client.getUserById(id: id).then(userDtoToUser);
 
-  Future<UserSelf?> getUserSelfById(int id) => client
-      .getUserSelfById(id: id)
-      .then((d) => userDtoToUserSelf(d, defaultBlacklistedTags));
+  Future<UserSelf?> getUserSelfById(int id) async {
+    final UserSelfDto dto;
+    try {
+      dto = await client.getUserSelfById(id: id);
+      // The client decodes untrusted JSON with dynamic map/field casts.
+      // ignore: avoid_catching_errors
+    } on TypeError {
+      return null;
+    } on FormatException {
+      return null;
+    }
+    if (dto.id != id || id <= 0) return null;
+    return userDtoToUserSelf(dto, defaultBlacklistedTags);
+  }
 
   @override
   UserByNameFetcher<DanbooruUser>? get getUserByName => null;

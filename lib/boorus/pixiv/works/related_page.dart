@@ -6,6 +6,7 @@ import 'package:kurumi/material.dart';
 import '../../../core/configs/config/types.dart';
 import '../../../core/content/content_access_provider.dart';
 import '../../../core/posts/listing/types.dart';
+import '../../../foundation/loggers.dart';
 import '../client_provider.dart';
 import 'related_source.dart';
 import 'work_listing.dart';
@@ -71,6 +72,15 @@ class _PixivRelatedTimelinePageState
         queryIdentity: widget.args.query,
         pageMode: PageMode.infinite,
         fetchPage: _session.fetch,
+        onPageError: (error, stack) => ref
+            .read(loggerProvider)
+            .handledError(
+              'Pixiv',
+              'load_related_works',
+              error: error,
+              stackTrace: stack,
+              outcome: 'retry_available',
+            ),
         sliverHeaders: [KurumiSliverAppBar(title: Text(title))],
       ),
     );

@@ -15,6 +15,7 @@ import '../../../../boorus/engine/providers.dart';
 import '../../../../configs/config/types.dart';
 import '../../../../configs/network/providers.dart';
 import '../../../../ddos/handler/providers.dart';
+import '../../../../developer_options/providers.dart';
 import '../coordination/api_request_coordinator.dart';
 import '../coordination/api_auth_refresh_registry.dart';
 import '../types/dio_options.dart';
@@ -28,6 +29,17 @@ final apiAuthRefreshRegistryProvider = Provider<ApiAuthRefreshRegistry>(
 
 final apiRequestCoordinatorProvider = Provider<ApiRequestCoordinator>((ref) {
   final coordinator = ApiRequestCoordinator();
+  // Attach before the first dispatch, even if Android has not mounted the UI.
+  if (ref.watch(rule34VideoHudAvailableProvider)) {
+    ref.listen(rule34VideoRequestCountProvider.select((n) => n != null), (
+      _,
+      enabled,
+    ) {
+      coordinator.onVideoDataDispatch = enabled
+          ? ref.read(rule34VideoRequestCountProvider.notifier).recordDispatch
+          : null;
+    }, fireImmediately: true);
+  }
   ref.onDispose(coordinator.dispose);
   return coordinator;
 });

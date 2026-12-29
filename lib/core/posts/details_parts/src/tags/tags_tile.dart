@@ -105,6 +105,7 @@ class TagsTile extends StatelessWidget {
     this.padding,
     this.onTagTap,
     this.blacklistValue,
+    this.tagLeadingBuilder,
   });
 
   final Post post;
@@ -117,6 +118,7 @@ class TagsTile extends StatelessWidget {
   final BooruConfigAuth auth;
   final void Function(Tag tag)? onTagTap;
   final String Function(Tag tag)? blacklistValue;
+  final Widget? Function(Tag tag)? tagLeadingBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -148,6 +150,7 @@ class TagsTile extends StatelessWidget {
                     ? () => onTagTap?.call(tag)
                     : () => goToSearchPage(ref, tag: tag.rawName),
                 color: tagColorBuilder?.call(tag),
+                leading: tagLeadingBuilder?.call(tag),
               ),
             ),
           ),

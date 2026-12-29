@@ -103,71 +103,123 @@ Rule34VideoPage parseRule34VideoFavorites(
 }
 
 Rule34VideoAccountVideoState parseRule34VideoAccountVideoState(
-  String markup,
+  Document document,
   int id, {
   String? expectedAccountId,
 }) {
-  final document = parse(markup);
   _requireIdentity(document, expectedAccountId);
   final canonical = _sameSite(
-    document.querySelector('link[rel="canonical"]')?.attributes['href'],
+    document
+        .querySelectorAll('link[rel="canonical"]')
+        .singleOrNull
+        ?.attributes['href'],
   );
   if (canonical == null ||
       canonical.hasQuery ||
       rule34VideoIdFromPath(canonical.path) != id) {
     throw const FormatException('Rule34Video account video identity mismatch');
   }
-  final add = document.querySelector(
-    '.vp-actions a.button_fav[data-video-id="$id"][data-fav-type="0"][href="#add_to_fav"]',
-  );
-  final remove = document.querySelector(
-    '.vp-actions a.delete.button_fav[data-video-id="$id"][data-fav-type="0"][href="#delete"]',
-  );
-  final addVisible = add != null && _visibleAction(add);
-  final removeVisible = remove != null && _visibleAction(remove);
-  final favorite = add == null || remove == null || addVisible == removeVisible
-      ? null
-      : removeVisible;
-
-  final like = document.querySelector(
-    'a.button_rate.rate-like[data-video-id="$id"][data-vote="5"]',
-  );
-  final dislike = document.querySelector(
-    'a.button_rate.rate-dislike[data-video-id="$id"][data-vote="0"]',
-  );
-  final vote = _videoVote(like, dislike);
+  final actions = document.querySelectorAll('.vp-actions').singleOrNull;
   return Rule34VideoAccountVideoState(
     detailPath: canonical.path,
-    favorite: favorite,
-    vote: vote,
+    favorite: actions == null ? null : _favorite(actions, id),
+    vote: actions == null ? null : _videoVote(actions, id),
   );
 }
+
+// Only the paired video actions establish state. Sticky buttons, translated
+// captions and totals elsewhere on the page are not account signals.
+bool? _favorite(Element actions, int id) {
+  final controls = actions.querySelectorAll('a.button_fav');
+  if (controls.length != 2 ||
+      controls.any(
+        (e) =>
+            e.attributes['data-video-id'] != '$id' ||
+            e.attributes['data-fav-type'] != '0' ||
+            !_enabledAction(e),
+      )) {
+    return null;
+  }
+  final add = controls
+      .where(
+        (e) =>
+            e.attributes['href'] == '#add_to_fav' &&
+            !e.classes.contains('delete'),
+      )
+      .singleOrNull;
+  final remove = controls
+      .where(
+        (e) =>
+            e.attributes['href'] == '#delete' && e.classes.contains('delete'),
+      )
+      .singleOrNull;
+  if (add == null ||
+      remove == null ||
+      (add.attributes['aria-pressed'] ?? 'false') != 'false' ||
+      (remove.attributes['aria-pressed'] ?? 'true') != 'true') {
+    return null;
+  }
+  final selected = _visibleAction(remove);
+  return selected == _visibleAction(add) ? null : selected;
+}
+
+final _hiddenStyle = RegExp(
+  r'(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)',
+  caseSensitive: false,
+);
 
 bool _visibleAction(Element element) {
   for (Element? node = element; node != null; node = node.parent) {
     if (node.classes.contains('hidden') ||
-        node.attributes.containsKey('hidden')) {
+        node.attributes.containsKey('hidden') ||
+        node.attributes['aria-hidden'] == 'true' ||
+        _hiddenStyle.hasMatch(node.attributes['style'] ?? '')) {
       return false;
     }
-    if (node.classes.contains('vp-actions')) return true;
   }
-  return false;
+  return true;
 }
 
-Rule34VideoVote? _videoVote(Element? like, Element? dislike) {
-  if (like == null || dislike == null) return null;
-  final up = like.classes.contains('voted');
-  final down = dislike.classes.contains('voted');
-  if (up != down) return up ? Rule34VideoVote.up : Rule34VideoVote.down;
-  if (up ||
-      [like, dislike].any(
-        (control) =>
-            control.classes.contains('disabled') ||
-            control.attributes['data-fancybox'] == 'ajax',
+bool _enabledAction(Element element) {
+  for (Element? node = element; node != null; node = node.parent) {
+    if (node.classes.contains('disabled') ||
+        node.attributes.containsKey('disabled') ||
+        node.attributes['aria-disabled'] == 'true' ||
+        node.attributes['data-fancybox'] == 'ajax' ||
+        node.attributes['href']?.contains('/login/') == true) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Rule34VideoVote? _videoVote(Element actions, int id) {
+  final controls = actions.querySelectorAll('a.button_rate');
+  if (controls.length != 2 ||
+      controls.any(
+        (e) =>
+            e.attributes['data-video-id'] != '$id' ||
+            !_enabledAction(e) ||
+            !_visibleAction(e),
       )) {
     return null;
   }
-  return Rule34VideoVote.none;
+  final like = controls
+      .where((e) => e.classes.contains('rate-like'))
+      .singleOrNull;
+  final dislike = controls
+      .where((e) => e.classes.contains('rate-dislike'))
+      .singleOrNull;
+  if (like == null ||
+      dislike == null ||
+      like.attributes['data-vote'] != '5' ||
+      dislike.attributes['data-vote'] != '0') {
+    return null;
+  }
+  final up = like.classes.contains('voted');
+  final down = dislike.classes.contains('voted');
+  if (up != down) return up ? Rule34VideoVote.up : Rule34VideoVote.down;
+  return up ? null : Rule34VideoVote.none;
 }
 
 Uri? _sameSite(String? raw) {

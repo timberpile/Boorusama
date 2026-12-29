@@ -8,13 +8,13 @@ import 'package:i18n/i18n.dart';
 import 'package:intl/intl.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
-import 'package:sliver_tools/sliver_tools.dart';
 
 import '../../../core/configs/config/providers.dart';
 import '../../../core/configs/config/types.dart';
+import '../../../core/content/content_access_provider.dart';
+import '../../../core/content/content_media_access.dart';
 import '../../../core/posts/details/types.dart';
 import '../../../core/posts/details_parts/widgets.dart';
-import '../search/query.dart';
 import '../../../core/posts/post/types.dart';
 import '../../../core/search/search/routes.dart';
 import '../../../core/search/selected_tags/types.dart';
@@ -22,8 +22,10 @@ import '../../../core/tags/categories/types.dart';
 import '../../../core/tags/tag/types.dart';
 import '../../../core/widgets/date_tooltip.dart';
 import '../../../core/widgets/time_pulse.dart';
-import '../../../core/widgets/booru_visibility_detector.dart';
+import '../account/collections_page.dart';
+import '../account/member_avatars.dart';
 import '../account/member_page.dart';
+import '../search/query.dart';
 import '../posts.dart';
 import 'providers.dart';
 import 'related.dart';
@@ -53,22 +55,21 @@ class Rule34VideoTagsTile extends ConsumerWidget {
       );
     }
 
+    final images = <String, Uri>{};
     TagGroupItem? group(
       Rule34VideoTermKind kind,
       String label,
       TagCategory category,
     ) {
-      final items = [
-        for (final tag in tags)
-          if (tag.kind == kind)
-            Tag.noCount(
-              name: tag.id == null
-                  ? jsonEncode(tag.name)
-                  : '${kind.name}:#${tag.id}=${jsonEncode(tag.name)}',
-              label: tag.name,
-              category: category,
-            ),
-      ];
+      final items = <Tag>[];
+      for (final tag in tags) {
+        if (tag.kind != kind) continue;
+        final name = tag.id == null
+            ? jsonEncode(tag.name)
+            : '${kind.name}:#${tag.id}=${jsonEncode(tag.name)}';
+        if (tag.image case final image?) images[name] = image;
+        items.add(Tag.noCount(name: name, label: tag.name, category: category));
+      }
       return items.isEmpty
           ? null
           : TagGroupItem(
@@ -106,6 +107,19 @@ class Rule34VideoTagsTile extends ConsumerWidget {
             TagCategory.artist(),
           ),
         ],
+        tagLeadingBuilder: (tag) => switch (images[tag.name]) {
+          final image? => ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: SizedBox.square(
+              dimension: 24,
+              child: Rule34VideoCollectionImage(
+                image,
+                fallback: const SizedBox.shrink(),
+              ),
+            ),
+          ),
+          null => null,
+        },
         blacklistValue: (tag) =>
             normalizeRule34VideoTag(tag.label ?? tag.rawName),
         onTagTap: (tag) => goToSearchPage(
@@ -245,49 +259,6 @@ String _artistToken(Rule34VideoDetailTag artist) => switch (artist.id) {
   null => 'artist:${jsonEncode(artist.name)}',
 };
 
-class Rule34VideoArtistPostsSection extends ConsumerWidget {
-  const Rule34VideoArtistPostsSection({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final post = InheritedPost.of<Post>(context);
-    final tags = _watchPresentation(ref, post, ref.watchConfig)?.groupedTags;
-    final artists = <String, String>{};
-    for (final tag in tags ?? const <Rule34VideoDetailTag>[]) {
-      if (tag.kind != Rule34VideoTermKind.artist) continue;
-      artists[_artistToken(tag)] = tag.name;
-    }
-    return MultiSliver(
-      children: [
-        for (final artist in artists.entries)
-          Rule34VideoCreatorPosts(
-            key: ValueKey(artist.key),
-            name: artist.value,
-            artist: artist.key,
-          ),
-      ],
-    );
-  }
-}
-
-class Rule34VideoUploaderSection extends ConsumerWidget {
-  const Rule34VideoUploaderSection({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final post = InheritedPost.of<Post>(context);
-    final metadata = _watchPresentation(ref, post, ref.watchConfig)?.metadata;
-    return switch ((metadata?.uploaderId, metadata?.uploader)) {
-      (final id?, final name?) => Rule34VideoCreatorPosts(
-        key: ValueKey(id),
-        member: id,
-        name: name,
-      ),
-      _ => const SliverToBoxAdapter(),
-    };
-  }
-}
-
 class Rule34VideoStats extends ConsumerWidget {
   const Rule34VideoStats({super.key});
 
@@ -346,6 +317,7 @@ class Rule34VideoStats extends ConsumerWidget {
                           ref.watchConfig.id,
                         )),
                         id: metadata.uploaderId,
+                        image: metadata.uploaderAvatar,
                         name: uploader,
                       ),
                     ],
@@ -364,60 +336,47 @@ class Rule34VideoStats extends ConsumerWidget {
   }
 }
 
-class _AboutUploader extends ConsumerStatefulWidget {
-  const _AboutUploader({required this.id, required this.name, super.key});
+class _AboutUploader extends ConsumerWidget {
+  const _AboutUploader({
+    required this.id,
+    required this.name,
+    required this.image,
+    super.key,
+  });
+  final Uri? image;
   final int? id;
   final String name;
 
   @override
-  ConsumerState<_AboutUploader> createState() => _AboutUploaderState();
-}
-
-class _AboutUploaderState extends ConsumerState<_AboutUploader> {
-  final _visibility = VisibilityController();
-
-  @override
-  void dispose() {
-    _visibility.dispose();
-    super.dispose();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final config = ref.watchConfig;
+    final member = id;
+    final access =
+        ref.watch(currentContentAccessKeyProvider) ??
+        ref.watch(contentProfileAccessProvider(config.id))?.key;
+    final current =
+        access != null &&
+        access.profileId == config.id &&
+        ref.watch(contentAccessContextProvider(access))?.config?.auth ==
+            config.auth;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Rule34VideoMemberAvatar(
+        name: name,
+        image: member == null || !current
+            ? null
+            : image ??
+                  ref.watch(
+                    rule34VideoAvatarIndexProvider(config.id)
+                        .select((index) => index[member]),
+                  ),
+      ),
+      title: Text(name),
+      onTap: member == null
+          ? null
+          : () => openRule34VideoMember(context, config, member, name),
+    );
   }
-
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      SizedBox(
-        width: double.infinity,
-        child: BooruVisibilityDetector(
-          controller: _visibility,
-          childKey: ObjectKey(this),
-        ),
-      ),
-      ListenableBuilder(
-        listenable: _visibility,
-        builder: (context, _) => Consumer(
-          builder: (context, ref, _) {
-            final config = ref.watchConfig;
-            final id = widget.id;
-            final member = id != null && _visibility.isVisible
-                ? ref.watch(rule34VideoMemberProvider((config, id))).valueOrNull
-                : null;
-            return ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Rule34VideoMemberAvatar(
-                name: widget.name,
-                image: member?.avatar,
-              ),
-              title: Text(widget.name),
-              onTap: id == null
-                  ? null
-                  : () =>
-                        openRule34VideoMember(context, config, id, widget.name),
-            );
-          },
-        ),
-      ),
-    ],
-  );
 }
 
 class _VideoFact extends StatelessWidget {

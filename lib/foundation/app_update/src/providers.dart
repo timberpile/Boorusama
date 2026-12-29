@@ -21,6 +21,7 @@ final githubApkDownloaderProvider = Provider<GitHubApkDownloader>(
 
 final updateChecksSupportedProvider = Provider<bool>((ref) {
   if (ref.watch(isDevEnvironmentProvider) || isWeb()) return false;
+  if (ref.watch(currentEnvironmentProvider) == 'preview') return false;
 
   return switch (_kReleaseChannel) {
     _kReleaseChannelPlay => isAndroid(),

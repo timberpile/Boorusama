@@ -118,8 +118,80 @@ const _accountHeaders = {
   'x-playlist-csrf',
 };
 
-final class _Rule34VideoAccountHttpAdapter implements HttpClientAdapter {
-  const _Rule34VideoAccountHttpAdapter(
+// Remember video denials across route disposal, not across sign-ins.
+final _deniedVideos = Expando<Set<int>>();
+final _statusDenial = Expando<void Function()>();
+
+// Grant passive access only to the scoped viewer read, never to an arbitrary
+// account request issued with a preload priority.
+final _viewerReads = Expando<({int id, void Function() deny})>();
+
+Future<({Rule34VideoDetail detail, Rule34VideoAccountVideoState status})>
+readRule34VideoViewerDetail(
+  Rule34VideoAccountClient client,
+  Rule34VideoSession session, {
+  required int id,
+  required String path,
+  required ApiRequestContext context,
+  required bool retry,
+}) async {
+  final denied = _deniedVideos[session] ??= <int>{};
+  if (!retry && denied.contains(id)) {
+    throw const Rule34VideoViewerDenied();
+  }
+  _viewerReads[context] = (id: id, deny: () => denied.add(id));
+  try {
+    final result = await runWithApiRequestContext(
+      context,
+      () =>
+          client.viewerDetail(id, path: path, cancelToken: context.cancelToken),
+    );
+    if (retry && (context.canStart?.call() ?? false)) denied.remove(id);
+    return result;
+  } finally {
+    _viewerReads[context] = null;
+  }
+}
+
+final class Rule34VideoViewerDenied implements Exception {
+  const Rule34VideoViewerDenied();
+}
+
+Future<Rule34VideoAccountVideoState?> readRule34VideoStatus(
+  Rule34VideoAccountClient client,
+  Rule34VideoSession session, {
+  required int id,
+  required String path,
+  required CancelToken token,
+  required bool Function() automatic,
+  required bool Function() current,
+}) async {
+  final denied = _deniedVideos[session] ??= <int>{};
+  if (automatic() && denied.contains(id)) return null;
+  final context = ApiRequestContext(
+    requestClassResolver: () =>
+        automatic() ? ApiRequestClass.automatic : ApiRequestClass.userInitiated,
+    replaySafety: ApiReplaySafety.safeRead,
+    cancelToken: token,
+    canStart: () => current() && (!automatic() || !denied.contains(id)),
+    allowCooldownRetry: false,
+  );
+  _statusDenial[context] = () => denied.add(id);
+  try {
+    final result = await runWithApiRequestContext(
+      context,
+      () => client.videoState(id, path: path, cancelToken: token),
+    );
+    if (!automatic() && current()) denied.remove(id);
+    return result;
+  } on DioException catch (error) {
+    if (error.response?.statusCode == 403) denied.add(id);
+    rethrow;
+  }
+}
+
+final class _Rule34VideoAccountHttpAdapter with DiscardedResponseAccounting {
+  _Rule34VideoAccountHttpAdapter(
     this._delegate,
     this._readCookies,
     this._current,
@@ -158,8 +230,25 @@ final class _Rule34VideoAccountHttpAdapter implements HttpClientAdapter {
         .where((entry) => entry.key.toLowerCase() == 'x-playlist-csrf')
         .singleOrNull
         ?.value;
+    final viewer = _viewerReads[context];
+    if (viewer != null &&
+        (route != Rule34VideoAccountRequest.videoState ||
+            rule34VideoIdFromPath(uri.path) != viewer.id ||
+            (context.requestClass != ApiRequestClass.preload &&
+                context.requestClass != ApiRequestClass.interactive) ||
+            context.cancelToken == null ||
+            !identical(context.cancelToken, options.cancelToken) ||
+            context.canStart?.call() != true)) {
+      throw _cancelled(options);
+    }
+    final statusDenied = _statusDenial[context];
+    // videoState can also verify an ambiguous account identity at the root.
+    final statusRead =
+        statusDenied != null &&
+        (route == Rule34VideoAccountRequest.videoState ||
+            route == Rule34VideoAccountRequest.identity);
     if (route == null ||
-        context.isPassive ||
+        (context.isPassive && !statusRead && viewer == null) ||
         options.extra[apiMediaRequestKey] == true ||
         (!form && requestStream != null) ||
         (form &&
@@ -201,6 +290,7 @@ final class _Rule34VideoAccountHttpAdapter implements HttpClientAdapter {
     );
     final ResponseBody response;
     try {
+      recordGuardedDispatch(options);
       response = await _delegate.fetch(scoped, stream, cancelFuture);
     } on DioException catch (error) {
       throw DioException(
@@ -209,7 +299,13 @@ final class _Rule34VideoAccountHttpAdapter implements HttpClientAdapter {
         message: 'Rule34Video account transport failed',
       );
     }
+    // Mark denial before the permit can pass to another queued viewer.
+    if (response.statusCode == 403) {
+      statusDenied?.call();
+      viewer?.deny();
+    }
     if (!_current() || (options.cancelToken?.isCancelled ?? false)) {
+      recordDiscardedResponse(options, response);
       await response.stream.listen(null).cancel();
       throw _cancelled(options);
     }

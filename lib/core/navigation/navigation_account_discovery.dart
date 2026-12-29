@@ -26,7 +26,12 @@ class _NavigationAccountDiscoveryState
       final auth = ref.watchConfigAuth;
       if (ref.watch(booruLoginDetailsProvider(auth)).hasLogin()) {
         final data = switch (auth.booruType) {
-          BooruType.danbooru => ref.watch(danbooruCurrentUserProvider(auth)),
+          // The catalog uses only the UID. Re-invalidating it on every retry
+          // loading state races a simultaneous retained-profile switch.
+          BooruType.danbooru => (
+            auth,
+            ref.watch(danbooruCurrentUserProvider(auth)).valueOrNull?.id,
+          ),
           BooruType.shimmie2 => ref.watch(shimmie2CanFavoriteProvider(auth)),
           _ => null,
         };

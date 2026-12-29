@@ -116,6 +116,14 @@ void main() {
         throwsA(isA<DioException>()),
       );
       await expectLater(
+        runWithApiRequestContext(
+          const ApiRequestContext(requestClass: ApiRequestClass.automatic),
+          () => Rule34VideoAccountClient(dio).videoState(41),
+        ),
+        throwsA(isA<DioException>()),
+      );
+      expect(delegate.requests, isEmpty);
+      await expectLater(
         dio.postUri<String>(
           rule34VideoSite.resolve('/videos/41/study/?mode=async&format=json'),
           data: const {'action': 'rate', 'video_id': '42', 'vote': '5'},
@@ -126,6 +134,80 @@ void main() {
       expect(delegate.requests, isEmpty);
     },
   );
+
+  for (final revoke in [false, true]) {
+    test(
+      'signed preload rechecks its grant on redirect (revoked: $revoke)',
+      () async {
+        final token = CancelToken();
+        var allowed = true;
+        final context = ApiRequestContext(
+          requestClass: ApiRequestClass.preload,
+          cancelToken: token,
+          canStart: () => allowed,
+          allowCooldownRetry: false,
+        );
+        delegate.respond = (request) {
+          expect(ApiRequestContext.current(), same(context));
+          expect(request.cancelToken, same(token));
+          if (delegate.requests.length == 1) {
+            allowed = !revoke;
+            return ResponseBody.fromString(
+              '',
+              302,
+              headers: {
+                'location': ['/video/41/new/'],
+              },
+            );
+          }
+          return ResponseBody.fromString(
+            '''
+<link rel="canonical" href="https://rule34video.com/video/41/new/">
+<div class="hd-acct"><a class="hd-acct__who" href="/members/10/">Fixture</a></div>
+<h1>Fixture</h1>
+<script>var flashvars = {video_url: '/get_file/fake/41_360p.mp4/?mark=fixture', video_url_text: '360p'};</script>
+''',
+            200,
+            headers: {
+              'content-type': ['text/html'],
+            },
+          );
+        };
+        final client = Rule34VideoAccountClient(dio, expectedAccountId: '10');
+        final result = readRule34VideoViewerDetail(
+          client,
+          Rule34VideoSession(accountId: '10', cookies: session),
+          id: 41,
+          path: '/video/41/old/',
+          context: context,
+          retry: false,
+        );
+        if (revoke) {
+          await expectLater(result, throwsA(isA<DioException>()));
+        } else {
+          final page = await result;
+          expect(page.detail.item.id, 41);
+          expect(page.status.favorite, isNull);
+          expect(page.status.vote, isNull);
+        }
+        await expectLater(
+          runWithApiRequestContext(
+            context,
+            () => client.viewerDetail(
+              41,
+              path: '/video/41/old/',
+              cancelToken: token,
+            ),
+          ),
+          throwsA(isA<DioException>()),
+        );
+        expect(delegate.requests.map((request) => request.options.uri.path), [
+          '/video/41/old/',
+          if (!revoke) '/video/41/new/',
+        ]);
+      },
+    );
+  }
 
   test(
     'revocation rejects started and later work from the old transport',

@@ -14,6 +14,7 @@ import '../../../core/configs/config/providers.dart';
 import '../../../core/configs/config/types.dart';
 import '../../../core/configs/manage/providers.dart';
 import '../../../core/configs/manage/widgets.dart';
+import '../../../core/content/content_access_provider.dart';
 import '../../../core/content/content_media_access.dart';
 import '../../../core/http/client/coordination.dart';
 import '../../../core/navigation/destination_activity.dart';
@@ -32,6 +33,7 @@ import 'account_page.dart';
 import 'automatic_sign_in.dart';
 import 'client_provider.dart';
 import 'collections_page.dart';
+import 'member_avatars.dart';
 import 'session.dart';
 
 final rule34VideoMemberProvider = FutureProvider.autoDispose
@@ -41,6 +43,9 @@ final rule34VideoMemberProvider = FutureProvider.autoDispose
           !rule34VideoAllowsExplicit(profile.search.filter)) {
         throw const FormatException('Rule34Video member unavailable');
       }
+      final access = ref.read(contentProfileAccessProvider(profile.id))?.key;
+      final avatars = rule34VideoAvatarIndexProvider(profile.id);
+      final index = ref.read(avatars.notifier);
       final token = CancelToken();
       ref.onDispose(token.cancel);
       return runWithApiRequestContext(
@@ -54,7 +59,18 @@ final rule34VideoMemberProvider = FutureProvider.autoDispose
         () => ref
             .read(rule34VideoClientProvider(profile.auth))
             .member(id, cancelToken: token),
-      );
+      ).then((member) {
+        if (!token.isCancelled &&
+            access != null &&
+            identical(index, ref.read(avatars.notifier)) &&
+            ref.read(contentAccessContextProvider(access))?.config == profile) {
+          final updated = {...index.state}..remove(id);
+          if (member.avatar case final uri?) updated[id] = uri;
+          if (updated.length > 64) updated.remove(updated.keys.first);
+          index.state = updated;
+        }
+        return member;
+      });
     });
 
 void openRule34VideoMember(
@@ -220,17 +236,14 @@ class _MemberPageState extends ConsumerState<_Rule34VideoMemberPage>
           nameKey: selected && !wide ? _profileName : null,
           aboutExpanded: _aboutExpanded,
           onAboutTap: () => setState(() => _aboutExpanded = !_aboutExpanded),
-          actions: member.hasValue
-              ? Wrap(
-                  spacing: 8,
-                  children: [
-                    FollowTopicButton(
-                      query: rule34VideoUploaderQuery(id),
-                      compact: true,
-                    ),
-                    if (selected) _SubscribeButton(id, key: _subscription),
-                  ],
+          follow: member.hasValue
+              ? FollowTopicButton(
+                  query: rule34VideoUploaderQuery(id),
+                  compact: true,
                 )
+              : null,
+          subscribe: member.hasValue && selected
+              ? _SubscribeButton(id, key: _subscription)
               : null,
         ),
         if (member.isLoading && !member.hasValue)
@@ -413,11 +426,12 @@ class _MemberPageState extends ConsumerState<_Rule34VideoMemberPage>
   }
 }
 
-class Rule34VideoMemberAvatar extends StatelessWidget {
+class Rule34VideoMemberAvatar extends ConsumerWidget {
   const Rule34VideoMemberAvatar({
     required this.name,
     this.image,
     this.radius = 24,
+
     super.key,
   });
   final String name;
@@ -425,7 +439,7 @@ class Rule34VideoMemberAvatar extends StatelessWidget {
   final double radius;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final initials = Text(name.characters.firstOrNull?.toUpperCase() ?? '');
     return CircleAvatar(
       radius: radius,
@@ -462,14 +476,16 @@ class _MemberIdentity extends StatelessWidget {
     required this.nameKey,
     required this.aboutExpanded,
     required this.onAboutTap,
-    required this.actions,
+    required this.follow,
+    required this.subscribe,
   });
 
   final Rule34VideoMember member;
   final Key? nameKey;
   final bool aboutExpanded;
   final VoidCallback onAboutTap;
-  final Widget? actions;
+  final Widget? follow;
+  final Widget? subscribe;
 
   @override
   Widget build(BuildContext context) {
@@ -495,44 +511,70 @@ class _MemberIdentity extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Rule34VideoMemberAvatar(
-                    name: member.name,
-                    image: member.avatar,
-                    radius: 30,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          member.name,
-                          key: nameKey,
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final wrapFollow =
+                      constraints.maxWidth < 320 ||
+                      MediaQuery.textScalerOf(context).scale(14) > 20;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Rule34VideoMemberAvatar(
+                            name: member.name,
+                            image: member.avatar,
+                            radius: 30,
                           ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  member.name,
+                                  key: nameKey,
+                                  style: theme.textTheme.headlineSmall
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                ),
+                                if (subscribers != null)
+                                  Text(
+                                    context.t.rule34video.subscriber_count(
+                                      n: subscribers,
+                                      count: countFormat.format(subscribers),
+                                    ),
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (follow case final button? when !wrapFollow) ...[
+                            const SizedBox(width: 8),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: constraints.maxWidth * .42,
+                              ),
+                              child: button,
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (wrapFollow || subscribe != null)
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            if (wrapFollow && follow != null) follow!,
+                            ?subscribe,
+                          ],
                         ),
-                        if (subscribers != null)
-                          Text(
-                            context.t.rule34video.subscriber_count(
-                              n: subscribers,
-                              count: countFormat.format(subscribers),
-                            ),
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
+                    ],
+                  );
+                },
               ),
-              if (actions case final actions?) ...[
-                const SizedBox(height: 8),
-                actions,
-              ],
               if (member.about case final description?
                   when description.isNotEmpty) ...[
                 const SizedBox(height: 8),
@@ -692,7 +734,7 @@ class _SubscriptionControlState extends ConsumerState<_SubscriptionControl> {
         .state++;
     Future<bool> recover() => ref
         .read(sessionProvider.notifier)
-        .recover(expected: session, token: token);
+        .recover(expected: session, token: token, automatic: () => readOnly);
     Future<void> readState() async {
       final state = await request(
         () => client!.subscriptionState(id, cancelToken: token),

@@ -31,6 +31,7 @@ class PixivRelatedWorksSection extends ConsumerWidget {
       access: access,
       provider: pixivRelatedFirstPageProvider(query),
       title: context.t.post.detail.related_works,
+      showContinuation: true,
       listing: (page) => PixivIllustListResult(
         illusts: page.illusts,
         hasMore: page.nextCursor != null,

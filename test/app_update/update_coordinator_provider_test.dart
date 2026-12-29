@@ -28,6 +28,24 @@ class _Checker implements AppUpdateChecker {
 }
 
 void main() {
+  test('preview runs without developer options or app updates', () async {
+    final container = ProviderContainer(
+      overrides: [
+        currentEnvironmentProvider.overrideWithValue('preview'),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    expect(container.read(isDevEnvironmentProvider), isFalse);
+    expect(container.read(updateChecksSupportedProvider), isFalse);
+    expect(container.read(githubAndroidInstallationSupportedProvider), isFalse);
+    expect(container.read(shouldCheckForUpdateProvider), isFalse);
+    expect(
+      await container.read(appUpdateStatusProvider.future),
+      isA<UpdateNotAvailable>(),
+    );
+  });
+
   test(
     'coordinator persists cooldown through the injected runtime store',
     () async {

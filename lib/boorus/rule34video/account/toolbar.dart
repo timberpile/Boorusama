@@ -6,10 +6,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../core/configs/config/providers.dart';
 import '../../../core/configs/config/types.dart';
 import '../../../core/configs/manage/providers.dart';
+import '../../../core/http/client/providers.dart';
 import '../../../core/content/content_access_provider.dart';
 import '../../../core/content/content_media_access.dart';
 import '../../../core/errors/types.dart';
@@ -77,6 +79,12 @@ class _PostActions {
   bool? confirmedFavorite;
   Rule34VideoAccountVideoState? confirmedVoteState;
 
+  // A new connection or resume already reads the status. Never follow a
+  // denial from that read with another request for the same tap.
+  bool get needsStatusRefresh =>
+      connecting == null && controller?.suspended == false;
+
+  bool hasUserDemand() => writing;
   bool get writing => writingFavorite || writingVote;
   Rule34VideoActionState? get state => subscription?.read().valueOrNull;
   bool get favorite =>
@@ -143,6 +151,8 @@ class _Rule34VideoViewerAccountState
   final _posts = <Rule34VideoViewerRequest, _PostActions>{};
   Rule34VideoViewerRequest? _selected;
   String? _accountId;
+  Object? _sessionGeneration;
+  var _visibilityEpoch = Object();
   NavigationIntentScope? _intent;
   ModalRoute<dynamic>? _route;
   var _active = false;
@@ -167,6 +177,7 @@ class _Rule34VideoViewerAccountState
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) _clear();
     setState(() {});
+    _changed();
   }
 
   @override
@@ -178,6 +189,7 @@ class _Rule34VideoViewerAccountState
   }
 
   void _clear() {
+    _visibilityEpoch = Object();
     _recoveryToken?.cancel();
     _recoveryToken = null;
     _recovery = null;
@@ -256,7 +268,19 @@ class _Rule34VideoViewerAccountState
         : ref
               .watch(rule34VideoCredentialAccountProvider(profile.id))
               .valueOrNull;
-    if (_accountId != account || request == null) _clear();
+    final generation =
+        request?.viewer is Rule34VideoViewerCache && account != null
+        ? ref.watch(
+            rule34VideoSessionProvider(profile.id)
+                .select((value) => value.asData?.value?.generation),
+          )
+        : null;
+    if (_accountId != account ||
+        request == null ||
+        generation != _sessionGeneration) {
+      _clear();
+    }
+    _sessionGeneration = generation;
     _accountId = account;
     _intent = context
         .dependOnInheritedWidgetOfExactType<NavigationIntentScope>();
@@ -287,26 +311,6 @@ class _Rule34VideoViewerAccountState
         old.controller?.suspend();
         old.prepared = false;
       }
-      if (_selected case final selected?
-          when account != null &&
-              _active &&
-              (selected.access == null || viewer?.presentation != null)) {
-        final entry = _entry(profile, account, selected);
-        if (!entry.prepared) {
-          entry.prepared = true;
-          scheduleMicrotask(() {
-            if (!_canRun(entry)) {
-              entry.prepared = false;
-              return;
-            }
-            unawaited(
-              _connect(entry).then((controller) {
-                if (controller == null && !_active) entry.prepared = false;
-              }),
-            );
-          });
-        }
-      }
     }
     return _ViewerAccountScope(
       owner: this,
@@ -315,23 +319,50 @@ class _Rule34VideoViewerAccountState
     );
   }
 
+  void _prepare(Rule34VideoViewerRequest request, Object epoch) {
+    // Visibility callbacks may arrive after navigation or a reader change.
+    final account = _accountId;
+    if (!mounted ||
+        !identical(epoch, _visibilityEpoch) ||
+        !_active ||
+        !_routeAlive ||
+        _route?.isCurrent == false ||
+        account == null ||
+        request != _selected) {
+      return;
+    }
+    final entry = _entry(widget.profile, account, request);
+    if (entry.prepared || !_canRun(entry)) return;
+    entry.prepared = true;
+    unawaited(
+      _connect(entry).then((controller) {
+        if (controller == null && !_active) entry.prepared = false;
+      }),
+    );
+  }
+
   Future<Rule34VideoSession?> _getSession(_PostActions entry) async {
     final provider = rule34VideoSessionProvider(entry.profile.id);
     final loaded = await ref.read(provider.future).onError((_, _) => null);
     if (!_canRun(entry)) return null;
     if (loaded?.accountId == entry.accountId) return loaded;
+    if (entry.request.viewer is Rule34VideoViewerCache && !entry.writing) {
+      return null;
+    }
 
     final current = _recovery;
     if (current != null) return current;
-    if (!entry.writing &&
-        ref.read(rule34VideoRecoveryStatusProvider(entry.profile.id)) ==
-            Rule34VideoRecoveryStatus.failed) {
-      return null;
-    }
     final token = _recoveryToken = CancelToken();
     final pending = ref
         .read(provider.notifier)
-        .recover(expected: null, token: token)
+        .recover(
+          expected: null,
+          token: token,
+          // All posts in this viewer share the pending session.
+          automatic: () => !_posts.values.any(
+            (post) => post.connecting != null && post.writing,
+          ),
+        )
         .then(
           (ok) => ok && mounted && !token.isCancelled
               ? ref.read(provider).valueOrNull
@@ -350,7 +381,9 @@ class _Rule34VideoViewerAccountState
 
   Future<bool> _verifyContent(_PostActions entry) async {
     final request = entry.request;
-    if (request.access == null) return true;
+    if (request.access == null && request.viewer is! Rule34VideoViewerCache) {
+      return true;
+    }
     final provider = rule34VideoViewerProvider(request);
     final snapshot = ref.read(provider);
     if (snapshot.presentation != null) return true;
@@ -377,9 +410,15 @@ class _Rule34VideoViewerAccountState
     }
   }
 
-  Future<Rule34VideoActions?> _connect(_PostActions entry) =>
-      entry.connecting ??= _open(entry)
-          .whenComplete(() => entry.connecting = null);
+  Future<Rule34VideoActions?> _connect(_PostActions entry) {
+    final pending = entry.connecting ??= _open(entry)
+        .whenComplete(() => entry.connecting = null);
+    if (entry.writing) {
+      // The tap can join a queued sign-in or status read for this viewer.
+      ref.read(apiRequestCoordinatorProvider).refreshAdmissions();
+    }
+    return pending;
+  }
 
   void _watchAccess(_PostActions entry) {
     final access = entry.request.access;
@@ -422,6 +461,7 @@ class _Rule34VideoViewerAccountState
           viewer: entry.request.viewer,
           viewerRequest: entry.request,
           canStart: entry.canStart,
+          hasUserDemand: entry.hasUserDemand,
         ),
       );
       if (!identical(entry.generation, generation)) {
@@ -429,9 +469,15 @@ class _Rule34VideoViewerAccountState
         entry.generation = generation;
         entry.subscription = ref.listenManual(provider, (_, next) {
           final confirmed = next.valueOrNull?.confirmed;
-          entry.confirmedFavorite =
-              confirmed?.favorite ?? entry.confirmedFavorite;
-          if (confirmed != null) entry.confirmedVoteState = confirmed;
+          if (entry.request.viewer is Rule34VideoViewerCache) {
+            // A new signed page may no longer establish either control.
+            entry.confirmedFavorite = confirmed?.favorite;
+            entry.confirmedVoteState = confirmed;
+          } else {
+            entry.confirmedFavorite =
+                confirmed?.favorite ?? entry.confirmedFavorite;
+            if (confirmed != null) entry.confirmedVoteState = confirmed;
+          }
           _changed();
         }, fireImmediately: true);
         entry.controller = ref.read(provider.notifier);
@@ -459,11 +505,32 @@ class _Rule34VideoViewerAccountState
   Rule34VideoActionResult _unavailable(_PostActions entry) => (
     outcome:
         ref.read(rule34VideoSessionProvider(entry.profile.id)).valueOrNull ==
-            null
+                null &&
+            ref.read(rule34VideoRecoveryStatusProvider(entry.profile.id)) ==
+                Rule34VideoRecoveryStatus.failed
         ? Rule34VideoActionOutcome.sessionExpired
         : Rule34VideoActionOutcome.unavailable,
     retryAt: null,
   );
+
+  Future<void> checkFavorite(Rule34VideoViewerRequest request) async {
+    final account = _accountId;
+    if (account == null || !_canInteract(request)) return;
+    final entry = _entry(widget.profile, account, request);
+    if (entry.writingFavorite) return;
+    entry.writingFavorite = true;
+    try {
+      final controller = await _connect(entry);
+      if (!_canRun(entry) || entry.state?.favorite != null) return;
+      final result = controller == null
+          ? _unavailable(entry)
+          : await controller.refresh();
+      if (_canRun(entry)) _showFailure(entry, result, voting: false);
+    } finally {
+      entry.writingFavorite = false;
+      _retire(entry);
+    }
+  }
 
   Future<void> favorite(Rule34VideoViewerRequest request) async {
     final account = _accountId;
@@ -478,6 +545,7 @@ class _Rule34VideoViewerAccountState
       while (_canRun(entry) && entry.desiredFavorite != null) {
         final revision = entry.favoriteRevision;
         final desired = entry.desiredFavorite!;
+        final refresh = entry.needsStatusRefresh;
         final controller = await _connect(entry);
         if (!_canRun(entry)) return;
         Rule34VideoActionResult result;
@@ -485,8 +553,9 @@ class _Rule34VideoViewerAccountState
           result = _unavailable(entry);
         } else {
           final current = entry.state;
-          if (current?.pendingFavorite != null ||
-              current?.confirmed?.favorite == null) {
+          if ((refresh || request.viewer is Rule34VideoViewerCache) &&
+              (current?.pendingFavorite != null ||
+                  current?.confirmed?.favorite == null)) {
             await controller.refresh();
           }
           if (!_canRun(entry)) return;
@@ -537,6 +606,7 @@ class _Rule34VideoViewerAccountState
     entry.desiredVote = value;
     _changed();
     try {
+      final refresh = entry.needsStatusRefresh;
       final controller = await _connect(entry);
       if (!_canRun(entry)) return;
       Rule34VideoActionResult result;
@@ -545,7 +615,10 @@ class _Rule34VideoViewerAccountState
       } else if (entry.state?.pendingVote != null) {
         result = await controller.refresh();
       } else {
-        if (entry.state?.confirmed == null) await controller.refresh();
+        if ((refresh || request.viewer is Rule34VideoViewerCache) &&
+            entry.state?.confirmed == null) {
+          await controller.refresh();
+        }
         if (!_canRun(entry)) return;
         result = switch (entry.state?.confirmed?.vote) {
           Rule34VideoVote.none => await controller.setVote(value),
@@ -637,9 +710,15 @@ class Rule34VideoActionToolbar extends ConsumerWidget {
       Rule34VideoVote.none => VoteState.unvote,
     };
 
+    final scoped = request.viewer is Rule34VideoViewerCache;
+    final unknownFavorite =
+        scoped &&
+        entry?.state?.favorite == null &&
+        entry?.desiredFavorite == null;
     final pendingVote = entry?.state?.pendingVote;
     final canVote =
         owner != null &&
+        (!scoped || entry?.state?.vote != null) &&
         entry?.writingVote != true &&
         entry?.voteUnavailable != true;
     final canSubmit = canVote && vote == Rule34VideoVote.none;
@@ -677,7 +756,10 @@ class Rule34VideoActionToolbar extends ConsumerWidget {
           pinMediaActions: false,
           onStartSlideshow: PostDetailsPageViewScope.of(context).startSlideshow,
           favoriteButton: FavoritePostButton(
-            isFaved: entry?.favorite ?? false,
+            isFaved: unknownFavorite ? null : entry?.favorite ?? false,
+            checkStatus: unknownFavorite && owner != null
+                ? () => owner.checkFavorite(request)
+                : null,
             isAuthorized: true,
             isCurrent: () => owner?._canInteract(request) ?? false,
             addFavorite: favoriteAction,
@@ -697,8 +779,31 @@ class Rule34VideoActionToolbar extends ConsumerWidget {
         );
     final group = PostActionToolbarScope.maybeOf(context)
         ?.buildGroupFavoriteActions;
+    final child = group?.call(toolbar) ?? toolbar(context, const []);
+    final epoch = owner?._visibilityEpoch;
+    // The preview and full toolbars share one connection. Scoped viewers
+    // consume the selected page's controls without another status read.
+    final ready =
+        request.viewer == null && request.access == null ||
+        ref.watch(rule34VideoViewerProvider(request)).presentation != null;
     return SliverToBoxAdapter(
-      child: group?.call(toolbar) ?? toolbar(context, const []),
+      child:
+          owner != null &&
+              epoch != null &&
+              owner._routeAlive &&
+              ready &&
+              NavigationActivity.of(context) &&
+              (ModalRoute.isCurrentOf(context) ?? true)
+          ? VisibilityDetector(
+              key: ValueKey((context, request.id, epoch)),
+              onVisibilityChanged: (info) {
+                if (context.mounted && info.visibleFraction > 0) {
+                  owner._prepare(request, epoch);
+                }
+              },
+              child: child,
+            )
+          : child,
     );
   }
 }

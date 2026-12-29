@@ -10,6 +10,7 @@ import 'account_types.dart';
 import 'collections.dart';
 import 'filters.dart';
 import 'models.dart';
+import 'parsers.dart' show parseRule34VideoDetailDocument;
 import 'subscriptions.dart';
 import 'urls.dart';
 
@@ -223,6 +224,31 @@ final class Rule34VideoAccountClient {
     );
   }
 
+  /// Playback and account controls from one signed page. Automatic viewer
+  /// reads never retry stale slugs or probe another page to confirm identity.
+  Future<({Rule34VideoDetail detail, Rule34VideoAccountVideoState status})>
+  viewerDetail(int id, {String? path, CancelToken? cancelToken}) async {
+    final account = expectedAccountId;
+    if (account == null || account.isEmpty) {
+      throw const Rule34VideoAccountIdentityUnavailable();
+    }
+    final response = await _readVideo(
+      _videoUri(id, path),
+      id,
+      cancelToken: cancelToken,
+    );
+    final document = parse(_body(response, 'text/html'));
+    final status = parseRule34VideoAccountVideoState(
+      document,
+      id,
+      expectedAccountId: account,
+    );
+    return (
+      detail: parseRule34VideoDetailDocument(document, id),
+      status: status,
+    );
+  }
+
   Future<Rule34VideoAccountVideoState> videoState(
     int id, {
     String? path,
@@ -239,7 +265,7 @@ final class Rule34VideoAccountClient {
     }
     return _checkAmbiguousIdentity(
       () => parseRule34VideoAccountVideoState(
-        _body(response, 'text/html'),
+        parse(_body(response, 'text/html')),
         id,
         expectedAccountId: expectedAccountId,
       ),
@@ -374,8 +400,7 @@ final class Rule34VideoAccountClient {
       cancelToken: cancelToken,
     );
     if (_redirectStatuses.contains(response.statusCode)) {
-      final location = response.headers.value('location');
-      final target = location == null ? null : uri.resolve(location);
+      final target = _redirectTarget(response);
       if (target != null &&
           target != uri &&
           isRule34VideoOrigin(target) &&

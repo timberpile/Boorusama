@@ -4,6 +4,7 @@ import 'package:boorusama/boorus/rule34video/client_provider.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/http/client/coordination.dart';
+import 'package:boorusama/core/http/client/src/data/source_media_http_adapter.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -26,6 +27,82 @@ void main() {
       );
   });
   tearDown(() => dio.close(force: true));
+
+  test('identity images bypass HTML capacity, denial and cooldown and recheck redirects', () async {
+    final origin = Uri.parse(profile.auth.url);
+    final key = ApiQuotaKey.fromUri(origin);
+    final budget = ApiRequestCoordinator();
+    addTearDown(budget.dispose);
+    final raw = Dio()..httpClientAdapter = delegate;
+    coordinateApiDio(raw, budget);
+    var current = true;
+    dio.httpClientAdapter = SourceMediaHttpClientAdapter(
+      delegate: createRule34VideoPublicHttpAdapter(
+        raw.httpClientAdapter,
+        profile.auth,
+      ),
+      source: origin,
+      current: () => current,
+    );
+    final held = await budget.acquire(key);
+    final events = <ApiQuotaSnapshot>[];
+    final watch = budget.watch(key).listen(events.add);
+    addTearDown(watch.cancel);
+    Future<Response<List<int>>> image() => dio.getUri<List<int>>(
+      origin.resolve('/contents/avatars/10.png'),
+      options: Options(
+        responseType: ResponseType.bytes,
+        extra: const {apiMediaRequestKey: true},
+        headers: const {
+          'Cookie': 'fixture',
+          'Authorization': 'fixture',
+          'Proxy-Authorization': 'fixture',
+        },
+      ),
+    );
+    for (final code in [403, 403, 429]) {
+      delegate.status = code;
+      await expectLater(image(), throwsA(isA<DioException>()));
+    }
+    expect(events, isEmpty);
+    expect(budget.cooldownRemaining(key), Duration.zero);
+    held.release();
+    final passive = await budget.acquire(
+      key,
+      context: const ApiRequestContext(requestClass: ApiRequestClass.automatic),
+    );
+    passive.release();
+    budget.recordRateLimit(key, retryAfter: '60');
+    delegate.status = 200;
+    await image();
+    for (final target in [
+      'https://invalid.example/contents/avatars/10.png',
+      '/members/10/',
+      '/contents/models/x.jpg?unsafe=1',
+    ]) {
+      delegate.redirect = target;
+      final before = delegate.requests.length;
+      await expectLater(image(), throwsA(isA<DioException>()));
+      expect(delegate.requests, hasLength(before + 1));
+    }
+    delegate.redirect = null;
+    delegate.contentType = 'text/html';
+    await expectLater(image(), throwsA(isA<DioException>()));
+    current = false;
+    final before = delegate.requests.length;
+    await expectLater(image(), throwsA(isA<DioException>()));
+    expect(delegate.requests, hasLength(before));
+    for (final request in delegate.requests) {
+      expect(request.followRedirects, isFalse);
+      expect(request.extra[apiMediaRequestKey], true);
+      expect(
+        request.headers.keys.map((k) => k.toLowerCase()),
+        isNot(
+          contains(anyOf('cookie', 'authorization', 'proxy-authorization')),
+        ),
+      );
+    }
+  });
 
   test(
     'public reads remove credentials and disallow redirects at transport',
@@ -178,6 +255,9 @@ void main() {
 
 class _CaptureAdapter implements HttpClientAdapter {
   final requests = <RequestOptions>[];
+  var status = 200;
+  String? redirect;
+  var contentType = 'image/png';
 
   @override
   Future<ResponseBody> fetch(
@@ -186,7 +266,14 @@ class _CaptureAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add(options);
-    return ResponseBody.fromString('fixture', 200);
+    return ResponseBody.fromString(
+      'fixture',
+      redirect == null ? status : 302,
+      headers: {
+        Headers.contentTypeHeader: [contentType],
+        if (redirect case final location?) 'location': [location],
+      },
+    );
   }
 
   @override

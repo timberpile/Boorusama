@@ -480,6 +480,248 @@ void main() {
     );
   });
 
+  group('signed viewer detail', () {
+    for (final label in ['Favourite', 'Favorite']) {
+      for (final favorite in [true, false]) {
+        test(
+          'one private GET returns playback and ${favorite ? '${label}d' : label}',
+          () async {
+            adapter.respond = (_) =>
+                _response(_viewer(favorite: favorite, label: label));
+            final token = CancelToken();
+            final result = await client.viewerDetail(
+              41,
+              path: '/videos/41/study/',
+              cancelToken: token,
+            );
+            final request = adapter.requests.single;
+            expect(request.method, 'GET');
+            expect(request.uri.path, '/videos/41/study/');
+            expect(request.followRedirects, isFalse);
+            expect(request.cancelToken, same(token));
+            expect(request.extra[privateRequestDiagnosticsKey], isTrue);
+            expect(request.extra[stateChangingRequestKey], isNull);
+            expect(result.detail.item.id, 41);
+            expect(result.detail.item.detailPath, result.status.detailPath);
+            expect(
+              result.detail.defaultPlayback?.url.path,
+              '/get_file/41/study.mp4',
+            );
+            expect(result.status.favorite, favorite);
+            expect(result.status.vote, Rule34VideoVote.none);
+          },
+        );
+      }
+    }
+
+    test('incomplete or conflicting favorites never imply false', () async {
+      final markup = _viewer(favorite: false);
+      for (final page in [
+        markup.replaceFirst('class="hidden"', 'class=""'),
+        markup.replaceFirst('<li class="">', '<li hidden>'),
+        markup.replaceFirst('delete button_fav', 'delete'),
+        markup.replaceFirst('data-fav-type="0"', 'data-fav-type="1"'),
+        markup.replaceFirst('aria-pressed="true"', 'aria-pressed="false"'),
+        markup.replaceFirst('aria-pressed="false"', 'data-fancybox="ajax"'),
+        markup.replaceFirst('href="#add_to_fav"', 'href="/login/"'),
+        markup.replaceFirst('aria-pressed="false"', 'aria-disabled="true"'),
+        markup.replaceFirst(
+          'aria-pressed="false" data-video-id="41"',
+          'data-video-id="42"',
+        ),
+        markup.replaceFirst(
+          'class="btn-favourites vp-fav"',
+          'style="display: none"',
+        ),
+      ]) {
+        adapter.requests.clear();
+        adapter.respond = (_) => _response(page);
+        final result = await client.viewerDetail(41);
+        expect(result.status.favorite, isNull);
+        expect(result.status.vote, Rule34VideoVote.none);
+        expect(adapter.requests, hasLength(1));
+      }
+    });
+
+    test('unknown vote is independent of a confirmed favorite', () async {
+      final markup = _viewer();
+      for (final page in [
+        markup.replaceFirst('rate-like vp-btn', 'rate-like vp-btn disabled'),
+        markup.replaceFirst(
+          'data-vote="0"',
+          'data-vote="0" data-fancybox="ajax"',
+        ),
+        markup.replaceFirst('data-vote="0"', 'data-vote="0" hidden'),
+        markup.replaceFirst('data-vote="0"', 'data-vote="1"'),
+        markup.replaceFirst(
+          'rate-like vp-btn" data-video-id="41"',
+          'rate-like vp-btn" data-video-id="42"',
+        ),
+        markup.replaceAll('vp-btn"', 'vp-btn voted"'),
+        markup.replaceFirst('button_rate rate-dislike', 'rate-dislike'),
+      ]) {
+        adapter.requests.clear();
+        adapter.respond = (_) => _response(page);
+        final result = await client.viewerDetail(41);
+        expect(result.status.favorite, isTrue);
+        expect(result.status.vote, isNull);
+        expect(adapter.requests, hasLength(1));
+      }
+    });
+
+    test('missing or hidden actions leave both statuses unknown', () async {
+      for (final region in ['<div hidden class="vp-actions">', '<div>']) {
+        adapter.requests.clear();
+        adapter.respond = (_) => _response(
+          _viewer().replaceFirst('<div class="vp-actions">', region),
+        );
+        final result = await client.viewerDetail(41);
+        expect(result.status.favorite, isNull);
+        expect(result.status.vote, isNull);
+        expect(result.detail.item.id, 41);
+        expect(adapter.requests, hasLength(1));
+      }
+    });
+
+    test('missing account pin or invalid path cannot dispatch', () async {
+      await expectLater(
+        Rule34VideoAccountClient(dio).viewerDetail(41),
+        throwsA(isA<Rule34VideoAccountIdentityUnavailable>()),
+      );
+      await expectLater(
+        client.viewerDetail(41, path: '/videos/42/study/'),
+        throwsFormatException,
+      );
+      expect(adapter.requests, isEmpty);
+    });
+
+    test(
+      'identity and canonical failures never probe another endpoint',
+      () async {
+        final page = _viewer();
+        for (final (body, error) in [
+          (
+            page.replaceFirst(_account, ''),
+            throwsA(isA<Rule34VideoAccountIdentityUnavailable>()),
+          ),
+          (
+            page.replaceFirst(
+              _account,
+              '<header><a href="/login/">Login</a></header>',
+            ),
+            throwsA(isA<Rule34VideoSessionExpiredException>()),
+          ),
+          (
+            page.replaceFirst('/members/7/', '/members/8/'),
+            throwsA(isA<Rule34VideoSessionExpiredException>()),
+          ),
+          (
+            page.replaceFirst('/videos/41/', '/videos/42/'),
+            throwsFormatException,
+          ),
+          (
+            page.replaceFirst('rel="canonical"', 'rel="alternate"'),
+            throwsFormatException,
+          ),
+          (
+            '$page<link rel="canonical" href="/videos/42/study/">',
+            throwsFormatException,
+          ),
+        ]) {
+          adapter.requests.clear();
+          adapter.respond = (_) => _response(body);
+          await expectLater(client.viewerDetail(41), error);
+          expect(adapter.requests.single.uri.path, '/video/41/video/');
+        }
+      },
+    );
+
+    test(
+      'cancellation and login redirects never start recovery reads',
+      () async {
+        final token = CancelToken()..cancel();
+        await expectLater(
+          client.viewerDetail(41, cancelToken: token),
+          throwsA(
+            isA<DioException>().having(
+              (e) => e.type,
+              'type',
+              DioExceptionType.cancel,
+            ),
+          ),
+        );
+        expect(adapter.requests, isEmpty);
+        adapter.respond = (_) =>
+            _response('', status: 302, location: '/login/');
+        await expectLater(
+          client.viewerDetail(41),
+          throwsA(isA<Rule34VideoSessionExpiredException>()),
+        );
+        expect(adapter.requests, hasLength(1));
+      },
+    );
+
+    test('no stale-slug fallback or unsafe redirects', () async {
+      adapter.respond = (_) => _response('', status: 404);
+      await expectLater(
+        client.viewerDetail(41, path: '/videos/41/stale/'),
+        throwsA(isA<DioException>()),
+      );
+      expect(adapter.requests.single.uri.path, '/videos/41/stale/');
+      for (final target in [
+        '/videos/42/wrong/',
+        'https://other.invalid/videos/41/study/',
+        '/videos/41/study/?a=1',
+      ]) {
+        adapter.requests.clear();
+        adapter.respond = (_) => _response('', status: 302, location: target);
+        await expectLater(client.viewerDetail(41), throwsFormatException);
+        expect(adapter.requests, hasLength(1));
+      }
+    });
+
+    test('same-ID redirect stays guarded and uses final controls', () async {
+      adapter.respond = (request) => request.uri.path.endsWith('/video/')
+          ? _response('', status: 302, location: '/videos/41/study/')
+          : _response(
+              _viewer().replaceFirst(
+                'rate-dislike vp-btn',
+                'rate-dislike vp-btn voted',
+              ),
+            );
+      final result = await client.viewerDetail(41);
+      expect(result.status.vote, Rule34VideoVote.down);
+      expect(adapter.requests.map((request) => request.uri.path), [
+        '/video/41/video/',
+        '/videos/41/study/',
+      ]);
+      for (final request in adapter.requests) {
+        expect(request.followRedirects, isFalse);
+        expect(request.extra[privateRequestDiagnosticsKey], isTrue);
+      }
+    });
+  });
+
+  test('signed readback ignores unrelated votes and sticky controls', () async {
+    adapter.respond = (_) => _response(_viewer());
+    final state = await client.videoState(41);
+    expect(state.favorite, isTrue);
+    expect(state.vote, Rule34VideoVote.none);
+    expect(adapter.requests, hasLength(1));
+  });
+
+  test('signed readback rejects duplicate favorite controls', () async {
+    adapter.respond = (_) => _response(
+      _viewer(favorite: false).replaceFirst(
+        '<ul>',
+        '<ul><li><a class="delete button_fav" href="#delete" data-video-id="41" data-fav-type="0">Favourited</a></li>',
+      ),
+    );
+    final state = await client.videoState(41);
+    expect(state.favorite, isNull);
+    expect(adapter.requests, hasLength(1));
+  });
+
   test(
     'readback detects visible favorite controls and video vote only',
     () async {
@@ -700,6 +942,31 @@ $_account
     ${next == null ? '' : '<a rel="next" href="$next">Next</a>'}
   </div>
 </section>
+''';
+
+String _viewer({bool favorite = true, String label = 'Favourite'}) =>
+    '''
+<link rel="canonical" href="/videos/41/study/">
+$_account
+<h1>Study</h1>
+<script>var flashvars = {video_url: '/get_file/41/study.mp4', video_url_text: '720p'};</script>
+<nav><a class="button_rate rate-like voted" data-video-id="41" data-vote="5"></a></nav>
+<a class="vp-sticky__btn is-fav is-on">Favourited</a>
+<div class="vp-actions">
+  <div class="action_rating rating-container vp-rating">
+    <a class="button_rate rate-like vp-btn" data-video-id="41" data-vote="5"></a>
+    <a class="button_rate rate-dislike vp-btn" data-video-id="41" data-vote="0"></a>
+    <div class="voters count vp-voters">12</div>
+  </div>
+  <div class="btn-favourites vp-fav"><ul>
+    <li class="${favorite ? '' : 'hidden'}"><span>
+      <a class="delete button_fav vp-btn is-on" href="#delete" data-fav-type="0" aria-pressed="true" data-video-id="41"><svg></svg>${label}d</a>
+    </span></li>
+    <li class="${favorite ? 'hidden' : ''}"><span>
+      <a class="button_fav vp-btn" href="#add_to_fav" data-fav-type="0" aria-pressed="false" data-video-id="41">$label</a>
+    </span></li>
+  </ul></div>
+</div>
 ''';
 
 String _detail({

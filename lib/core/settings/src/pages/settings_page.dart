@@ -19,6 +19,7 @@ import '../../../backups/mitemite/page.dart';
 import '../../../changelogs/routes.dart';
 import '../../../debug/routes.dart';
 import '../../../developer_options/l10n.dart';
+import '../../../developer_options/rule34video_request_hud.dart';
 import '../../../developer_options/widgets.dart';
 import '../../../premiums/providers.dart';
 import '../../../navigation/profile_management_page.dart';
@@ -202,7 +203,9 @@ class SettingsPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final entries = _entries(
       context,
-      showDeveloperOptions: ref.watch(isDevEnvironmentProvider),
+      showDeveloperOptions:
+          ref.watch(isDevEnvironmentProvider) ||
+          ref.watch(rule34VideoHudAvailableProvider),
       showUpdates: ref.watch(updateChecksSupportedProvider),
     );
     final destinations = _destinations(context, entries);
