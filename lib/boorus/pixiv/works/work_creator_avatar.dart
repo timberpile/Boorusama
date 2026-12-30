@@ -6,6 +6,7 @@ import '../../../core/configs/manage/widgets.dart';
 import '../../../core/configs/config/types.dart';
 import '../../../core/content/types.dart';
 import '../../../core/images/booru_image.dart';
+import '../../../core/images/image_request_key.dart';
 import '../../../core/navigation/destination_activity.dart';
 import '../following/presentation.dart';
 
@@ -37,7 +38,7 @@ class PixivWorkAvatarWindow extends StatelessWidget {
           child,
           for (final entry in byImage.entries)
             Positioned(
-              key: ValueKey(entry.key),
+              key: ImageRequestKey(entry.key),
               left: 0,
               top: 0,
               child: Offstage(
@@ -138,7 +139,7 @@ class _WorkCreatorAvatarState extends State<_WorkCreatorAvatar> {
           accessKey: access.key,
           requireAccess: true,
           child: BooruImage(
-            key: ValueKey((access.key, config.auth, url)),
+            key: ImageRequestKey((access.key, config.auth, url)),
             config: config.auth,
             imageUrl: url,
             fit: BoxFit.cover,

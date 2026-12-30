@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:boorusama/boorus/pixiv/works/bookmark_actions.dart';
 import 'package:boorusama/core/bookmarks/providers.dart';
 import 'package:boorusama/core/bookmarks/src/types/content_group_bookmark.dart';
@@ -16,6 +18,8 @@ import 'package:boorusama/core/posts/details/src/routes/details_route_context.da
 import 'package:boorusama/core/posts/details/src/types/viewer_entry.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/router.dart';
+import 'package:boorusama/core/selection/collection_selection_bar.dart';
+import 'package:boorusama/core/widgets/multi_select_button.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +33,7 @@ import 'work_bookmark_widget_fixture.dart';
 Widget timeline(
   WorkBookmarkWidgetFixture fixture, {
   ValueNotifier<int>? generation,
+  Completer<NativeContentPage>? nextPage,
 }) => Scaffold(
   body: DestinationPageActivity(
     child: ListenableBuilder(
@@ -45,17 +50,27 @@ Widget timeline(
           child: NativeContentGrid(
             access: fixture.access,
             queryIdentity: generation?.value,
-            fetchPage: (_) async => NativeContentPage(
-              entries: [
-                GroupContentEntry(
-                  summary: bookmarkData(fixture.access).summary,
-                ),
-                GroupContentEntry(
-                  summary: bookmarkData(fixture.access, id: 220).summary,
-                ),
-              ],
-              hasMore: false,
-            ),
+            fetchPage: (page) async => page > 1 && nextPage != null
+                ? nextPage.future
+                : NativeContentPage(
+                    entries: [
+                      GroupContentEntry(
+                        summary: bookmarkData(fixture.access).summary,
+                      ),
+                      GroupContentEntry(
+                        summary: bookmarkData(fixture.access, id: 220).summary,
+                      ),
+                      if (nextPage != null)
+                        for (var i = 300; i < 340; i++)
+                          GroupContentEntry(
+                            summary: bookmarkData(
+                              fixture.access,
+                              id: i,
+                            ).summary,
+                          ),
+                    ],
+                    hasMore: nextPage != null,
+                  ),
           ),
         ),
       ),
@@ -64,6 +79,149 @@ Widget timeline(
 );
 
 void main() {
+  for (final fail in [false, true]) {
+    for (final paint in [false, true]) {
+      testWidgets(
+        'held Bookmark survives continuation: fail=$fail, paint=$paint',
+        (tester) async {
+          final next = Completer<NativeContentPage>();
+          final fixture = await mountWorkBookmarks(
+            tester,
+            overrides: [
+              automaticMediaLoadingEnabledProvider.overrideWithValue(false),
+              deterministicImageDioOverride(),
+              deterministicFaviconDioOverride(),
+            ],
+            homeBuilder: (fixture) => timeline(fixture, nextPage: next),
+          );
+          final work = find.text('Work 120');
+          await tester.longPress(work);
+          await tester.pumpAndSettle();
+          final grid = NativeContentGrid.controllerOf(tester.element(work));
+          final selection = tester
+              .widget<CollectionSelectionBar>(
+                find.byType(CollectionSelectionBar),
+              )
+              .controller;
+          final selected = selection.selectedKeys.single;
+          final loading = grid.fetchMore();
+          await tester.pump();
+          expect(grid.loadingMore, isTrue);
+          final button = find.widgetWithText(MultiSelectButton, 'Bookmark');
+          final finger = await tester.startGesture(tester.getCenter(button));
+          if (fail) {
+            next.completeError(StateError('Continuation failed'));
+          } else {
+            next.complete(
+              NativeContentPage(
+                entries: [
+                  GroupContentEntry(
+                    summary: bookmarkData(fixture.access, id: 880).summary,
+                  ),
+                ],
+                hasMore: false,
+              ),
+            );
+          }
+          await loading;
+          expect(grid.errors.value != null, fail);
+          expect(grid.entries.length, fail ? 42 : 43);
+          if (paint) await tester.pump();
+          expect(selection.selectedKeys.single, same(selected));
+          await finger.up();
+          await tester.pumpAndSettle();
+          expect(find.byType(BookmarkGroupPicker), findsOneWidget);
+          await saveBookmark(tester, fixture);
+          final library = fixture.container.read(bookmarkProvider).requireValue;
+          final saved = library.records.single as ContentGroupBookmark;
+          expect(saved.reference.sourceKey, 'work:120');
+          expect(library.groupsById[fixture.destinationId]!.bookmarkIds, {
+            saved.id,
+          });
+        },
+      );
+    }
+  }
+
+  for (final change in ['add', 'close', 'restore', 'repaint']) {
+    testWidgets('held Bookmark cannot follow a selection change: $change', (
+      tester,
+    ) async {
+      final fixture = await mountWorkBookmarks(
+        tester,
+        overrides: [
+          automaticMediaLoadingEnabledProvider.overrideWithValue(false),
+          deterministicImageDioOverride(),
+          deterministicFaviconDioOverride(),
+        ],
+        homeBuilder: timeline,
+      );
+      await tester.longPress(find.text('Work 120'));
+      await tester.pumpAndSettle();
+      final button = find.widgetWithText(MultiSelectButton, 'Bookmark');
+      final stale = tester.widget<MultiSelectButton>(button).onPressed!;
+      final selection = tester
+          .widget<CollectionSelectionBar>(find.byType(CollectionSelectionBar))
+          .controller;
+      final initial = selection.selectedKeys;
+      final finger = await tester.startGesture(tester.getCenter(button));
+      await tester.tap(
+        change == 'close'
+            ? find.byTooltip('Close')
+            : find.byTooltip('Select All'),
+      );
+      if (change == 'restore') {
+        expect(selection.selectedKeys, hasLength(2));
+        await tester.tap(find.text('Work 220'));
+        expect(selection.selectedKeys, initial);
+      }
+      if (change == 'repaint') await tester.pumpAndSettle();
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(find.byType(BookmarkGroupPicker), findsNothing);
+      expect(find.text('Add Bookmarks to Group'), findsNothing);
+      stale();
+      await tester.pumpAndSettle();
+      expect(find.byType(BookmarkGroupPicker), findsNothing);
+      expect(
+        fixture.container.read(bookmarkProvider).requireValue.records,
+        isEmpty,
+      );
+    });
+  }
+
+  testWidgets(
+    'a dispatched bulk picker keeps its original Works after deselection',
+    (tester) async {
+      final fixture = await mountWorkBookmarks(
+        tester,
+        overrides: [
+          automaticMediaLoadingEnabledProvider.overrideWithValue(false),
+          deterministicImageDioOverride(),
+          deterministicFaviconDioOverride(),
+        ],
+        homeBuilder: timeline,
+      );
+      await tester.longPress(find.text('Work 120'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Select All'));
+      await tester.pumpAndSettle();
+      final selection = tester
+          .widget<CollectionSelectionBar>(find.byType(CollectionSelectionBar))
+          .controller;
+      await tester.tap(find.text('Bookmark'));
+      await tester.pumpAndSettle();
+      expect(find.text('Add Bookmarks to Group'), findsOneWidget);
+      selection.disable();
+      await tester.pumpAndSettle();
+      await saveBookmark(tester, fixture);
+      expect(
+        fixture.container.read(bookmarkProvider).requireValue.records,
+        hasLength(2),
+      );
+    },
+  );
+
   for (final narrow in [false, true]) {
     for (final selected in [1, 2]) {
       testWidgets(

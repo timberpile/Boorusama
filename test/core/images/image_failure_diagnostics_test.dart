@@ -18,7 +18,7 @@ void main() {
       debugPrint = (message, {wrapWidth}) {
         if (message != null) messages.add(message);
       };
-      const url = 'https://i.pximg.net/denied.jpg';
+      const url = 'https://image-fixture.invalid/denied.jpg?key=query-fixture';
       try {
         await tester.pumpWidget(
           images.testApp(
@@ -44,6 +44,14 @@ void main() {
         });
         expect(messages.join('\n'), contains('httpStatusCode: 403'));
         expect(messages.join('\n'), isNot(contains('Empty response')));
+        expect(
+          messages.any(
+            (message) =>
+                message.contains('image-fixture') ||
+                message.contains('query-fixture'),
+          ),
+          isFalse,
+        );
         expect(adapter.requests, hasLength(1));
       } finally {
         // Binding invariants run before addTearDown callbacks.

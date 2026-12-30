@@ -24,3 +24,13 @@ String urlExtension(String? url) {
   final sanitized = normalizeUrl(url);
   return p.extension(sanitized);
 }
+
+/// URI parsing accepts percent escapes that are not valid UTF-8.
+/// Keep a malformed path distinct from a valid empty path.
+List<String>? tryPathSegments(Uri uri) {
+  try {
+    return uri.pathSegments;
+  } on FormatException {
+    return null;
+  }
+}

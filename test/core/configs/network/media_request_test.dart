@@ -107,6 +107,33 @@ void main() {
     expect(own.overridden, isFalse);
   });
 
+  test('undecodable media paths cannot receive source credentials', () {
+    const source = 'https://private.example/install/';
+    for (final path in [
+      '%FF.jpg',
+      'nested/%E2%82/thumb.jpg',
+      '%C0%AF.jpg',
+      '%ED%A0%80.png',
+    ]) {
+      final request = MediaRequest.resolve(
+        '$source$path',
+        overrides: const [],
+        sourceUrl: source,
+        headers: sourceHeaders,
+      );
+      expect(request.overridden, isTrue);
+      expect(request.headers, {'User-Agent': 'ua', 'Range': 'bytes=0-'});
+    }
+    final valid = MediaRequest.resolve(
+      '$source%E2%98%83%20photo.jpg?signature=%FF',
+      overrides: const [],
+      sourceUrl: source,
+      headers: sourceHeaders,
+    );
+    expect(valid.overridden, isFalse);
+    expect(valid.headers, sourceHeaders);
+  });
+
   group('stored network settings', () {
     final cases = [
       (

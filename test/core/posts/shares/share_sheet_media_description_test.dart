@@ -6,7 +6,14 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:boorusama/core/ddos/handler/providers.dart';
+import 'package:boorusama/core/content/content_media_access.dart';
 import 'package:boorusama/core/http/client/providers.dart';
+import 'package:boorusama/core/http/client/coordination.dart';
+import 'package:boorusama/core/http/client/src/data/source_media_http_adapter.dart';
+import 'package:boorusama/core/configs/network/providers.dart';
+import 'package:boorusama/core/configs/network/types.dart';
+import 'package:boorusama/core/posts/shares/src/share_action_adapter.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
@@ -90,6 +97,7 @@ const _viewer = BooruConfigViewer(
 
 Future<void> _openSheet(
   WidgetTester tester, {
+  BooruConfigAuth auth = _auth,
   required Post post,
   required DownloadFileUrlExtractor extractor,
   AppFileSystem? fileSystem,
@@ -99,10 +107,13 @@ Future<void> _openSheet(
   ValueNotifier<Post>? postNotifier,
   Future<void> Function(String, String)? imageFileClipboardWriter,
   Dio? dio,
+  ShareActionAdapter? shareAdapter,
+  List<Override> overrides = const [],
 }) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        ...overrides,
         loggerProvider.overrideWithValue(AppLogger()),
         if (dio != null) ...[
           dioForWidgetProvider.overrideWith((ref, auth) => dio),
@@ -144,8 +155,9 @@ Future<void> _openSheet(
                 builder: (context) {
                   Widget sheet(Post currentPost) => UnifiedPostShareSheet(
                     post: currentPost,
-                    auth: _auth,
+                    auth: auth,
                     viewer: _viewer,
+                    shareAdapter: shareAdapter,
                     imageFileClipboardWriter: imageFileClipboardWriter,
                     imageCacheManager:
                         imageCacheManager ?? DefaultImageCacheManager(),
@@ -170,7 +182,323 @@ Future<void> _openSheet(
   await tester.pumpAndSettle();
 }
 
+class _HeldMedia extends Fake implements HttpClientAdapter {
+  late RequestOptions request;
+  @override
+  void close({bool force = false}) {}
+  final headers = Completer<ResponseBody>();
+  final bytes = StreamController<Uint8List>();
+  final requested = Completer<Uri>();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) {
+    request = options;
+    requested.complete(options.uri);
+    return headers.future;
+  }
+
+  Future<void> finish() => bytes.close();
+
+  void respond(String mime) {
+    headers.complete(
+      ResponseBody(
+        bytes.stream,
+        200,
+        headers: {
+          Headers.contentTypeHeader: [mime],
+        },
+      ),
+    );
+  }
+}
+
 void main() {
+  testWidgets('bad UTF-8 keeps the valid thumbnail but disables Original', (
+    tester,
+  ) async {
+    const thumb = 'https://site.test/%C3%A9.png';
+    final cache = _CacheManager();
+    when(() => cache.generateCacheKey(thumb)).thenReturn('thumbnail');
+    when(() => cache.getCachedFileBytes('thumbnail')).thenReturn(null);
+    await _openSheet(
+      tester,
+      post: dummyPost(
+        sampleImageUrl: 'https://site.test/%FF.jpg',
+        originalImageUrl: 'https://site.test/%C3.png',
+        thumbnailImageUrl: thumb,
+      ),
+      extractor: const UrlInsidePostExtractor(),
+      imageCacheManager: cache,
+    );
+    SharePayloadTile tile(SharePayloadId id) =>
+        tester.widget<SharePayloadTile>(find.byKey(ValueKey(id)));
+    expect(tile(SharePayloadId.image).value, thumb);
+    expect(tile(SharePayloadId.original).value, isNull);
+    expect(tile(SharePayloadId.original).deferred, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(UnifiedPostShareSheet), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final path in ['app/%C3%A9', 'other/file', 'app%2Fother/file']) {
+    testWidgets('unbound Share scopes extractor and profile cookies: $path', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final root = await Directory.systemTemp.createTemp('share-scope-');
+        addTearDown(() => root.delete(recursive: true));
+        final auth = BooruConfig.defaultConfig(
+          booruType: BooruType.hydrus,
+          url: 'https://site.test/app/',
+          customDownloadFileNameFormat: null,
+        ).auth;
+        final url = 'https://site.test/$path.mp4';
+        final trusted = path.startsWith('app/');
+        final fs = _FileSystem();
+        when(fs.getTemporaryPath).thenAnswer((_) async => root.path);
+        final transport = _HeldMedia();
+        final source = Dio(BaseOptions(headers: {'Authorization': 'fixture'}))
+          ..httpClientAdapter = transport;
+        coordinateApiDio(
+          source,
+          ApiRequestCoordinator(),
+          imageSource: Uri.parse(auth.url),
+        );
+        addTearDown(() => source.close(force: true));
+        var profileReads = 0;
+        var replacement = false;
+        final shared = Completer<List<int>>();
+        await _openSheet(
+          tester,
+          auth: auth,
+          post: dummyPost(format: 'mp4', videoUrl: url, originalImageUrl: url),
+          extractor: _PendingExtractor()
+            ..result.complete(
+              DownloadUrlData(url: url, cookie: 'exact=fixture'),
+            ),
+          fileSystem: fs,
+          overrides: [
+            dioForWidgetProvider.overrideWith((ref, config) => source),
+            httpHeadersProvider.overrideWith(
+              (ref, config) => const {'X-Profile': 'fixture'},
+            ),
+            bypassDdosHeadersProvider.overrideWith((ref, uri) {
+              profileReads++;
+              return const {'cookie': 'session=profile; cf_clearance=profile'};
+            }),
+            mediaOverrideDioProvider.overrideWith((ref, config) {
+              replacement = true;
+              final client = Dio()
+                ..httpClientAdapter = SourceMediaHttpClientAdapter(
+                  delegate: transport,
+                  source: Uri.parse(config.url),
+                  current: () => true,
+                  replacement: true,
+                );
+              ref.onDispose(client.close);
+              return client;
+            }),
+          ],
+          shareAdapter: ShareActionAdapter((params) async {
+            shared.complete(await params.files!.single.readAsBytes());
+            return const ShareResult('', ShareResultStatus.success);
+          }),
+        );
+        await tester.tap(find.byTooltip('Share Video'));
+        const guard = Duration(seconds: 10);
+        expect(await transport.requested.future.timeout(guard), Uri.parse(url));
+        final data = Uint8List.fromList([
+          0,
+          0,
+          0,
+          12,
+          102,
+          116,
+          121,
+          112,
+          1,
+          2,
+          3,
+          4,
+        ]);
+        transport.respond('video/mp4');
+        transport.bytes.add(data);
+        await transport.finish();
+        expect(await shared.future.timeout(guard), data);
+        await pumpUntilShareCondition(
+          tester,
+          () => Directory('${root.path}/boorusama-share').listSync().isEmpty,
+          reason: 'successful handoff releases the staged file',
+        );
+        expect(replacement, !trusted);
+        expect(profileReads, trusted ? 1 : 0);
+        expect(transport.request.followRedirects, isFalse);
+        expect(
+          transport.request.headers['cookie'],
+          trusted ? 'exact=fixture' : null,
+        );
+        expect(
+          transport.request.headers['Authorization'],
+          trusted ? 'fixture' : null,
+        );
+        expect(
+          transport.request.headers['X-Profile'],
+          trusted ? 'fixture' : null,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    });
+  }
+
+  for (final outcome in [
+    'original',
+    'video',
+    'cancel',
+    'failure',
+    'revocation',
+  ]) {
+    testWidgets('uncached override share survives disposal frames: $outcome', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final root = await Directory.systemTemp.createTemp('share-override-');
+        addTearDown(() => root.delete(recursive: true));
+        final video = outcome != 'original';
+        final extension = video ? 'mp4' : 'png';
+        final tooltip = video ? 'Share Video' : 'Share Original';
+        final url = 'https://files.test/original.$extension';
+        final extractor = _PendingExtractor()
+          ..result.complete(DownloadUrlData.urlOnly(url));
+        final fs = _FileSystem();
+        when(fs.getTemporaryPath).thenAnswer((_) async => root.path);
+        final cache = _CacheManager();
+        when(() => cache.generateCacheKey(any())).thenReturn('uncached');
+        when(() => cache.getCachedFileBytes(any())).thenReturn(null);
+        final transport = _HeldMedia();
+        final requireAccess = StateProvider<bool>((ref) => false);
+        final source = Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (_, _) => fail('Unexpected source request'),
+            ),
+          );
+        addTearDown(() => source.close(force: true));
+        var disposed = false;
+        final handoffs = <List<int>>[];
+        await _openSheet(
+          tester,
+          post: dummyPost(
+            id: 43,
+            format: extension,
+            sampleImageUrl: 'https://site.test/sample.png',
+            originalImageUrl: url,
+            videoUrl: video ? url : '',
+          ),
+          extractor: extractor,
+          fileSystem: fs,
+          imageCacheManager: cache,
+          dio: source,
+          overrides: [
+            contentAccessRequiredProvider.overrideWith(
+              (ref) => ref.watch(requireAccess),
+            ),
+            networkSettingsProvider.overrideWith(
+              (ref, config) => NetworkSettings(
+                mediaHostOverrides: [
+                  MediaHostOverride(from: 'files.test', to: 'cdn.test'),
+                ],
+              ),
+            ),
+            mediaOverrideDioProvider.overrideWith((ref, config) {
+              final dio = Dio()
+                ..httpClientAdapter = SourceMediaHttpClientAdapter(
+                  delegate: transport,
+                  source: Uri.parse(config.url),
+                  replacement: true,
+                  current: () => true,
+                );
+              ref.onDispose(() {
+                disposed = true;
+                dio.close();
+              });
+              return dio;
+            }),
+          ],
+          shareAdapter: ShareActionAdapter((params) async {
+            handoffs.add(await params.files!.single.readAsBytes());
+            return const ShareResult('', ShareResultStatus.success);
+          }),
+        );
+        await tester.tap(find.byTooltip(tooltip));
+        // Let real I/O progress before the next provider disposal frame.
+        // Hold the original before headers or the video after chunk one.
+        const guard = Duration(seconds: 10);
+        final requested = await transport.requested.future.timeout(guard);
+        expect(requested.host, 'cdn.test');
+        final data = video
+            ? Uint8List.fromList([0, 0, 0, 12, 102, 116, 121, 112, 1, 2, 3, 4])
+            : Uint8List.fromList(img.encodePng(img.Image(width: 2, height: 2)));
+        if (video) {
+          transport.respond('video/mp4');
+          transport.bytes.add(data.sublist(0, 8));
+          final directory = Directory('${root.path}/boorusama-share');
+          final elapsed = Stopwatch()..start();
+          while (!directory.listSync().whereType<File>().any(
+            (file) => file.lengthSync() == 8,
+          )) {
+            if (elapsed.elapsed > guard) fail('First video chunk not written');
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump();
+        expect(disposed, isFalse);
+        expect(handoffs, isEmpty);
+        if (outcome == 'cancel') {
+          await pumpUntilShareCondition(
+            tester,
+            () => find.text('Cancel').evaluate().isNotEmpty,
+            reason: 'cancellation control visible',
+          );
+          await tester.tap(find.text('Cancel'));
+        } else if (outcome == 'revocation') {
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(UnifiedPostShareSheet)),
+            listen: false,
+          );
+          container.read(requireAccess.notifier).state = true;
+          await tester.pump();
+          expect(find.byTooltip(tooltip), findsNothing);
+        } else if (outcome == 'failure') {
+          transport.bytes.addError(const FileSystemException('fixture'));
+        } else {
+          if (!video) transport.respond('image/png');
+          transport.bytes.add(video ? data.sublist(8) : data);
+        }
+        await transport.finish();
+        await pumpUntilShareCondition(
+          tester,
+          () =>
+              disposed &&
+              (outcome == 'revocation' || shareActionEnabled(tester, tooltip)),
+          reason: 'sheet releases the override after preparation',
+        );
+        if (outcome == 'original' || outcome == 'video') {
+          expect(handoffs.single, data);
+        } else {
+          expect(handoffs, isEmpty);
+          expect(Directory('${root.path}/boorusama-share').listSync(), isEmpty);
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    });
+  }
   for (final metadataFails in [false, true]) {
     testWidgets(
       'successful Image Copy refreshes this sheet (metadata failure: $metadataFails)',

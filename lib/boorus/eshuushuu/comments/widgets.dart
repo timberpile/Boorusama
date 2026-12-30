@@ -9,6 +9,7 @@ import 'package:kurumi/material.dart';
 import '../../../core/comments/types.dart';
 import '../../../core/comments/widgets.dart';
 import '../../../core/developer_options/blocked_media_placeholder.dart';
+import '../../../core/images/private_image_provider.dart';
 import '../../../core/developer_options/providers.dart';
 import '../../../foundation/html.dart';
 import 'types.dart';
@@ -112,7 +113,7 @@ class _EshuushuuCommentItem extends ConsumerWidget {
                         comment.creatorAvatarUrl,
                       )) {
                         (true, final String url) => DecorationImage(
-                          image: NetworkImage(url),
+                          image: PrivateImageProvider(NetworkImage(url)),
                           fit: BoxFit.cover,
                         ),
                         _ => null,

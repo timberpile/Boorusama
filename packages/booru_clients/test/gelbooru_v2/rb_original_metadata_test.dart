@@ -12,6 +12,10 @@ void main() {
     ),
     const {'baseUrl': 'https://realbooru.test/'},
   );
+  test('undecodable Realbooru media cannot supply a filename', () {
+    final post = parseDetail('<img id="image" src="/images/%FF.jpg">');
+    expect(post.image, isNull);
+  });
 
   test('keeps sample and original separate and reads original facts', () {
     final post = parseDetail('''
@@ -38,7 +42,10 @@ void main() {
     expect(post.fileUrl, post.sampleUrl);
   });
 
-  for (final link in ['', '<a id="highres" href="javascript:alert(1)">Original</a>']) {
+  for (final link in [
+    '',
+    '<a id="highres" href="javascript:alert(1)">Original</a>',
+  ]) {
     test('never claims a known sample is an unavailable original: $link', () {
       final post = parseDetail('<img id="image" src="$sample">$link');
       expect(post.sampleUrl, 'https://realbooru.test$sample');

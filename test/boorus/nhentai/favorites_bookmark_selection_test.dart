@@ -36,6 +36,8 @@ import 'package:boorusama/core/content/types.dart';
 import 'package:boorusama/core/content/widgets/native_content_grid.dart';
 import 'package:boorusama/core/hive/hive_adapters.dart';
 import 'package:boorusama/core/posts/favorites/widgets.dart';
+import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
+import 'package:boorusama/core/selection/collection_selection_bar.dart';
 import 'package:boorusama/core/posts/pools/pool_grid_item.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/foundation/data_mutation_coordinator.dart';
@@ -341,6 +343,26 @@ void main() {
 
       await tester.longPressAt(cardPoint(selection.first));
       await tester.pumpAndSettle();
+      if (!bulk) {
+        final controller = NativeContentGrid.controllerOf(
+          tester.element(find.byType(PoolGridItem).first),
+        );
+        final selected = tester
+            .widget<CollectionSelectionBar>(find.byType(CollectionSelectionBar))
+            .controller;
+        final before = selected.selectedKeys;
+        final finger = await tester.startGesture(
+          tester.getCenter(find.byTooltip('Select All')),
+        );
+        controller.setMediaFilter(
+          const PostMediaFilter(mediaType: MediaType.video),
+        );
+        expect(controller.entries, isEmpty);
+        await finger.up();
+        expect(selected.selectedKeys, before);
+        controller.setMediaFilter(const PostMediaFilter());
+        await tester.pumpAndSettle();
+      }
       for (final id in selection.skip(1)) {
         await tester.tapAt(cardPoint(id));
         await tester.pumpAndSettle();

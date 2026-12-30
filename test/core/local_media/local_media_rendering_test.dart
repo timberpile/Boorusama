@@ -103,6 +103,9 @@ void main() {
   testWidgets(
     'Local Media relinks without remote access and fits the still image to the viewer',
     (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final reference = LocalMediaReference.parse(List.filled(64, 'a').join());
       final folder = Directory.systemTemp.createTempSync('local-media-grid');
       addTearDown(() => folder.deleteSync(recursive: true));
@@ -202,6 +205,28 @@ void main() {
       await delivered.future;
       await tester.pumpAndSettle();
       expect(find.byType(Image), findsOneWidget);
+      for (final finder in [find.byType(Image), find.byType(ExtendedImage)]) {
+        final widget = tester.widget<Widget>(finder);
+        expect(
+          widget.toDiagnosticsNode().toStringDeep().contains(file.path),
+          isFalse,
+        );
+      }
+      final thumbnail = tester.widget<Image>(find.byType(Image)).image;
+      final original = tester
+          .widget<ExtendedImage>(find.byType(ExtendedImage))
+          .image;
+      expect(
+        await original.obtainKey(ImageConfiguration.empty),
+        FileImage(file),
+      );
+      expect(
+        await thumbnail.obtainKey(ImageConfiguration.empty),
+        await ResizeImage(
+          FileImage(file),
+          width: 256,
+        ).obtainKey(ImageConfiguration.empty),
+      );
       expect(tester.getSize(find.byType(ExtendedImage)), const Size(180, 180));
       expect(find.byType(LocalMediaUnavailable), findsNothing);
       expect(tester.takeException(), isNull);

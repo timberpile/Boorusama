@@ -37,6 +37,7 @@ class PixivWorkGrid extends ConsumerWidget {
     this.initialScrollPosition,
     this.pageMode,
     this.favoriteVisibility,
+    this.selectionSourceCurrent,
     super.key,
   });
   final BooruConfig config;
@@ -51,6 +52,7 @@ class PixivWorkGrid extends ConsumerWidget {
   final int? initialScrollPosition;
   final PageMode? pageMode;
   final PixivBookmarkVisibility? favoriteVisibility;
+  final bool Function()? selectionSourceCurrent;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final access = ref.watch(contentProfileAccessProvider(config.id));
@@ -73,6 +75,9 @@ class PixivWorkGrid extends ConsumerWidget {
       )),
       access: access,
       queryIdentity: queryIdentity,
+      selectionSourceCurrent: selectionSourceCurrent,
+      canSelectPost: (post) =>
+          post.isUgoira && post.origin.profileIdHint == config.id,
       groupLabel: (context, _) => context.t.content_viewer.work,
       groupQuickAction: (context, group) {
         final illustId = pixivWorkIllustId(group.reference);

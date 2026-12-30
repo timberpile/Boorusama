@@ -3,6 +3,7 @@ import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
+import '../images/private_image_provider.dart';
 import 'local_media_models.dart';
 import 'local_media_providers.dart';
 import 'local_media_reference.dart';
@@ -44,12 +45,14 @@ class LocalMediaThumbnail extends ConsumerWidget {
     final pixelWidth = (MediaQuery.devicePixelRatioOf(context) * 256)
         .round()
         .clamp(256, 768);
-    return Image.file(
-      thumbnail,
+    return Image(
+      image: ResizeImage(
+        PrivateImageProvider(FileImage(thumbnail)),
+        width: pixelWidth,
+      ),
       width: double.infinity,
       height: double.infinity,
       fit: fit,
-      cacheWidth: pixelWidth,
       semanticLabel: context.t.local_media.media_item,
       errorBuilder: (_, _, _) => const LocalMediaUnavailable(),
     );

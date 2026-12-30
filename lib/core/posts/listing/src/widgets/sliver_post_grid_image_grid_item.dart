@@ -43,6 +43,7 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
     this.blockOverlay,
     this.leadingIcons,
     this.selectionEnabled = true,
+    this.canHandleGesture,
     this.showRelatedBadge = true,
     this.title,
   });
@@ -57,6 +58,7 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
   final BlockOverlayItem? blockOverlay;
   final bool multiSelectEnabled;
   final bool selectionEnabled;
+  final bool Function()? canHandleGesture;
   final bool showRelatedBadge;
   final List<Widget>? leadingIcons;
   final BooruConfigAuth config;
@@ -100,6 +102,7 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
           : () {
               final action = gestures?.longPress;
               if (action == kDisabledAction) return;
+              if (canHandleGesture?.call() == false) return;
               if (action == null ||
                   action == kSelectAction ||
                   action == kDefaultAction) {
@@ -122,7 +125,13 @@ class SliverPostGridImageGridItem<T extends Post> extends ConsumerWidget {
             autoScrollOptions: autoScrollOptions,
             splashColor: multiSelectEnabled ? Colors.transparent : null,
             onTap: () {
-              if (handleSelectionTap(context, index)) return;
+              if (canHandleGesture?.call() == false) return;
+              // A non-selectable tile has a display index, not a selection slot.
+              if (selectionEnabled) {
+                if (handleSelectionTap(context, index)) return;
+              }
+              // Close can end selection between pointer down and repaint.
+              if (multiSelectEnabled) return;
               if (gestures.canTap && booruRepo != null) {
                 booruRepo.handlePostGesture(ref, gestures?.tap, post);
               } else {

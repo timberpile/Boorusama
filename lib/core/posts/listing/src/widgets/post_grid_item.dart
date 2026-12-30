@@ -111,6 +111,8 @@ class PostGridItem extends ConsumerWidget {
     this.additions,
     this.disablePostInteraction,
     this.selectionEnabled = true,
+    this.canHandleGesture,
+    this.onSelectionPreview,
     this.showRelatedBadge = true,
   });
 
@@ -119,6 +121,8 @@ class PostGridItem extends ConsumerWidget {
   final bool useHero;
   final bool multiSelectEnabled;
   final bool selectionEnabled;
+  final bool Function()? canHandleGesture;
+  final VoidCallback? onSelectionPreview;
   final bool showRelatedBadge;
   final BooruConfigAuth config;
   final ValueChanged<GridThumbnailMedia>? onTap;
@@ -405,6 +409,7 @@ class PostGridItem extends ConsumerWidget {
       config: config,
       multiSelectEnabled: multiSelectEnabled,
       selectionEnabled: selectionEnabled,
+      canHandleGesture: canHandleGesture,
       showRelatedBadge: showRelatedBadge,
       onTap:
           (disablePostInteraction ?? resolvedAdditions.disablePostInteraction)
@@ -426,6 +431,7 @@ class PostGridItem extends ConsumerWidget {
             item: item,
             config: config,
             indicatorSize: ref.watch(selectionIndicatorSizeProvider),
+            onPreview: onSelectionPreview,
           );
     final tooltip =
         resolvedAdditions.tooltipBuilder?.call(selectableItem) ??

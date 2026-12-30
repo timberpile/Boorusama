@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:boorusama/core/posts/details/src/widgets/progressive_post_image.dart';
 import 'package:boorusama/core/posts/listing/types.dart';
 import 'package:dio/dio.dart';
+import 'package:extended_image/src/dio_extended_image_provider.dart';
 import 'package:extended_image/src/image/raw_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -71,9 +72,12 @@ int? _displayedWidth(WidgetTester tester) => tester
     .firstOrNull
     ?.width;
 
+bool _matches(Object key, String url) =>
+    key is DioExtendedNetworkImageProvider && key.url == url;
+
 bool _candidateFinished(_CountingCache cache, String url) {
   final resolutions = cache.resolutions.where(
-    (record) => record.key.toString().contains(url),
+    (record) => _matches(record.key, url),
   );
   return resolutions.isNotEmpty &&
       resolutions.every((record) => !record.completer.hasListeners);
@@ -200,7 +204,7 @@ void main() {
           );
           for (final url in [lower, target]) {
             final stages = decodedCache.resolutions
-                .where((record) => record.key.toString().contains(url))
+                .where((record) => _matches(record.key, url))
                 .toList();
             expect(stages.length, greaterThanOrEqualTo(2));
             expect(

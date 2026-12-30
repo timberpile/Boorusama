@@ -7,6 +7,7 @@ import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
 import '../../../../foundation/platform.dart';
+import '../../../images/private_image_provider.dart';
 import '../../../local_media/local_media_library.dart';
 import '../../../local_media/local_media_models.dart';
 import '../../../local_media/local_media_providers.dart';
@@ -1013,7 +1014,7 @@ class _GifOutputPreview extends StatefulWidget {
 }
 
 class _GifOutputPreviewState extends State<_GifOutputPreview> {
-  late final _image = FileImage(File(widget.output.path));
+  late final _image = PrivateImageProvider(FileImage(File(widget.output.path)));
   final _loaded = Completer<void>();
   ImageStream? _stream;
   late final _listener = ImageStreamListener(

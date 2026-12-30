@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/configs/config/providers.dart';
 import '../../../core/configs/config/types.dart';
 import '../../../core/developer_options/blocked_media_placeholder.dart';
+import '../../../core/images/private_image_provider.dart';
 import '../../../core/developer_options/providers.dart';
 import '../../../core/posts/listing/widgets.dart';
 import '../../../core/posts/post/providers.dart';
@@ -191,7 +192,7 @@ class _EshuushuuUserOverview extends ConsumerWidget {
               user.avatarUrl,
             )) {
               (true, final String url) => DecorationImage(
-                image: NetworkImage(url),
+                image: PrivateImageProvider(NetworkImage(url)),
                 fit: BoxFit.cover,
               ),
               _ => null,

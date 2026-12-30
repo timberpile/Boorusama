@@ -2,6 +2,7 @@ import 'package:booru_clients/pixiv.dart';
 import 'package:boorusama/boorus/pixiv/following/artist_card.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/developer_options/providers.dart';
+import 'package:boorusama/core/posts/post/src/widgets/explicit_block_overlay.dart';
 import 'package:boorusama/core/settings/providers.dart';
 import 'package:boorusama/core/settings/types.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../core/images/image_diagnostic_expectations.dart';
 
 void main() {
   setUpAll(() => ensureI18nInitialized('en-US'));
@@ -35,6 +38,27 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('preview overlay hides its request and reuses an equal slot', (
+    tester,
+  ) async {
+    _Preview preview() => _Preview(
+      config: BooruConfig.empty.copyWith(login: 'profile-fixture').auth,
+      url: 'https://i.pximg.net/preview.jpg?marker=query-fixture',
+    );
+    final work = ValueNotifier(preview());
+    addTearDown(work.dispose);
+    await _pump(tester, work: work, cover: true, onOpen: () {});
+    final overlay = find.byType(ExplicitContentBlockOverlay);
+    final first = tester.state(overlay);
+    await tester.tap(find.text('EXPLICIT'));
+    await tester.pump();
+    work.value = preview();
+    await tester.pump();
+    expect(tester.state(overlay), same(first));
+    expect(find.text('EXPLICIT'), findsNothing);
+    expectImageDiagnosticsRedacted(tester.widget(overlay));
+  });
 
   for (final replacement in [
     const _Preview(url: 'https://i.pximg.net/replacement.jpg'),

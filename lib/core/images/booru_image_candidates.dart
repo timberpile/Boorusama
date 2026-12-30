@@ -18,6 +18,7 @@ import '../http/client/providers.dart';
 import '../posts/details/src/types/post_presentation_fallback_reason.dart';
 import 'booru_image.dart' show ErrorPlaceholder;
 import 'image_candidate_picker.dart';
+import 'image_request_key.dart';
 import 'providers.dart';
 
 final _candidateHistoryProvider = Provider((ref) => <Object, int>{});
@@ -102,7 +103,7 @@ class BooruImageCandidates extends ConsumerWidget {
     );
     final history = ref.watch(_candidateHistoryProvider);
     return ImageCandidatePicker(
-      key: ValueKey(identity),
+      key: ImageRequestKey(identity),
       preferredIndex: history[identity],
       placeholder: placeholder,
       builder: builder,

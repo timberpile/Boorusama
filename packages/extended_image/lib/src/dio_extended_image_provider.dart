@@ -122,7 +122,6 @@ class DioExtendedNetworkImageProvider
       ),
       scale: key.scale,
       chunkEvents: chunkEvents.stream,
-      debugLabel: key.url,
       informationCollector: () {
         return <DiagnosticsNode>[
           DiagnosticsProperty<ImageProvider>('Image provider', this),
@@ -326,5 +325,5 @@ class DioExtendedNetworkImageProvider
   );
 
   @override
-  String toString() => 'DioExtendedNetworkImageProvider("$url", scale: $scale)';
+  String toString() => 'DioExtendedNetworkImageProvider(scale: $scale)';
 }

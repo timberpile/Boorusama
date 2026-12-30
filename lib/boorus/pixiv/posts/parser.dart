@@ -1,5 +1,6 @@
 // Package imports:
 import 'package:booru_clients/pixiv.dart';
+import 'package:coreutils/coreutils.dart' show tryPathSegments;
 
 // Project imports:
 import '../../../core/boorus/booru/types.dart';
@@ -92,7 +93,8 @@ bool _isUsableOriginal(String value) {
   final uri = Uri.tryParse(value);
   return uri != null &&
       (uri.scheme == 'https' || uri.scheme == 'http') &&
-      uri.host.isNotEmpty;
+      uri.host.isNotEmpty &&
+      tryPathSegments(uri) != null;
 }
 
 /// Resolves only a full-resolution URL supplied by the list's page metadata.

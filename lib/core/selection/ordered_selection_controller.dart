@@ -32,6 +32,8 @@ class OrderedSelectionController<K extends Object>
   var _disposed = false;
   var _pendingNotification = false;
   Offset Function(Offset)? dragPositionToLocal;
+  bool Function()? claimRangePointer;
+  bool Function()? ownsDragUpdate;
 
   @override
   void handleDragUpdate(Offset globalPosition) => super.handleDragUpdate(
@@ -206,9 +208,17 @@ class OrderedSelectionController<K extends Object>
 
   @override
   void startRangeSelection(int index) {
+    if (claimRangePointer?.call() == false) return;
     _beforeDrag = selectedKeys;
     if (index >= 0 && index < _entries.length) _anchor = _entries[index];
     super.startRangeSelection(index);
+  }
+
+  @override
+  void handleDragOver(int index) {
+    // DragTargets can receive an avatar from a previously disposed canvas.
+    // The package handles its own edge auto-scroll directly in DragOperations.
+    if (ownsDragUpdate?.call() ?? true) super.handleDragOver(index);
   }
 
   void cancelDrag() {

@@ -1,3 +1,5 @@
+import 'package:coreutils/coreutils.dart' show tryPathSegments;
+
 final rule34VideoSite = Uri.https('rule34video.com', '/');
 
 final _detailPath = RegExp(
@@ -103,9 +105,10 @@ bool rule34VideoAllowsMedia(Uri uri) =>
     ((uri.host == rule34VideoSite.host &&
             uri.path.startsWith('/get_file/') &&
             _videoExtension.hasMatch(uri.path) &&
-            uri.pathSegments
-                .where((part) => part.isNotEmpty)
-                .every(_safeSegment)) ||
+            tryPathSegments(
+                  uri,
+                )?.where((part) => part.isNotEmpty).every(_safeSegment) ==
+                true) ||
         (_cdnHost.hasMatch(uri.host) && uri.path == '/remote_control.php'));
 
 bool rule34VideoAllowsPoster(Uri uri) =>
@@ -113,7 +116,7 @@ bool rule34VideoAllowsPoster(Uri uri) =>
     !uri.hasQuery &&
     uri.path.startsWith('/contents/') &&
     _posterExtension.hasMatch(uri.path) &&
-    uri.pathSegments.every(_safeSegment);
+    tryPathSegments(uri)?.every(_safeSegment) == true;
 
 bool _safeHttps(Uri uri) =>
     uri.scheme == 'https' &&

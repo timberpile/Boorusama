@@ -74,7 +74,6 @@ Dio newDio({
 }) {
   final dio = newGenericDio(
     baseUrl: _cleanUrl(options.baseUrl),
-    apiCoordinator: apiCoordinator,
     userAgent: options.userAgent,
     logger: options.loggerService,
     protocolInfo: options.networkProtocolInfo,
@@ -82,6 +81,15 @@ Dio newDio({
     additionalInterceptors: additionalInterceptors,
     skipCertificateVerification: options.skipCertificateVerification,
   );
+
+  if (apiCoordinator != null) {
+    // The configured installation can be narrower than the cleaned API URL.
+    coordinateApiDio(
+      dio,
+      apiCoordinator,
+      imageSource: Uri.tryParse(options.baseUrl),
+    );
+  }
 
   dio.interceptors.add(
     DioProtectionInterceptor(

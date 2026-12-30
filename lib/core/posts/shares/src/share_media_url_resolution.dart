@@ -22,7 +22,7 @@ String resolveShareImageUrl({
     ],
   ];
   for (final candidate in candidates) {
-    final url = _webUrl(candidate);
+    final url = validShareMediaUrl(candidate);
     if (url != null && !_videoExtensions.contains(_urlExtension(url))) {
       return url;
     }
@@ -34,12 +34,7 @@ bool hasExactOriginalSource(
   Post post,
   DownloadFileUrlExtractor extractor,
 ) {
-  final uri = Uri.tryParse(post.originalImageUrl);
-  if (uri != null &&
-      (uri.scheme == 'http' || uri.scheme == 'https') &&
-      uri.host.isNotEmpty) {
-    return true;
-  }
+  if (validShareMediaUrl(post.originalImageUrl) != null) return true;
   return switch (extractor) {
     final ExactOriginalUrlExtractor resolver =>
       resolver.canResolveExactOriginal(post),
@@ -48,16 +43,6 @@ bool hasExactOriginalSource(
 }
 
 const _videoExtensions = {'mp4', 'webm', 'mov', 'm4v'};
-
-String? _webUrl(String value) {
-  final uri = Uri.tryParse(value.trim());
-  if (uri == null ||
-      (uri.scheme != 'http' && uri.scheme != 'https') ||
-      uri.host.isEmpty) {
-    return null;
-  }
-  return uri.toString();
-}
 
 String? _urlExtension(String url) {
   final segments = Uri.parse(url).pathSegments;
@@ -82,23 +67,24 @@ bool _isUnprovenPreviewUrl(Post post, String url) {
     post.thumbnailImageUrl,
     post.sampleImageUrl,
     post.videoThumbnailUrl,
-  ].any((preview) => _webUrl(preview) == url);
+  ].any((preview) => validShareMediaUrl(preview) == url);
   if (!matchesPreview) return false;
-  if (_webUrl(post.originalImageUrl) == url &&
+  if (validShareMediaUrl(post.originalImageUrl) == url &&
       _videoExtensions.contains(_urlExtension(url))) {
     return false;
   }
-  return _webUrl(post.videoUrl) != url || !_isKnownVideoUrl(post, url);
+  return validShareMediaUrl(post.videoUrl) != url ||
+      !_isKnownVideoUrl(post, url);
 }
 
 String? _directVideoUrl(Post post) {
-  final original = _webUrl(post.originalImageUrl);
+  final original = validShareMediaUrl(post.originalImageUrl);
   if (original != null &&
       _videoExtensions.contains(_urlExtension(original)) &&
       !_isUnprovenPreviewUrl(post, original)) {
     return original;
   }
-  final video = _webUrl(post.videoUrl);
+  final video = validShareMediaUrl(post.videoUrl);
   if (video != null &&
       _isKnownVideoUrl(post, video) &&
       !_isUnprovenPreviewUrl(post, video)) {
@@ -123,7 +109,7 @@ bool _isExactVideoResult(
   DownloadFileUrlExtractor extractor,
   String? value,
 ) {
-  final url = _webUrl(value ?? '');
+  final url = validShareMediaUrl(value ?? '');
   if (url == null) return false;
   final extension = _urlExtension(url);
   if (_isUnprovenPreviewUrl(post, url) ||
@@ -219,11 +205,8 @@ Future<DownloadUrlData> resolveShareMediaUrl({
       stackTrace: stackTrace,
     );
   }
-  final uri = Uri.tryParse(result?.url ?? '');
   checkShareCancellation(cancelToken);
-  if (uri == null ||
-      (uri.scheme != 'http' && uri.scheme != 'https') ||
-      uri.host.isEmpty ||
+  if (validShareMediaUrl(result?.url ?? '') == null ||
       (payload.id == SharePayloadId.video &&
           !_isExactVideoResult(post, extractor, result?.url))) {
     throw const ShareMediaException(ShareMediaFailure.unavailable);

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../images/private_image_provider.dart';
 import 'gif_conversion_service.dart';
 import 'gif_editor_selection.dart';
 import 'gif_export_contract.dart';
@@ -274,8 +275,12 @@ class _GifTrimTimelineState extends State<GifTrimTimeline> {
                                         fit: BoxFit.fill,
                                         gaplessPlayback: true,
                                       )
-                                    : Image.file(
-                                        File(widget.source.timeline!.path),
+                                    : Image(
+                                        image: PrivateImageProvider(
+                                          FileImage(
+                                            File(widget.source.timeline!.path),
+                                          ),
+                                        ),
                                         fit: BoxFit.fill,
                                         errorBuilder: (_, _, _) =>
                                             const SizedBox.shrink(),

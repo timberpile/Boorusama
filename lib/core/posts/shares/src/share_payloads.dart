@@ -1,3 +1,5 @@
+import 'package:coreutils/coreutils.dart' show tryPathSegments;
+
 enum SharePayloadId {
   image,
   original,
@@ -56,8 +58,8 @@ final class PostSharePayloads {
     String? groupLinkFile,
     String? poolLink,
   }) {
-    final image = _validWebUrl(viewerImageUrl);
-    final original = _validWebUrl(originalUrl);
+    final image = validShareMediaUrl(viewerImageUrl);
+    final original = validShareMediaUrl(originalUrl);
     final video = isVideo && canResolveExactVideo ? original : null;
 
     return PostSharePayloads(
@@ -162,6 +164,12 @@ List<SharePayload> groupShareLinks(
     ),
   ],
 ];
+
+/// A parseable URI can still throw when media consumers decode the path.
+String? validShareMediaUrl(String value) {
+  final url = _validWebUrl(value);
+  return url != null && tryPathSegments(Uri.parse(url)) != null ? url : null;
+}
 
 String? _validWebUrl(String? value) {
   final uri = value == null ? null : Uri.tryParse(value.trim());

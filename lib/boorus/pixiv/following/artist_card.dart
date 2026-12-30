@@ -3,6 +3,7 @@ import 'package:kurumi/material.dart';
 
 import '../../../core/configs/config/types.dart';
 import '../../../core/images/booru_image.dart';
+import '../../../core/images/image_request_key.dart';
 import '../../../core/posts/post/src/widgets/explicit_block_overlay.dart';
 import 'presentation.dart';
 
@@ -90,7 +91,7 @@ class PixivFollowingArtistCard extends StatelessWidget {
                               child: ExplicitContentBlockOverlay(
                                 // A revealed work must not reveal a replacement
                                 // artwork or another profile's preview at this slot.
-                                key: ValueKey((
+                                key: ImageRequestKey((
                                   config,
                                   user.id,
                                   preview.artworkId,

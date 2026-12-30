@@ -8,6 +8,7 @@ import 'package:boorusama/core/configs/network/types.dart';
 import 'package:boorusama/core/content/content_access.dart';
 import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:boorusama/core/content/content_media_dio.dart';
+import 'package:boorusama/core/http/client/coordination.dart';
 import 'package:boorusama/core/http/client/providers.dart';
 import 'package:dio/dio.dart';
 import 'package:extended_image/src/image_fetcher.dart';
@@ -25,6 +26,39 @@ const _variants = [
 
 void main() {
   for (final source in ['https://pixiv.net/', 'https://www.pixiv.net/']) {
+    test(
+      'coordinated streams recheck the Pixiv Referer from $source',
+      () async {
+        final fixture = _Fixture(source);
+        addTearDown(fixture.dispose);
+        fixture.media.options.followRedirects = true;
+        for (final url in _variants.skip(2)) {
+          fixture.adapter.redirect = 'https://foreign.test/next.png';
+          fixture.adapter.requireReferer = false;
+          final response = await fixture.media.get<ResponseBody>(
+            url,
+            options: Options(
+              headers: fixture.headers,
+              responseType: ResponseType.stream,
+              extra: const {apiMediaRequestKey: true},
+            ),
+          );
+          await response.data!.stream.drain<void>();
+          final requests = fixture.adapter.requests;
+          expect(requests, hasLength(2));
+          expect(
+            _header(requests.first.headers, 'referer'),
+            kPixivImageReferer,
+          );
+          expect(_header(requests.last.headers, 'referer'), isNull);
+          for (final hop in requests) {
+            expect(hop.followRedirects, isFalse);
+            _expectNoCredentials(hop.headers);
+          }
+          requests.clear();
+        }
+      },
+    );
     test(
       'Pixiv variants retain their public Referer through $source',
       () async {
@@ -118,6 +152,17 @@ void main() {
         'http://i.pximg.net/image.jpg',
         'https://i.pximg.net:8443/image.jpg',
       ]) {
+        for (final source in ['https://pixiv.net/', 'https://www.pixiv.net/']) {
+          expect(
+            MediaRequest.resolve(
+              url,
+              sourceUrl: source,
+              headers: fixture.headers,
+              overrides: const [],
+            ).headers['Referer'],
+            isNull,
+          );
+        }
         // Bypass the resolver deliberately: the final boundary must also reject
         // the alias on its own, including after a redirect.
         await ImageFetcher.fetchImageBytes(
@@ -215,6 +260,12 @@ class _Fixture {
         headers: _credentials,
       ),
     )..httpClientAdapter = adapter;
+    // The production engine coordinates against its API, not the profile URL.
+    coordinateApiDio(
+      sourceDio,
+      coordinator,
+      imageSource: Uri.parse(kPixivApiBaseUrl),
+    );
     sourceDio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
@@ -247,6 +298,7 @@ class _Fixture {
     'X-Api-Key': 'fixture-key',
   };
   final adapter = _CdnAdapter();
+  final coordinator = ApiRequestCoordinator();
   var authInterceptorCalls = 0;
   late final BooruConfig config;
   late final Dio sourceDio;
@@ -269,6 +321,7 @@ class _Fixture {
     subscription.close();
     container.dispose();
     sourceDio.close(force: true);
+    coordinator.dispose();
   }
 }
 

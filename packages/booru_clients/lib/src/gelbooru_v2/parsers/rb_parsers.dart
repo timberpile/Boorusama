@@ -1,3 +1,4 @@
+import 'package:coreutils/coreutils.dart' show tryPathSegments;
 import 'package:dio/dio.dart';
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' show parse;
@@ -105,7 +106,7 @@ PostV2Dto? parseRbPostHtml(
       : null;
 
   // Extract filename for image field
-  final image = fileUri?.pathSegments.lastOrNull;
+  final image = fileUri == null ? null : tryPathSegments(fileUri)?.lastOrNull;
 
   // Extract other data
   final scoreElement = document.querySelector('#psc$postId');

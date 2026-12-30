@@ -21,6 +21,7 @@ import '../../../../content/content_media_failures.dart';
 import '../../../../developer_options/blocked_media_placeholder.dart';
 import '../../../../developer_options/providers.dart';
 import '../../../../http/client/providers.dart';
+import '../../../../images/image_request_key.dart';
 import '../../../../images/providers.dart';
 import '../../../../images/booru_image.dart'
     show ErrorPlaceholder, ImageRetryButton;
@@ -289,7 +290,7 @@ class ProgressivePostImage extends ConsumerWidget {
           headers: request.headers,
         );
       },
-      key: ValueKey((mediaIdentity, config, access.key)),
+      key: ImageRequestKey((mediaIdentity, config, access.key)),
       dio: dio,
       headers: headers,
       imageUrl: safeImageUrl,

@@ -745,6 +745,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
     }
 
     ShareMediaLease? lease;
+    ProviderSubscription<Dio>? overrideClient;
     ProviderSubscription<Dio?>? videoTransport;
     try {
       if (asGif && accessKey != null) {
@@ -797,6 +798,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
           token: token,
           checkAccess: () => _checkAccess(payload),
         );
+        overrideClient = request.overrideClient;
         final service = request.service;
         if (asGif) {
           final link = BoorusamaPostLink.fromPost(post, auth: auth);
@@ -1012,6 +1014,7 @@ class _UnifiedPostShareSheetState extends ConsumerState<UnifiedPostShareSheet>
         );
       }
     } finally {
+      overrideClient?.close();
       videoTransport?.close();
       _progressVisibilityTimer?.cancel();
       _progressVisibilityTimer = null;

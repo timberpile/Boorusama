@@ -1,4 +1,5 @@
 // Package imports:
+import 'package:coreutils/coreutils.dart' show tryPathSegments;
 import 'package:equatable/equatable.dart';
 
 // Project imports:
@@ -38,13 +39,11 @@ final class MediaRequest extends Equatable {
         !permitsSourceHeaders(uri, source)) {
       return MediaRequest._(
         url: uri.replace(userInfo: '').toString(),
-        headers: {
-          ...filterSourceHeaders(headers),
-          for (final entry in headers.entries)
-            if (entry.key.toLowerCase() == 'referer' &&
-                isSafeRootReferer(entry.value, source, uri))
-              entry.key: entry.value,
-        },
+        headers: filterSourceHeaders(
+          headers,
+          source: source,
+          destination: uri,
+        ),
         overridden: true,
       );
     }
@@ -71,8 +70,12 @@ final class MediaRequest extends Equatable {
         RegExp(
           '%(?:2f|5c|2e|25)',
           caseSensitive: false,
-        ).hasMatch(uri.toString().split('?').first.split('#').first) ||
-        uri.pathSegments.any((part) => part == '.' || part == '..')) {
+        ).hasMatch(uri.toString().split('?').first.split('#').first)) {
+      return false;
+    }
+    final segments = tryPathSegments(uri);
+    if (segments == null ||
+        segments.any((part) => part == '.' || part == '..')) {
       return false;
     }
     final base = source.path.replaceFirst(RegExp(r'/+$'), '');
@@ -91,23 +94,26 @@ final class MediaRequest extends Equatable {
         !const ['', '/'].contains(referer.path)) {
       return false;
     }
-    if (referer.scheme == source.scheme &&
-        referer.host == source.host &&
-        referer.port == source.port) {
-      return true;
+    if (referer.host != 'www.pixiv.net') {
+      return referer.scheme == source.scheme &&
+          referer.host == source.host &&
+          referer.port == source.port;
     }
 
-    // The catalog uses pixiv.net, but Pixiv's media contract uses www.pixiv.net.
-    // This exact public alias is only valid for the known HTTPS media hosts;
-    // it must not become a general www alias or authenticated-origin exception.
+    // The scoped facade checks the profile; the coordinated transport checks
+    // the API root. Restrict this public Referer even for a www profile, where
+    // the generic same-origin Referer rule would allow arbitrary destinations.
     return source.scheme == 'https' &&
-        source.host == 'pixiv.net' &&
+        const [
+          'pixiv.net',
+          'www.pixiv.net',
+          'app-api.pixiv.net',
+        ].contains(source.host) &&
         source.port == 443 &&
         source.userInfo.isEmpty &&
         !source.hasQuery &&
         !source.hasFragment &&
         const ['', '/'].contains(source.path) &&
-        referer.host == 'www.pixiv.net' &&
         referer.port == 443 &&
         destination.scheme == 'https' &&
         destination.port == 443 &&
@@ -117,7 +123,11 @@ final class MediaRequest extends Equatable {
 
   /// Filters source-profile headers before sending to a replacement host.
   /// Apply destination-host clearance after this, not before.
-  static Map<String, String> filterSourceHeaders(Map<String, String> headers) {
+  static Map<String, String> filterSourceHeaders(
+    Map<String, dynamic> headers, {
+    Uri? source,
+    Uri? destination,
+  }) {
     const allowed = {
       'user-agent',
       'accept',
@@ -128,11 +138,20 @@ final class MediaRequest extends Equatable {
       'if-none-match',
       'if-modified-since',
     };
-    return Map.fromEntries(
-      headers.entries.where(
-        (entry) => allowed.contains(entry.key.toLowerCase()),
-      ),
-    );
+    final result = <String, String>{};
+    for (final entry in headers.entries) {
+      final value = entry.value;
+      if (value is! String) continue;
+      final name = entry.key.toLowerCase();
+      if (allowed.contains(name) ||
+          (name == 'referer' &&
+              source != null &&
+              destination != null &&
+              isSafeRootReferer(value, source, destination))) {
+        result[entry.key] = value;
+      }
+    }
+    return result;
   }
 
   @override

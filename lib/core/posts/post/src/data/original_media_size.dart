@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:cache_manager/cache_manager.dart';
+import 'package:coreutils/coreutils.dart' show tryPathSegments;
 import 'package:crypto/crypto.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
@@ -106,7 +107,9 @@ final class OriginalMediaTarget extends Equatable {
       return null;
     }
     final rawChecksum = post.md5.toLowerCase();
-    final originalNameParts = original.pathSegments.lastOrNull?.split('.');
+    final segments = tryPathSegments(original);
+    if (segments == null) return null;
+    final originalNameParts = segments.lastOrNull?.split('.');
     final canonicalBasename = originalNameParts?.first == rawChecksum;
     // A native Rule34 API original can name the CDN directly. The site's
     // directory-based URL fallback stays on the installation host.

@@ -9,6 +9,7 @@ import 'package:dio/dio.dart';
 import '../data/client_io.dart'
     if (dart.library.js_interop) '../data/client_web.dart'
     show reportsDisabledRedirects;
+import '../data/source_media_http_adapter.dart';
 
 import 'api_quota_key.dart';
 import 'api_quota_policy.dart';
@@ -19,11 +20,16 @@ const _actualQuotaKey = 'boorusama.request.actualQuota';
 const _cooldownKey = 'boorusama.request.cooldown';
 const apiNegotiatedKey = 'boorusama.request.negotiated';
 
-void coordinateApiDio(Dio dio, ApiRequestCoordinator coordinator) {
+void coordinateApiDio(
+  Dio dio,
+  ApiRequestCoordinator coordinator, {
+  Uri? imageSource,
+}) {
   if (dio.httpClientAdapter is CoordinatedHttpClientAdapter) return;
   dio.httpClientAdapter = CoordinatedHttpClientAdapter(
     dio.httpClientAdapter,
     coordinator,
+    imageSource: imageSource,
   );
   dio.interceptors.insert(0, ApiRequestInterceptor(dio, coordinator));
 }
@@ -70,7 +76,21 @@ mixin DiscardedResponseAccounting implements HttpClientAdapter {
 }
 
 final class CoordinatedHttpClientAdapter implements HttpClientAdapter {
-  CoordinatedHttpClientAdapter(this.delegate, this.coordinator);
+  CoordinatedHttpClientAdapter(
+    this.delegate,
+    this.coordinator, {
+    Uri? imageSource,
+  }) {
+    if (imageSource != null && imageSource.hasAuthority) {
+      _mediaRedirects = SourceMediaHttpClientAdapter(
+        delegate: _MediaTransport(delegate),
+        source: imageSource,
+        current: () => !_closed,
+      );
+    }
+  }
+
+  SourceMediaHttpClientAdapter? _mediaRedirects;
   final HttpClientAdapter delegate;
   final ApiRequestCoordinator coordinator;
   final _waiting = <CancelToken>{};
@@ -89,21 +109,16 @@ final class CoordinatedHttpClientAdapter implements HttpClientAdapter {
       );
     }
     if (options.extra[apiMediaRequestKey] == true) {
-      final response = await delegate.fetch(
-        options,
-        requestStream,
-        cancelFuture,
-      );
-      if (response.redirects case final redirects?) {
-        response.extra[effectiveMediaUriKey] = redirects.fold(
-          options.uri,
-          (uri, redirect) => uri.resolveUri(redirect.location),
-        );
-      } else if (!options.followRedirects &&
-          reportsDisabledRedirects(delegate)) {
-        response.extra[effectiveMediaUriKey] = options.uri;
+      // Check even a single hop after engine interceptors and retries. Dio
+      // downloads use streams, whereas Browse thumbnails use bytes.
+      final guard = _mediaRedirects;
+      if (guard != null &&
+          (options.responseType == ResponseType.bytes ||
+              options.responseType == ResponseType.stream)) {
+        return guard.fetch(options, requestStream, cancelFuture);
       }
-      return response;
+      return _MediaTransport(delegate)
+          .fetch(options, requestStream, cancelFuture);
     }
     final context =
         options.extra[apiRequestContextKey] as ApiRequestContext? ??
@@ -283,11 +298,39 @@ final class CoordinatedHttpClientAdapter implements HttpClientAdapter {
   @override
   void close({bool force = false}) {
     _closed = true;
+    _mediaRedirects?.close(force: force);
     for (final token in _waiting) {
       token.cancel();
     }
     delegate.close(force: force);
   }
+}
+
+/// Report the effective URI for the checked hop without re-entering the guard.
+final class _MediaTransport implements HttpClientAdapter {
+  const _MediaTransport(this.delegate);
+  final HttpClientAdapter delegate;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final response = await delegate.fetch(options, requestStream, cancelFuture);
+    if (response.redirects case final redirects?) {
+      response.extra[effectiveMediaUriKey] = redirects.fold(
+        options.uri,
+        (uri, redirect) => uri.resolveUri(redirect.location),
+      );
+    } else if (!options.followRedirects && reportsDisabledRedirects(delegate)) {
+      response.extra[effectiveMediaUriKey] = options.uri;
+    }
+    return response;
+  }
+
+  @override
+  void close({bool force = false}) {} // Borrowed from the coordinator.
 }
 
 String? _header(Map<String, List<String>> headers, String name) {

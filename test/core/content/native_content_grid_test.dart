@@ -1,5 +1,15 @@
 import 'dart:async';
 
+import 'package:booru_clients/pixiv.dart';
+import 'package:boorusama/boorus/pixiv/posts/types.dart';
+import 'package:boorusama/boorus/pixiv/works/work_mapper.dart';
+import 'package:boorusama/boorus/pixiv/works/work_presentation.dart';
+import 'package:boorusama/core/content/groups/group_source_provider.dart';
+import 'package:boorusama/core/posts/details/src/routes/details_route_context.dart';
+import 'package:boorusama/core/posts/listing/src/widgets/post_grid_item.dart';
+import 'package:boorusama/core/router.dart';
+import 'package:boorusama/core/selection/collection_selection_bar.dart';
+import 'package:flutter/services.dart';
 import 'package:boorusama/core/content/types.dart';
 import 'package:boorusama/core/content/widgets/native_content_grid.dart';
 import 'package:boorusama/core/navigation/destination_activity.dart';
@@ -30,7 +40,109 @@ GroupContentEntry entry(int id) => GroupContentEntry(
   ),
 );
 
+class _RecordingRouter extends Fake implements GoRouter {
+  final opened = <DetailsRouteContext<Post>>[];
+
+  @override
+  Future<T?> push<T extends Object?>(String location, {Object? extra}) async {
+    opened.add(extra! as DetailsRouteContext<Post>);
+    return null;
+  }
+}
+
 void main() {
+  testWidgets('a skipped Post never aliases a selectable native card', (
+    tester,
+  ) async {
+    final config = workAccess().config!;
+    final harness = FollowingTopicHarness(
+      profiles: [config],
+      overrides: [
+        booruGroupCapabilityProvider.overrideWith(
+          (ref, _) => createPixivGroupCapability(ref),
+        ),
+      ],
+    );
+    addTearDown(harness.dispose);
+    final calls = <List<String>>[];
+    await harness.pump(
+      tester,
+      Scaffold(
+        body: Consumer(
+          builder: (_, ref, _) {
+            final access = ref.watch(contentProfileAccessProvider(config.id));
+            if (access == null) return const SizedBox.shrink();
+            return NativeContentGrid(
+              access: access,
+              canSelectPost: (post) => post.illustId == 103,
+              groupSelectionActions: (_, groups) {
+                calls.add([
+                  for (final group in groups) group.summary.reference.sourceKey,
+                ]);
+                return [];
+              },
+              fetchPage: (_) async => NativeContentPage(
+                entries: pixivWorkListingEntries(
+                  PixivIllustListResult(
+                    illusts: [
+                      work(id: 101, type: 'ugoira'),
+                      work(id: 102),
+                      work(id: 103, type: 'ugoira'),
+                    ],
+                  ),
+                  access: access,
+                ),
+                hasMore: false,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final cards = find.byType(PostGridItem);
+    final grid = NativeContentGrid.controllerOf(tester.element(cards.first));
+    final router = _RecordingRouter();
+    harness.router = router;
+    await tester.tap(cards.first);
+    await tester.pumpAndSettle();
+    final opened = router.opened.single;
+    expect(opened.initialIndex, 0);
+    expect(
+      opened.entries!.first.occurrenceId,
+      grid.viewerEntries.first.occurrenceId,
+    );
+    final b = grid.viewerEntries[1].occurrenceId;
+    final c = grid.viewerEntries[2].occurrenceId;
+    await tester.longPress(find.text('Work 102'));
+    await tester.pumpAndSettle();
+    final selection = tester
+        .widget<CollectionSelectionBar>(find.byType(CollectionSelectionBar))
+        .controller;
+    expect(selection.entries, [b, c]);
+    expect(calls.last, ['work:102']);
+    await tester.tap(cards.first);
+    await tester.pumpAndSettle();
+    expect(selection.selectedKeys, {b});
+    expect(router.opened, hasLength(1));
+    calls.clear();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.tap(cards.last);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    expect(selection.selectedKeys, {b, c});
+    expect(calls, isEmpty);
+    grid.setMediaFilter(const PostMediaFilter(mediaType: MediaType.gif));
+    await tester.pumpAndSettle();
+    expect(selection.entries, [c]);
+    expect(selection.selectedKeys, {c});
+    expect(calls, isEmpty);
+    await tester.tap(cards.last);
+    await tester.pumpAndSettle();
+    expect(selection.isActive, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test(
     'group formats reproject loaded entries and retain viewer identities',
     () async {

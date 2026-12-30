@@ -72,6 +72,9 @@ class _PixivExplorePageState extends ConsumerState<PixivExplorePage> {
           child: PixivWorkGrid(
             config: config,
             queryIdentity: feed,
+            // A second pointer can change the feed before the grid rebuilds.
+            selectionSourceCurrent: () =>
+                mounted && _feed.value == feed && ref.readConfig == config,
             fetchPage: (page) {
               final client = ref.read(pixivClientProvider(config.auth));
               return switch (feed) {

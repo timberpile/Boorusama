@@ -49,7 +49,7 @@ class ImagePreloader {
       if (cacheManager case final ManagedImageCacheManager manager) {
         await manager.touch(cacheKey);
       }
-      _log('Image already cached: $url');
+      _log('Image already cached');
       return;
     }
 

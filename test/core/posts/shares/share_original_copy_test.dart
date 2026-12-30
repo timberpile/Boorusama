@@ -48,6 +48,17 @@ class _ExactExtractor implements DownloadFileUrlExtractor {
 }
 
 void main() {
+  final cachedCdn = mediaOverrideDioProvider.overrideWith((ref, config) {
+    final client = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (_, _) => fail('Expected the cached CDN original'),
+        ),
+      );
+    ref.onDispose(client.close);
+    return client;
+  });
+
   testWidgets('copying Original prepares the exact image and reports success', (
     tester,
   ) async {
@@ -134,7 +145,7 @@ void main() {
             ),
             bypassDdosHeadersProvider.overrideWith((ref, url) => const {}),
             httpHeadersProvider.overrideWith((ref, config) => const {}),
-            dioForWidgetProvider.overrideWith((ref, config) => Dio()),
+            cachedCdn,
           ],
           child: MaterialApp(
             theme: ThemeData(extensions: const [KurumiExtendedColorScheme()]),
@@ -258,7 +269,7 @@ void main() {
               ),
               bypassDdosHeadersProvider.overrideWith((ref, url) => const {}),
               httpHeadersProvider.overrideWith((ref, config) => const {}),
-              dioForWidgetProvider.overrideWith((ref, config) => Dio()),
+              cachedCdn,
             ],
             child: MaterialApp(
               theme: ThemeData(extensions: const [KurumiExtendedColorScheme()]),

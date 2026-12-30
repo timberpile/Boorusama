@@ -1,4 +1,5 @@
 // Package imports:
+import 'package:coreutils/coreutils.dart' show tryPathSegments;
 import 'package:equatable/equatable.dart';
 import 'package:foundation/foundation.dart';
 
@@ -300,7 +301,8 @@ PostMetadata? _metadataFromMap(Map<String, String> metadata) {
 
 String _extension(String path) {
   final uri = Uri.tryParse(path);
-  final segment = uri?.pathSegments.lastOrNull ?? path;
+  final segment = uri == null ? path : tryPathSegments(uri)?.lastOrNull;
+  if (segment == null) return '';
   final dot = segment.lastIndexOf('.');
   return dot < 0 ? '' : segment.substring(dot + 1);
 }

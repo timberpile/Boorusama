@@ -41,12 +41,12 @@ class ImageFetcher {
       );
 
       if (response == null || response.data == null) {
-        throw StateError('Failed to load $url: Empty response');
+        throw StateError('Failed to load image: Empty response');
       }
 
       final bytes = Uint8List.fromList(response.data!);
       if (bytes.lengthInBytes == 0) {
-        throw StateError('NetworkImage is an empty file: $resolved');
+        throw StateError('NetworkImage is an empty file');
       }
 
       if (cancelToken?.isCancelled != true) {
@@ -56,15 +56,18 @@ class ImageFetcher {
         );
       }
       return bytes;
-    } on DioException catch (e) {
-      if (e.type == DioExceptionType.cancel) {
-        _print('User canceled request $url.', printError);
-      } else {
-        _print('Failed to load $url: $e', printError);
-      }
-      rethrow;
-    } catch (e) {
-      _print('Failed to fetch $url: $e', printError);
+    } catch (error) {
+      // Exceptions may include signed URLs, headers or response bodies.
+      _print(switch (error) {
+        FetchFailure() =>
+          'FetchFailure: attemptCount: ${error.attemptCount}, '
+              'httpStatusCode: ${error.httpStatusCode}, totalDuration: ${error.totalDuration}',
+        DioException(type: DioExceptionType.cancel) =>
+          'Image request canceled.',
+        DioException() =>
+          'Failed to load image: ${error.type}, httpStatusCode: ${error.response?.statusCode}',
+        _ => 'Failed to fetch image: ${error.runtimeType}',
+      }, printError);
       rethrow;
     }
   }

@@ -22,6 +22,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../core/images/image_diagnostic_expectations.dart';
 import '../../../core/posts/details/progressive_image_test_utils.dart';
 import 'work_test_fixtures.dart';
 
@@ -74,10 +75,19 @@ void main() {
     });
   }
 
+  final markedProfile = ContentAccessContext.profile(
+    config: workAccess().config!.copyWith(login: 'profile-fixture'),
+    authEpoch: 1,
+    policyEpoch: 1,
+  );
+
   testWidgets('decoded prepared avatar paints in an inactive page', (
     tester,
   ) async {
-    final fixture = _Fixture('https://i.pximg.net/prepared-avatar.jpg');
+    final fixture = _Fixture(
+      'https://i.pximg.net/prepared-avatar.jpg?marker=query-fixture',
+      profile: markedProfile,
+    );
     addTearDown(fixture.dispose);
     await tester.pumpWidget(fixture.build(active: false, prepare: true));
     await tester.runAsync(
@@ -97,6 +107,15 @@ void main() {
         reason: 'the passive artist row paints the decoded image',
       ),
     );
+    final prepared = find.descendant(
+      of: find.byType(PixivWorkAvatarWindow),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is Positioned && widget.child is Offstage,
+        skipOffstage: false,
+      ),
+      skipOffstage: false,
+    );
+    final slot = tester.element(prepared);
     final dormant = tester
         .widget<ExtendedImage>(find.byType(ExtendedImage))
         .image;
@@ -108,12 +127,26 @@ void main() {
     );
     expect(fixture.adapter.requests, hasLength(1));
     expect(tester.takeException(), isNull);
+    expect(tester.element(prepared), same(slot));
+    expectImageDiagnosticsRedacted(slot.widget);
+    expectImageDiagnosticsRedacted(
+      tester.widget<BooruImage>(
+        find.descendant(
+          of: prepared,
+          matching: find.byType(BooruImage, skipOffstage: false),
+          skipOffstage: false,
+        ),
+      ),
+    );
   });
 
   testWidgets('popup coverage keeps a mounted avatar for its current actor', (
     tester,
   ) async {
-    final fixture = _Fixture('https://i.pximg.net/user-profile/popup.png');
+    final fixture = _Fixture(
+      'https://i.pximg.net/user-profile/popup.png?marker=query-fixture',
+      profile: markedProfile,
+    );
     addTearDown(fixture.dispose);
     final avatar = find.byType(BooruImage);
     final decoded = find.byType(ExtendedRawImage);
@@ -141,6 +174,7 @@ void main() {
       ),
     );
     final before = tester.element(avatar);
+    final activeImage = before.widget;
     await tester.pumpWidget(fixture.build(active: false, popupCovered: true));
     expect(tester.element(avatar), same(before));
     expect(tester.widget<ExtendedRawImage>(decoded).image, isNotNull);
@@ -151,6 +185,7 @@ void main() {
     expect(avatar, findsNothing);
     expect(find.text('A'), findsOneWidget);
     expect(fixture.adapter.requests, hasLength(1));
+    expectImageDiagnosticsRedacted(activeImage);
   });
 
   testWidgets(
@@ -295,7 +330,9 @@ void main() {
 }
 
 class _Fixture {
-  _Fixture(String? avatar) : url = avatar ?? '' {
+  _Fixture(String? avatar, {ContentAccessContext? profile})
+    : url = avatar ?? '',
+      access = profile ?? workAccess() {
     container = ProviderContainer(
       overrides: [
         booruConfigProvider.overrideWith(
@@ -336,7 +373,7 @@ class _Fixture {
     );
   }
   final String url;
-  final access = workAccess();
+  final ContentAccessContext access;
   final unrelated = workAccess(id: '22222222-2222-4222-8222-222222222222');
   late final globalProfile = StateProvider<BooruConfig>(
     (ref) => access.config!,

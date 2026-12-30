@@ -10,6 +10,7 @@ import '../configs/config/types.dart';
 import '../configs/manage/providers.dart';
 import '../content/content_access_provider.dart';
 import '../errors/types.dart' show rateLimitWaitText;
+import '../images/private_image_provider.dart';
 import '../posts/cross_profile_lookup/iqdb_lookup.dart';
 import '../posts/cross_profile_lookup/lookup_preferences.dart';
 import '../posts/cross_profile_lookup/lookup_selector.dart';
@@ -619,7 +620,7 @@ class _CandidateViewerState extends ConsumerState<_CandidateViewer> {
   var _applying = false;
   var _closed = false;
   LocalMediaEnrichmentIssue? _issue;
-  FileImage? _originalProvider;
+  ImageProvider<FileImage>? _originalProvider;
   ImageStream? _originalStream;
   ImageStreamListener? _originalListener;
   ImageInfo? _originalFrame;
@@ -634,13 +635,15 @@ class _CandidateViewerState extends ConsumerState<_CandidateViewer> {
         final file = local?.item.id == widget.review.item.id
             ? local?.file
             : null;
-        _loadOriginal(file == null ? null : FileImage(file));
+        _loadOriginal(
+          file == null ? null : PrivateImageProvider(FileImage(file)),
+        );
       },
       fireImmediately: true,
     );
   }
 
-  void _loadOriginal(FileImage? provider) {
+  void _loadOriginal(ImageProvider<FileImage>? provider) {
     if (_originalProvider == provider) return;
     _originalProvider = provider;
     _stopDecodingOriginal();

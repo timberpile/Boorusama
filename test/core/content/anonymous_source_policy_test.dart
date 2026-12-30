@@ -4,6 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   const policy = AnonymousSourcePolicy();
+  test('undecodable public media paths are denied', () {
+    final source = policy.forNamespace(BooruType.gelbooruV2, 'hypnohub.net')!;
+    const base = 'https://hypnohub.net/images/';
+    expect(source.allowsMedia(Uri.parse('$base%FF.jpg')), isFalse);
+    expect(source.allowsMedia(Uri.parse('$base%C3%A9.jpg')), isTrue);
+  });
+
   test('requested public sites reuse catalog eligibility with bounded transports', () {
     final eshuushuu = policy.resolve(
       BooruType.eshuushuu,

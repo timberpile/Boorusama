@@ -18,6 +18,7 @@ import '../../../../ddos/handler/providers.dart';
 import '../../../../developer_options/providers.dart';
 import '../coordination/api_request_coordinator.dart';
 import '../coordination/api_auth_refresh_registry.dart';
+import '../data/source_media_http_adapter.dart';
 import '../types/dio_options.dart';
 import '../types/http_utils.dart';
 import '../types/network_protocol_info.dart';
@@ -102,7 +103,7 @@ final mediaOverrideDioProvider = Provider.autoDispose
       }
       final dio = newDio(
         options: DioOptions(
-          ddosProtectionHandler: ref.watch(httpDdosProtectionBypassProvider),
+          ddosProtectionHandler: ref.watch(publicReadProtectionHandlerProvider),
           baseUrl: '',
           userAgent: ref.watch(defaultUserAgentProvider),
           loggerService: ref.watch(loggerProvider),
@@ -118,7 +119,20 @@ final mediaOverrideDioProvider = Provider.autoDispose
               false,
         ),
       );
-      ref.onDispose(dio.close);
+      // Domain cookies can match both the profile and a sibling media host.
+      // Use the host-only public clearance jar, then check every hop below
+      // protection and its retries, including same-host installation changes.
+      final transport = dio.httpClientAdapter;
+      dio.httpClientAdapter = SourceMediaHttpClientAdapter(
+        delegate: transport,
+        source: Uri.tryParse(config.url) ?? Uri(),
+        current: () => true,
+        replacement: true,
+      );
+      ref.onDispose(() {
+        dio.close();
+        transport.close();
+      });
       return dio;
     });
 

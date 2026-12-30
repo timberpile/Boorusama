@@ -9,6 +9,7 @@ import '../../../content/content_access_provider.dart';
 import '../../../content/groups/group_capability.dart';
 import '../../../navigation/app_navigation.dart';
 import '../../../navigation/destination_activity.dart';
+import '../../../selection/collection_selection_bar.dart';
 import '../../../widgets/multi_select_button.dart';
 import '../../providers.dart';
 import '../types/content_group_bookmark.dart';
@@ -56,6 +57,7 @@ class SelectedContentGroupsBookmarkButton extends ConsumerWidget {
 
   Future<void> _select(
     BuildContext context,
+    BuildContext owner,
     ProviderContainer container,
     BookmarkMultiSelectionOperation operation,
   ) async {
@@ -63,7 +65,7 @@ class SelectedContentGroupsBookmarkButton extends ConsumerWidget {
     if (!NavigationActivity.of(context)) return;
     final navigator = Navigator.of(context, rootNavigator: true);
     void validate() {
-      if (!context.mounted || !_valid(container, captured)) {
+      if (!owner.mounted || !_valid(container, captured)) {
         throw StateError('Selected group access changed');
       }
     }
@@ -166,8 +168,15 @@ class SelectedContentGroupsBookmarkButton extends ConsumerWidget {
         );
     final icon = Icon(Symbols.bookmark, fill: allSaved ? 1 : 0);
     final label = context.t.post.action.bookmark;
-    void add() =>
-        _select(context, container, BookmarkMultiSelectionOperation.add);
+    final dispatch = context
+        .findAncestorWidgetOfExactType<CollectionSelectionBar>()
+        ?.dispatch;
+    void start(BookmarkMultiSelectionOperation operation) {
+      if (!context.mounted || !(dispatch?.current() ?? true)) return;
+      _select(context, dispatch?.owner ?? context, container, operation);
+    }
+
+    void add() => start(BookmarkMultiSelectionOperation.add);
     if (showBulkMembershipActions && groups.length > 1) {
       final strings = context.t.bookmark.bulk;
       return MultiSelectPopupButton(
@@ -183,11 +192,7 @@ class SelectedContentGroupsBookmarkButton extends ConsumerWidget {
           KurumiPopupMenuItem(
             title: Text(strings.remove),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => _select(
-              context,
-              container,
-              BookmarkMultiSelectionOperation.remove,
-            ),
+            onTap: () => start(BookmarkMultiSelectionOperation.remove),
           ),
         ],
       );

@@ -14,11 +14,14 @@ import 'package:kurumi/kurumi.dart';
 import 'package:i18n/src/gen/strings.g.dart' show TranslationProvider;
 
 // Project imports:
+import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/images/booru_image.dart';
 import 'package:boorusama/core/images/providers.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/developer_options/providers.dart';
 import 'package:boorusama/core/http/client/providers.dart';
+import 'package:boorusama/core/posts/listing/src/widgets/post_grid_item.dart';
+import 'package:boorusama/core/posts/listing/types.dart';
 import 'package:boorusama/core/settings/providers.dart';
 import 'package:boorusama/core/settings/types.dart';
 import 'package:boorusama/foundation/info/device_info.dart';
@@ -26,6 +29,59 @@ import 'package:boorusama/foundation/info/device_info.dart';
 import '../posts/details/progressive_image_test_utils.dart' as images;
 
 void main() {
+  for (final engine in [
+    BooruType.danbooru,
+    BooruType.gelbooruV2,
+    BooruType.hydrus,
+  ]) {
+    testWidgets('${engine.name} isolates malformed grid image paths', (
+      tester,
+    ) async {
+      final config = BooruConfig.defaultConfig(
+        booruType: engine,
+        url: 'https://example.test/',
+        customDownloadFileNameFormat: null,
+      ).auth;
+      final source = Dio()..httpClientAdapter = _PendingAdapter();
+      final filtered = Dio()..httpClientAdapter = _PendingAdapter();
+      addTearDown(() => source.close(force: true));
+      addTearDown(() => filtered.close(force: true));
+      await tester.pumpWidget(
+        _booruApp(
+          source,
+          PostGridImage(
+            config: config,
+            media: const GridThumbnailMedia(
+              url: 'https://example.test/%FF.jpg',
+              placeholderUrl: 'https://example.test/%C3%A9.jpg',
+              fallbackUrl: 'https://example.test/%E2%82.jpg',
+              aspectRatio: 1,
+            ),
+          ),
+          overrides: [
+            dioForWidgetProvider(config).overrideWithValue(source),
+            mediaOverrideDioProvider(config).overrideWithValue(filtered),
+            httpHeadersProvider(config).overrideWithValue({
+              'Authorization': 'fixture',
+              'User-Agent': 'grid',
+            }),
+          ],
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      final image = tester.widget<BooruRawImage>(find.byType(BooruRawImage));
+      expect(image.dio, same(filtered));
+      expect(image.headers, {'User-Agent': 'grid'});
+      expect(image.fallbackDio, same(filtered));
+      expect(image.fallbackHeaders, {'User-Agent': 'grid'});
+      expect(image.placeholderDio, same(source));
+      expect(image.placeholderHeaders?['Authorization'], 'fixture');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+      tester.binding.imageCache.clear();
+    });
+  }
+
   testWidgets(
     'HTTP 404 advances extensions and a decoded PNG stops the chain',
     (
@@ -267,7 +323,11 @@ class _PendingAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-Widget _booruApp(Dio dio, Widget child) => ProviderScope(
+Widget _booruApp(
+  Dio dio,
+  Widget child, {
+  List<Override> overrides = const [],
+}) => ProviderScope(
   overrides: [
     automaticMediaLoadingEnabledProvider.overrideWithValue(true),
     dioForWidgetProvider(BooruConfig.empty.auth).overrideWithValue(dio),
@@ -281,6 +341,7 @@ Widget _booruApp(Dio dio, Widget child) => ProviderScope(
       images.TestImageCache({}),
     ),
     deviceInfoProvider.overrideWithValue(const DeviceInfo()),
+    ...overrides,
   ],
   child: _testApp(child),
 );

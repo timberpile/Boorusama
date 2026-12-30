@@ -54,6 +54,7 @@ Future<String> shareTemporaryPath(WidgetRef ref, CancelToken? token) async {
 Future<
   ({
     ShareMediaPreparation service,
+    ProviderSubscription<Dio>? overrideClient,
     String url,
     Map<String, String> headers,
     String originalUrl,
@@ -95,13 +96,15 @@ prepareRemoteShareRequest({
       .resolveMedia(
         request.url,
         headers: ref.read(httpHeadersProvider(auth)),
-        sourceUrl: accessKey == null ? null : auth.url,
+        sourceUrl: auth.url,
       );
   if (!permittedShareMedia(auth, media.url)) {
     throw const ShareMediaException(ShareMediaFailure.unavailable);
   }
   var bypassHeaders = const <String, String>{};
-  if (!public) {
+  // The profile jar can also match sibling installations. Replacement clients
+  // handle their own public clearance without borrowing profile cookies.
+  if (!public && !media.overridden) {
     try {
       bypassHeaders = await awaitShareOrCancellation(
         ref.read(bypassDdosHeadersProvider(media.url).future),
@@ -123,6 +126,11 @@ prepareRemoteShareRequest({
     }
   }
   check();
+  // Only unbound shares borrow an auto-disposed replacement client. Bound
+  // callers already pin their scoped transport for the acquisition.
+  final overrideClient = accessKey == null && !public && media.overridden
+      ? ref.listenManual(mediaOverrideDioProvider(auth), (_, _) {})
+      : null;
   final service = ShareMediaPreparation(
     rootPath: rootPath,
     dio: asGif && accessKey != null
@@ -130,11 +138,7 @@ prepareRemoteShareRequest({
               (throw const ShareMediaException(ShareMediaFailure.cancelled))
         : accessKey != null
         ? ref.read(contentMediaDioProvider(accessKey))
-        : public
-        ? ref.read(dioForWidgetProvider(auth))
-        : media.overridden
-        ? ref.read(mediaOverrideDioProvider(auth))
-        : ref.read(dioForWidgetProvider(auth)),
+        : overrideClient?.read() ?? ref.read(dioForWidgetProvider(auth)),
     cachedBytes: (url) async => imageCacheManager?.getCachedFileBytes(
       imageCacheManager.generateCacheKey(url),
     ),
@@ -142,6 +146,7 @@ prepareRemoteShareRequest({
   );
   return (
     service: service,
+    overrideClient: overrideClient,
     url: media.url,
     headers: {
       ...media.headers,

@@ -38,6 +38,7 @@ class PoolGridItem extends ConsumerWidget {
     this.showKindIcon = true,
     this.sourceIcon,
     this.trailingAction,
+    this.thumbnailBuilder,
     this.padding = const EdgeInsets.all(2),
     super.key,
   });
@@ -56,6 +57,7 @@ class PoolGridItem extends ConsumerWidget {
   final bool showKindIcon;
   final Widget? sourceIcon;
   final Widget? trailingAction;
+  final Widget Function(Widget thumbnail)? thumbnailBuilder;
   final EdgeInsetsGeometry padding;
 
   String? _visibleCount(BuildContext context, double availableWidth) {
@@ -104,6 +106,29 @@ class PoolGridItem extends ConsumerWidget {
         : '$total';
     final spokenLabel = typeLabel + (fullCount == null ? '' : ' · $fullCount');
 
+    final thumbnail = Stack(
+      children: [
+        Positioned.fill(child: image),
+        Positioned.fill(
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              highlightColor: Colors.transparent,
+              splashFactory: FasterInkSplash.splashFactory,
+              splashColor: Colors.black38,
+              onTap: onTap,
+            ),
+          ),
+        ),
+        if (trailingAction case final action?)
+          PositionedDirectional(
+            end: 4,
+            bottom: 4,
+            child: action,
+          ),
+      ],
+    );
+
     return Padding(
       padding: padding,
       child: Stack(
@@ -113,28 +138,7 @@ class PoolGridItem extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Flexible(
-                child: Stack(
-                  children: [
-                    Positioned.fill(child: image),
-                    Positioned.fill(
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          highlightColor: Colors.transparent,
-                          splashFactory: FasterInkSplash.splashFactory,
-                          splashColor: Colors.black38,
-                          onTap: onTap,
-                        ),
-                      ),
-                    ),
-                    if (trailingAction case final action?)
-                      PositionedDirectional(
-                        end: 4,
-                        bottom: 4,
-                        child: action,
-                      ),
-                  ],
-                ),
+                child: thumbnailBuilder?.call(thumbnail) ?? thumbnail,
               ),
               if (name case final name? when name.isNotEmpty)
                 GridCardTitle(name),

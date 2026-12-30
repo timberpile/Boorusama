@@ -16,12 +16,14 @@ class DefaultSelectableItem<T extends Post> extends StatelessWidget {
     required this.config,
     super.key,
     this.indicatorSize,
+    this.onPreview,
   });
 
   final int index;
   final T post;
   final Widget item;
   final double? indicatorSize;
+  final VoidCallback? onPreview;
   final BooruConfigAuth config;
 
   @override
@@ -35,11 +37,13 @@ class DefaultSelectableItem<T extends Post> extends StatelessWidget {
           indicatorSize: indicatorSize,
           isInSelectionMode: SelectionMode.of(context).isActive,
           isSelected: isSelected,
-          onPreview: () => goToImagePreviewPage(
-            context,
-            post,
-            config,
-          ),
+          onPreview:
+              onPreview ??
+              () => goToImagePreviewPage(
+                context,
+                post,
+                config,
+              ),
         );
       },
     );

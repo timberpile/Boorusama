@@ -7,6 +7,17 @@ import 'package:dio/dio.dart';
 import 'package:test/test.dart';
 
 void main() {
+  for (final (name, check, path) in [
+    ('video', rule34VideoAllowsMedia, 'get_file/1/file.mp4'),
+    ('poster', rule34VideoAllowsPoster, 'contents/1/file.jpg'),
+  ]) {
+    test('undecodable Rule34Video $name path is denied', () {
+      final url = 'https://rule34video.com/$path';
+      expect(check(Uri.parse(url.replaceFirst('file.', '%E2%82.'))), isFalse);
+      expect(check(Uri.parse(url.replaceFirst('file.', '%C3%A9.'))), isTrue);
+    });
+  }
+
   late Dio dio;
   late Rule34VideoClient client;
   late _FixtureAdapter adapter;

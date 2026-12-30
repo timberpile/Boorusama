@@ -26,6 +26,8 @@ import '../../../../developer_options/blocked_media_placeholder.dart';
 import '../../../../developer_options/providers.dart';
 import '../../../../http/client/providers.dart';
 import '../../../../images/booru_image.dart' show ErrorPlaceholder;
+import '../../../../images/image_request_key.dart';
+import '../../../../images/private_image_provider.dart';
 import '../../../../navigation/destination_activity.dart';
 import '../../../../local_media/local_media_providers.dart';
 import '../../../../local_media/local_media_reference.dart';
@@ -435,8 +437,8 @@ class PostMedia<T extends Post> extends ConsumerWidget {
     }
 
     final image = _LocalMediaImage(
-      key: ValueKey((reference, imageController)),
-      image: FileImage(file),
+      key: ImageRequestKey((reference, imageController)),
+      image: PrivateImageProvider(FileImage(file)),
       controller: imageController,
       onDecoded: (size) {
         onRepresentationChanged?.call(true);
@@ -489,7 +491,7 @@ class _LocalMediaImage extends StatefulWidget {
     super.key,
   });
 
-  final FileImage image;
+  final ImageProvider<FileImage> image;
   final ExtendedImageController? controller;
   final ValueChanged<Size> onDecoded;
 

@@ -1,3 +1,4 @@
+import 'package:coreutils/coreutils.dart' show tryPathSegments;
 import 'package:equatable/equatable.dart';
 
 import '../boorus/booru/types.dart';
@@ -284,7 +285,9 @@ bool _safeHttps(Uri uri) =>
 bool _safePath(Uri uri) =>
     !uri.path.contains(r'\') &&
     !RegExp('%(?:2f|5c|2e|25)', caseSensitive: false).hasMatch(uri.path) &&
-    !uri.pathSegments.any((segment) => segment == '.' || segment == '..');
+    (tryPathSegments(uri)
+            ?.every((segment) => segment != '.' && segment != '..') ??
+        false);
 
 bool _credentialParameter(String name) => const {
   'api_key',

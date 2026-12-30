@@ -196,6 +196,21 @@ void main() {
     }
 
     test('omits works without usable originals', () {
+      final remaining = illustDtoToPosts(
+        illust(
+          pageCount: 2,
+          metaPages: [
+            {
+              'image_urls': {'original': 'https://i.pximg.net/img/%FF.jpg'},
+            },
+            {
+              'image_urls': {'original': 'https://i.pximg.net/img/%C3%A9.jpg'},
+            },
+          ],
+        ),
+      );
+      expect(remaining.single.pageIndex, 1);
+
       expect(
         illustDtoToPosts(
           illust(pageCount: 3, metaSinglePage: {}, metaPages: [{}, null, {}]),

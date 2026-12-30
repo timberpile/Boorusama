@@ -9,10 +9,15 @@ class CollectionSelectionBar extends StatelessWidget {
   const CollectionSelectionBar({
     required this.controller,
     required this.actions,
+    this.dispatch,
     super.key,
   });
   final OrderedSelectionController controller;
   final List<Widget> actions;
+
+  /// Entry-dependent actions check this at dispatch. Once admitted, the
+  /// request belongs to the source view, not to the transient action button.
+  final ({BuildContext owner, bool Function() current})? dispatch;
 
   @override
   Widget build(BuildContext context) => Material(

@@ -161,10 +161,6 @@ class CustomCachedNetworkAvifImageProvider
     }
   }
 
-  @override
-  String describeAvifSource(CustomCachedNetworkAvifImageProvider key) =>
-      key.url;
-
   Object? get _cacheDomain => switch (cacheManager) {
     ManagedImageCacheManager(:final cacheDomain) => cacheDomain,
     final manager => manager,
@@ -201,6 +197,5 @@ class CustomCachedNetworkAvifImageProvider
   );
 
   @override
-  String toString() =>
-      'CustomCachedNetworkAvifImageProvider($url, scale: $scale)';
+  String toString() => 'CustomCachedNetworkAvifImageProvider(scale: $scale)';
 }

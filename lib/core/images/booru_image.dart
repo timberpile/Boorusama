@@ -24,6 +24,7 @@ import '../http/client/providers.dart';
 import '../posts/details/src/types/post_presentation_fallback_reason.dart';
 import '../settings/providers.dart';
 import 'image_quality.dart';
+import 'image_request_key.dart';
 import 'providers.dart';
 
 const _defaultRadius = BorderRadius.all(Radius.circular(8));
@@ -215,7 +216,7 @@ class BooruImage extends ConsumerWidget {
 
     return BooruRawImage(
       key: retainThumbnail
-          ? _ThumbnailRequestKey((
+          ? ImageRequestKey((
               config,
               access.key,
               imageRequest,
@@ -224,7 +225,7 @@ class BooruImage extends ConsumerWidget {
               thumbnailDio,
               scopedManager,
             ))
-          : ValueKey((access.key, imageUrl)),
+          : ImageRequestKey((access.key, imageUrl)),
       dio: primaryDio,
       imageUrl: imageRequest.url,
       placeholderUrl: safePlaceholder == null ? null : placeholderRequest.url,
@@ -282,14 +283,6 @@ class BooruImage extends ConsumerWidget {
           : null,
     );
   }
-}
-
-class _ThumbnailRequestKey extends ValueKey<Object> {
-  const _ThumbnailRequestKey(super.value);
-
-  // Profile credentials and resolved headers must stay out of diagnostics.
-  @override
-  String toString() => '[thumbnail request]';
 }
 
 class BooruRawImage extends StatelessWidget {
@@ -482,7 +475,7 @@ class BooruRawImage extends StatelessWidget {
               // slot. Keep the thumbnail's element and image stream there.
               Widget retainedThumbnail(String url, {required bool showRetry}) =>
                   _ImageRetryControllerScope(
-                    key: ValueKey(url),
+                    key: ImageRequestKey(url),
                     beforeRetry: () => _clearFailedCache(url),
                     builder: (thumbnailController, retryThumbnail) =>
                         _ContentMediaImageState(

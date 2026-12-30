@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:coreutils/coreutils.dart';
 import 'package:dio/dio.dart';
 
 import '../../../../configs/network/types.dart';
@@ -12,11 +13,13 @@ final class SourceMediaHttpClientAdapter implements HttpClientAdapter {
     required this.delegate,
     required this.source,
     required this.current,
+    this.replacement = false,
   });
 
   final HttpClientAdapter delegate;
   final Uri source;
   final bool Function() current;
+  final bool replacement;
   final _pending = <Completer<void>>{};
   var _closed = false;
 
@@ -49,14 +52,14 @@ final class SourceMediaHttpClientAdapter implements HttpClientAdapter {
         ),
       );
     }
+    bool revoked() => _closed || cancelled.isCompleted || !current();
+    Never deny() => throw DioException(
+      requestOptions: options,
+      type: DioExceptionType.cancel,
+      message: 'Media access revoked',
+    );
     void check() {
-      if (_closed || cancelled.isCompleted || !current()) {
-        throw DioException(
-          requestOptions: options,
-          type: DioExceptionType.cancel,
-          message: 'Media access revoked',
-        );
-      }
+      if (revoked()) deny();
     }
 
     var request = options;
@@ -64,6 +67,11 @@ final class SourceMediaHttpClientAdapter implements HttpClientAdapter {
     var redirects = 0;
     var handedOff = false;
     try {
+      final first = options.uri;
+      final clearanceOrigin =
+          replacement && first.scheme == 'https' && first.host != source.host
+          ? first.replace(path: '')
+          : null;
       while (true) {
         check();
         final uri = request.uri;
@@ -74,34 +82,44 @@ final class SourceMediaHttpClientAdapter implements HttpClientAdapter {
             message: 'Invalid media destination',
           );
         }
-        final headers = _withinSource(uri)
+        final trusted =
+            !replacement && MediaRequest.permitsSourceHeaders(uri, source);
+        final headers = trusted
             ? Map<String, dynamic>.of(request.headers)
-            : _safeHeaders(request.headers, uri);
-        final fetch = delegate
-            .fetch(
-              request.copyWith(headers: headers, followRedirects: false),
-              null,
-              cancelled.future,
-            )
-            .then((body) {
-              if (cancelled.isCompleted || _closed || !current()) {
-                unawaited(body.stream.listen(null).cancel());
-              }
-              return body;
-            });
+            : MediaRequest.filterSourceHeaders(
+                request.headers,
+                source: source,
+                destination: uri,
+              );
+        // A replacement may carry its own host-only public clearance. Never
+        // restore a cookie from the initial request after a rejected hop.
+        if (clearanceOrigin != null &&
+            MediaRequest.permitsSourceHeaders(uri, clearanceOrigin)) {
+          final cookie = request.headers['cookie'];
+          if (cookie is String) {
+            final clearance = CookieUtils.parseCookieHeader(
+              cookie,
+            )['cf_clearance'];
+            if (clearance != null && clearance.isNotEmpty) {
+              headers['cookie'] = 'cf_clearance=$clearance';
+            }
+          }
+        }
+        final fetch = delegate.fetch(
+          request.copyWith(headers: headers, followRedirects: false),
+          null,
+          cancelled.future,
+        );
         final body = await Future.any<ResponseBody?>([
           fetch,
           cancelled.future.then((_) => null),
         ]);
-        if (body == null) {
-          check();
-          throw StateError('Media access revoked');
-        }
-        if (_closed || cancelled.isCompleted || !current()) {
-          if (!_closed && !cancelled.isCompleted) {
-            await body.stream.listen(null).cancel();
-          }
-          check();
+        if (body == null || revoked()) {
+          // The delegate may still return a body after losing the race.
+          fetch
+              .then((lateBody) => lateBody.stream.listen(null).cancel())
+              .ignore();
+          deny();
         }
         final location = [
           for (final entry in body.headers.entries)
@@ -136,6 +154,10 @@ final class SourceMediaHttpClientAdapter implements HttpClientAdapter {
           headers: headers,
         );
       }
+    } catch (_) {
+      // An abort can beat the cancellation signal to the headers.
+      check();
+      rethrow;
     } finally {
       if (!handedOff) _finish(cancelled);
     }
@@ -145,27 +167,54 @@ final class SourceMediaHttpClientAdapter implements HttpClientAdapter {
     Stream<Uint8List> stream,
     Completer<void> cancelled,
     void Function() check,
-  ) async* {
-    final iterator = StreamIterator(stream);
-    final cancellation = cancelled.future.then<bool>((_) => false);
-    try {
-      while (await Future.any([iterator.moveNext(), cancellation])) {
-        if (cancelled.isCompleted) return;
-        check();
-        yield iterator.current;
-      }
-      // Closing the consumer can cancel the subscription as the cancellation
-      // signal wakes this generator. Finish quietly in that case, so there is
-      // no late error to deliver to an already disconnected reader.
-      if (!cancelled.isCompleted) check();
-    } catch (_) {
-      // The adapter may report its own abort error before the cancellation
-      // future wins the race above. A live consumer still sees real errors.
-      if (!cancelled.isCompleted) rethrow;
-    } finally {
-      await iterator.cancel();
+  ) {
+    final output = StreamController<Uint8List>();
+    late final StreamSubscription<Uint8List> upstream;
+    Future<void>? cleanup;
+
+    Future<void> release() async {
       _finish(cancelled);
+      try {
+        await upstream.cancel();
+      } catch (_) {
+        // An abort during cleanup must not replace the terminal event or
+        // escape after the downstream subscription has been disposed.
+      }
     }
+
+    Future<void> stop() => cleanup ??= release();
+
+    // Downstream disposal is silent. Revocation, including an abort or EOF
+    // racing it, must instead fail any reader still waiting for the body.
+    void forward({Uint8List? data, Object? error, StackTrace? stack}) {
+      if (cleanup != null) return;
+      try {
+        check();
+        if (data != null) {
+          output.add(data);
+          return;
+        }
+        if (error != null) output.addError(error, stack);
+      } catch (e, trace) {
+        output.addError(e, trace);
+      }
+      unawaited(output.close());
+      unawaited(stop());
+    }
+
+    output.onListen = () {
+      upstream = stream.listen(
+        (data) => forward(data: data),
+        onError: (Object error, StackTrace stack) =>
+            forward(error: error, stack: stack),
+        onDone: forward,
+      );
+      unawaited(cancelled.future.then((_) => forward()));
+    };
+    output.onPause = () => upstream.pause();
+    output.onResume = () => upstream.resume();
+    output.onCancel = stop;
+    return output.stream;
   }
 
   void _finish(Completer<void> cancelled) {
@@ -177,36 +226,6 @@ final class SourceMediaHttpClientAdapter implements HttpClientAdapter {
       const ['http', 'https'].contains(uri.scheme) &&
       uri.host.isNotEmpty &&
       uri.userInfo.isEmpty;
-
-  bool _withinSource(Uri uri) {
-    return MediaRequest.permitsSourceHeaders(uri, source);
-  }
-
-  Map<String, dynamic> _safeHeaders(
-    Map<String, dynamic> headers,
-    Uri destination,
-  ) {
-    final strings = <String, String>{};
-    for (final entry in headers.entries) {
-      if (entry.value is String) strings[entry.key] = entry.value as String;
-    }
-    final result = <String, dynamic>{
-      ...MediaRequest.filterSourceHeaders(strings),
-    };
-    for (final entry in headers.entries) {
-      if (entry.key.toLowerCase() != 'referer' || entry.value is! String) {
-        continue;
-      }
-      if (MediaRequest.isSafeRootReferer(
-        entry.value as String,
-        source,
-        destination,
-      )) {
-        result[entry.key] = entry.value;
-      }
-    }
-    return result;
-  }
 
   @override
   void close({bool force = false}) {

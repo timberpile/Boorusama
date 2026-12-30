@@ -10,6 +10,46 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../../bulk_downloads/common.dart';
 
 void main() {
+  test(
+    'bad UTF-8 cannot displace a display alternative or supply Original',
+    () async {
+      const bad = 'https://site.test/%FF/file.jpg';
+      const sample = 'https://site.test/%C3%A9.jpg';
+      final item = dummyPost(originalImageUrl: bad, sampleImageUrl: sample);
+      expect(resolveShareImageUrl(post: item, viewerImageUrl: bad), sample);
+      expect(
+        hasExactOriginalSource(item, const UrlInsidePostExtractor()),
+        isFalse,
+      );
+      expect(
+        hasExactVideoSource(
+          dummyPost(format: 'mp4', videoUrl: 'https://site.test/%C3.mp4'),
+          const UrlInsidePostExtractor(),
+        ),
+        isFalse,
+      );
+      await expectLater(
+        resolveShareMediaUrl(
+          payload: const SharePayload(
+            id: SharePayloadId.original,
+            value: null,
+            canCopy: false,
+            canShare: true,
+          ),
+          post: dummyPost(originalImageUrl: 'https://site.test/valid.jpg'),
+          extractor: const _Extractor(DownloadUrlData.urlOnly(bad)),
+        ),
+        throwsA(
+          isA<ShareMediaException>().having(
+            (e) => e.failure,
+            'failure',
+            ShareMediaFailure.unavailable,
+          ),
+        ),
+      );
+    },
+  );
+
   final post = dummyPost(
     id: 42,
     originalImageUrl: 'https://site.test/preview.jpg',

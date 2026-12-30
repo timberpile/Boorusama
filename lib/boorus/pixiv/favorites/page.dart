@@ -94,6 +94,7 @@ class _FavoritesViewState extends ConsumerState<_FavoritesView> {
       );
     }
     final strings = context.t.pixiv.explore.follow_restrict;
+    final session = _session;
     return CustomContextMenuOverlay(
       child: PixivWorkGrid(
         key: ValueKey(sessionKey),
@@ -101,6 +102,12 @@ class _FavoritesViewState extends ConsumerState<_FavoritesView> {
         queryIdentity: sessionKey,
         pageMode: PageMode.infinite,
         favoriteVisibility: _visibility,
+        // A second pointer can switch lists before this grid is unmounted.
+        selectionSourceCurrent: () =>
+            mounted &&
+            session == _session &&
+            _visibility == sessionKey.visibility &&
+            ref.readConfig == sessionKey.config,
         fetchPage: _session!.fetch,
         sliverHeaders: [
           KurumiSliverAppBar(

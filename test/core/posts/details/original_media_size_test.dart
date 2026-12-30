@@ -90,6 +90,25 @@ CompletedMediaTransfer? _transfer(
 );
 
 void main() {
+  test('undecodable originals cannot establish media size', () {
+    final post = _post(url: _original.replaceFirst('/ab/', '/%FF/'));
+    expect(OriginalMediaTarget.fromPost(post, _config.auth), isNull);
+  });
+
+  test(
+    'undecodable bookmark paths preserve the URL without guessing format',
+    () {
+      const url = 'https://site.test/%FF.jpg';
+      final bookmark = PostBookmark.empty.copyWith(originalUrl: url);
+      expect(bookmark.originalUrl, url);
+      expect(bookmark.format, isEmpty);
+      expect(
+        bookmark.copyWith(originalUrl: 'https://site.test/%C3%A9.gif').format,
+        'gif',
+      );
+    },
+  );
+
   test('requires evidence tied to the exact original path and revision', () {
     final post = _post();
     final target = OriginalMediaTarget.fromPost(post, _config.auth)!;
