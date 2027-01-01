@@ -4,6 +4,7 @@ import 'package:kurumi/material.dart';
 
 import '../../boorus/danbooru/users/user/providers.dart';
 import '../../boorus/navigation_capabilities.dart';
+import '../../boorus/registry.dart';
 import '../../boorus/nhentai/availability.dart';
 import '../../boorus/rule34video/account/session.dart';
 import '../../boorus/rule34video/account/automatic_sign_in.dart';
@@ -43,6 +44,9 @@ final navigationCapabilitiesProvider =
             nhentaiAvailable: ref.watch(nhentaiAvailableProvider),
             rule34VideoSignedIn: _hasRule34VideoAccount(ref, config),
             loginDetails: ref.watch(booruLoginDetailsProvider(config.auth)),
+            favoritesCapability: ref.watch(
+              booruFavoritesCapabilityProvider(config.auth),
+            ),
             hasFavoritesBuilder:
                 ref
                     .watch(booruBuilderProvider(config.auth))

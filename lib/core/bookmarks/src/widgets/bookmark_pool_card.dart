@@ -78,7 +78,7 @@ class _BookmarkPoolCardState extends ConsumerState<BookmarkPoolCard> {
       ref.watch(bookmarkReadProfilesProvider),
     );
     final total = pool.isRelated ? _relatedTotal(pool) : pool.total;
-    Widget buildCard(Widget image) => PoolGridItem(
+    PoolGridItem buildCard(Widget image) => PoolGridItem(
       padding: pool.isRelated ? EdgeInsets.zero : const EdgeInsets.all(2),
       total: total,
       name: pool.isRelated ? null : pool.title,
@@ -115,6 +115,9 @@ class _BookmarkPoolCardState extends ConsumerState<BookmarkPoolCard> {
         if (!handleSelectionTap(context, widget.index)) _open();
       },
     );
+    final poolCard = pool.isRelated
+        ? null
+        : buildCard(BookmarkPoolCoverImage(pool: pool, showLabel: true));
     final card = pool.isRelated
         ? BookmarkPoolCoverImage._related(
             pool: pool,
@@ -128,9 +131,7 @@ class _BookmarkPoolCardState extends ConsumerState<BookmarkPoolCard> {
           )
         : AspectRatio(
             aspectRatio: .6,
-            child: buildCard(
-              BookmarkPoolCoverImage(pool: pool, showLabel: true),
-            ),
+            child: poolCard,
           );
     return KurumiContextMenu(
       triggers: !selection.isActive,
@@ -176,6 +177,8 @@ class _BookmarkPoolCardState extends ConsumerState<BookmarkPoolCard> {
           index: widget.index,
           builder: (_, selected) => KurumiSelectableItem(
             item: card,
+            previewLabel: context.t.post.action.preview_item(item: pool.title),
+            captionHeight: poolCard?.captionHeight,
             onPreview: _open,
             isInSelectionMode: selection.isActive,
             isSelected: selected,

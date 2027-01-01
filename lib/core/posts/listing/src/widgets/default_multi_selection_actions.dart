@@ -1,3 +1,4 @@
+import '../../../../../../boorus/registry.dart';
 import '../../../../boorus/engine/providers.dart';
 import '../../../../configs/manage/widgets.dart';
 import 'post_grid_item.dart';
@@ -5,6 +6,7 @@ import '../../../../configs/config/types.dart';
 import '../../../../bookmarks/src/data/bookmark_convert.dart';
 import '../../../../bookmarks/src/providers/bookmark_button_state_provider.dart';
 import '../types/post_action_snapshot.dart';
+import '../routes/route_utils.dart';
 import 'post_actions.dart';
 import '../types/post_search_actions.dart';
 
@@ -22,6 +24,8 @@ import '../../../../bookmarks/widgets.dart';
 import '../../../../configs/config/providers.dart';
 import '../../../../local_media/local_media_reference.dart';
 import '../../../post/types.dart';
+import '../../../favorites/src/types/native_favorite_selection.dart';
+import '../../../favorites/src/widgets/native_favorite_selection.dart';
 import '../../../cross_profile_lookup/bulk_lookup_widgets.dart';
 import 'post_grid_controller.dart';
 
@@ -33,11 +37,16 @@ class DefaultMultiSelectionActions<T extends Post> extends ConsumerWidget {
     this.onBulkDownload,
     this.bookmark = true,
     this.selectedPostsBuilder,
+    this.selectedFavoriteGroups,
+    this.favoriteSourceIsCurrent,
   });
 
   final PostGridController<T> postController;
   final bool bookmark;
   final List<T> Function(SelectionModeController)? selectedPostsBuilder;
+  final List<NativeFavoriteSelectionSource?> Function(WidgetRef ref)?
+  selectedFavoriteGroups;
+  final bool Function()? favoriteSourceIsCurrent;
   final Future<void> Function(List<T> selectedPosts)? onBulkDownload;
   final List<Widget> Function(List<T> selectedPosts)? extraActions;
 
@@ -53,26 +62,76 @@ class DefaultMultiSelectionActions<T extends Post> extends ConsumerWidget {
                   controller
                       .selectedFrom(postController.itemsNotifier.value)
                       .toList();
+        if (controller.selection.isEmpty ||
+            postController.refreshing ||
+            (selected.isEmpty && selectedPostsBuilder == null)) {
+          return const SizedBox.shrink();
+        }
+        final snapshot = PostActionSnapshot.watch(ref, selected);
+        final ownFavorites = NativeFavoriteOwnList.profileIdOf(context);
+        final container = ProviderScope.containerOf(context, listen: false);
+        final groups = selectedFavoriteGroups?.call(ref) ?? const [];
+        // A saved Page or Video is a Post for download and local actions,
+        // but only its engine knows the remote Favorites identity.
+        final registry = ref.watch(booruRegistryProvider);
+        bool native(Post post) =>
+            registry.getFavoriteSelection(post.origin.booruType) != null;
+        final hasNativePosts = selected.any(native);
+        final favoritePosts = hasNativePosts
+            ? PostActionSnapshot.watch(
+                ref,
+                selected.where((post) => !native(post)),
+              )
+            : snapshot;
+        final separatePosts =
+            (groups.isNotEmpty || hasNativePosts) &&
+            canFavoritePosts(ref, favoritePosts);
+        final nativeFavorite = buildNativeFavoriteSelectionAction(
+          context,
+          ref,
+          separatePostCount: separatePosts
+              ? selected.where((post) => !native(post)).length
+              : 0,
+          selection: controller,
+          sourceIsCurrent: () =>
+              !postController.refreshing &&
+              !postController.replacingQuery &&
+              (favoriteSourceIsCurrent?.call() ?? true) &&
+              snapshot.isCurrent(container),
+          sources: [
+            for (final post in selected)
+              if (!separatePosts || native(post))
+                if (snapshot.configFor(post) case final config?)
+                  NativeFavoriteSelectionSource.post(
+                    config,
+                    post,
+                    onPreview: () =>
+                        goToImagePreviewPage(context, post, config.auth),
+                    access: snapshot.access,
+                    ownFavorites: ownFavorites == config.id,
+                  )
+                else
+                  null,
+            ...groups,
+          ],
+        );
         if (selected.isEmpty) {
-          if (selectedPostsBuilder == null ||
-              controller.selection.isEmpty ||
-              postController.refreshing) {
-            return const SizedBox.shrink();
-          }
-          final extras = extraActions?.call(selected) ?? const <Widget>[];
+          final extras = [?nativeFavorite, ...?extraActions?.call(selected)];
           return extras.isEmpty
               ? const SizedBox.shrink()
               : MultiSelectionActionBar(children: extras);
         }
-        final snapshot = PostActionSnapshot.watch(ref, selected);
         final selectedPosts = snapshot.posts.cast<T>();
         final actions = _PostActionsBar(
           snapshot: snapshot,
+          favoritePosts: favoritePosts,
+          separatePosts: separatePosts,
           bookmark: bookmark,
           onBulkDownload: onBulkDownload == null
               ? null
               : () => onBulkDownload!(selectedPosts),
           extraActions: extraActions?.call(selectedPosts) ?? const [],
+          nativeFavorite: nativeFavorite,
         );
         final config = snapshot.commonConfig;
         return config == null
@@ -86,13 +145,19 @@ class DefaultMultiSelectionActions<T extends Post> extends ConsumerWidget {
 class _PostActionsBar extends ConsumerWidget {
   const _PostActionsBar({
     required this.snapshot,
+    required this.favoritePosts,
+    required this.separatePosts,
     required this.bookmark,
     required this.extraActions,
     this.onBulkDownload,
+    this.nativeFavorite,
   });
   final PostActionSnapshot snapshot;
+  final PostActionSnapshot favoritePosts;
+  final bool separatePosts;
   final bool bookmark;
   final List<Widget> extraActions;
+  final MultiSelectButton? nativeFavorite;
   final Future<void> Function()? onBulkDownload;
 
   @override
@@ -102,6 +167,8 @@ class _PostActionsBar extends ConsumerWidget {
       context,
       ref,
       snapshot,
+      favoritePosts: favoritePosts,
+      separatePosts: separatePosts,
       downloadOverride: snapshot.isSingle ? null : onBulkDownload,
     );
     final singlePost = snapshot.isSingle ? snapshot.posts.single : null;
@@ -133,8 +200,19 @@ class _PostActionsBar extends ConsumerWidget {
               ),
             ),
           );
+    // Give the three primary actions room before fitting a fourth caption.
+    final largeFavoriteLabels =
+        MediaQuery.textScalerOf(context).scale(10) >= 16 &&
+        MediaQuery.sizeOf(context).width < 440 &&
+        actions.any(
+          (action) =>
+              action.id == PostActionId.favorite ||
+              action.id == PostActionId.unfavorite,
+        );
     return MultiSelectionActionBar(
+      maxVisibleButtons: largeFavoriteLabels ? 4 : 5,
       children: [
+        ?nativeFavorite,
         for (final action in actions.where(
           (a) =>
               a.id == PostActionId.download ||
@@ -142,7 +220,23 @@ class _PostActionsBar extends ConsumerWidget {
               a.id == PostActionId.unfavorite,
         ))
           MultiSelectButton(
-            primary: true,
+            primary:
+                action.id != PostActionId.download ||
+                !largeFavoriteLabels ||
+                !(nativeFavorite?.textOnly ?? false),
+            decorate: action.pendingLabel == null
+                ? null
+                : (_, child) => Semantics(
+                    label: action.pendingLabel,
+                    button: true,
+                    enabled: false,
+                    excludeSemantics: true,
+                    child: child,
+                  ),
+            wrapLabel:
+                separatePosts ||
+                largeFavoriteLabels ||
+                action.id != PostActionId.download,
             name: action.label,
             icon: Icon(action.icon),
             onPressed: action.enabled ? () => action.execute() : null,
@@ -180,6 +274,7 @@ class _PostActionsBar extends ConsumerWidget {
                 },
               ),
               primary: true,
+              wrapLabel: largeFavoriteLabels || nativeFavorite != null,
               name: context.t.post.action.bookmark,
               icon: Badge(
                 isLabelVisible: membershipCount > 1,
@@ -205,6 +300,7 @@ class _PostActionsBar extends ConsumerWidget {
           else
             MultiSelectPopupButton(
               key: const Key('selection-batch-bookmarks'),
+              wrapLabel: largeFavoriteLabels || nativeFavorite != null,
               name: context.t.post.action.bookmark,
               enabled: true,
               icon: const Icon(Symbols.bookmark_add),

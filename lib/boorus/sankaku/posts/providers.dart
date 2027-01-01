@@ -23,7 +23,8 @@ final sankakuPostRepoProvider =
         final idGenerator = ref.watch(sankakuPseudoIdGeneratorProvider);
         final tagComposer = ref.watch(sankakuTagQueryComposerProvider(config));
 
-        return PostRepositoryBuilder(
+        return _SankakuPostRepository(
+          login: config.auth.login,
           tagComposer: tagComposer,
           getSettings: () async =>
               ref.read(listingSettingsForAuthProvider(config.auth)),
@@ -32,19 +33,23 @@ final sankakuPostRepoProvider =
 
             if (stringId == null) return Future.value();
 
+            final observe = ref
+                .read(sankakuFavoritesProvider(config.auth).notifier)
+                .beginRead();
             final post = await client.getPost(id: stringId.value);
 
             if (post == null) return null;
 
             final data = postDtoToPost(post, idGenerator, null);
 
-            ref.read(sankakuFavoritesProvider(config.auth).notifier).preload([
-              data,
-            ]);
+            observe([post]);
 
             return data;
           },
           fetch: (tags, page, {limit, options}) async {
+            final observe = ref
+                .read(sankakuFavoritesProvider(config.auth).notifier)
+                .beginRead(ownFavorites: options is _OwnFavorites);
             final posts = await client.getPosts(
               tags: tags,
               page: page,
@@ -65,15 +70,52 @@ final sankakuPostRepoProvider =
                 )
                 .toList();
 
-            ref
-                .read(sankakuFavoritesProvider(config.auth).notifier)
-                .preload(data);
+            observe(posts);
 
             return data.toResult();
           },
         );
       },
     );
+
+// Capture the original account query before composition adds and deduplicates
+// profile filters. Identical outgoing tags can also come from a general search.
+class _SankakuPostRepository extends PostRepositoryBuilder<Post> {
+  _SankakuPostRepository({
+    required this.login,
+    required super.tagComposer,
+    required super.getSettings,
+    required super.fetchSingle,
+    required super.fetch,
+  });
+
+  final String? login;
+
+  @override
+  PostsOrError<Post> getPosts(
+    String tags,
+    int page, {
+    int? limit,
+    PostFetchOptions? options,
+  }) => super.getPosts(
+    tags,
+    page,
+    limit: limit,
+    options: tags == 'fav:$login'
+        ? _OwnFavorites(options ?? PostFetchOptions.defaults)
+        : options,
+  );
+}
+
+class _OwnFavorites extends PostFetchOptions {
+  _OwnFavorites(PostFetchOptions options)
+    : super(
+        cascadeRequest: options.cascadeRequest,
+        prepareGroupRows: options.prepareGroupRows,
+        useCursor: options.useCursor,
+        cursor: options.cursor,
+      );
+}
 
 final sankakuUploaderQueryProvider = Provider.family<UploaderQuery?, Post>((
   ref,

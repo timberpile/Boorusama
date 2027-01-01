@@ -5,7 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../boorus/pixiv/client_provider.dart';
 import '../../../../boorus/pixiv/configs/extra_data.dart';
 import '../../../../boorus/pixiv/favorites/sync_source.dart';
-import '../../../boorus/booru/types.dart';
+import '../../../../boorus/registry.dart';
+import '../../../boorus/engine/types.dart';
 import '../../../configs/config/types.dart';
 import '../../../configs/manage/providers.dart';
 import '../../../content/types.dart';
@@ -75,7 +76,9 @@ Future<Future<void> Function()?> prepareServerFavoriteProjection(
   bool favorited, {
   String? profileId,
 }) async {
-  if (!supportsServerFavoriteProjection(auth.booruType)) return null;
+  if (!ref.read(booruFavoritesCapabilityProvider(auth)).projectsPostActions) {
+    return null;
+  }
   final settings = await ref.read(serverFavoriteSettingsProvider.future);
   final profiles = ref
       .read(booruConfigProvider)
@@ -222,7 +225,11 @@ class ServerFavoriteFetchNotifier
         }
       }
       job.session = session;
-      result = session.config.auth.booruType == BooruType.pixiv
+      final adapter = ref
+          .read(booruFavoritesCapabilityProvider(session.config.auth))
+          .sync
+          .adapter;
+      result = adapter == FavoritesSyncAdapter.pixivWorks
           ? await _fetchPixiv(session, job)
           : await _fetchPosts(session, job);
     } on ServerFavoriteCancelled {
@@ -427,7 +434,9 @@ class ServerFavoriteFetchNotifier
     bool favorited, {
     String? profileId,
   }) async {
-    if (!supportsServerFavoriteProjection(auth.booruType)) return null;
+    if (!ref.read(booruFavoritesCapabilityProvider(auth)).projectsPostActions) {
+      return null;
+    }
     final settings = await ref.read(serverFavoriteSettingsProvider.future);
     if (_disposed) return null;
     final profiles = ref

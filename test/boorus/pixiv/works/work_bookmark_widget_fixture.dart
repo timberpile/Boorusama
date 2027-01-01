@@ -23,6 +23,7 @@ import 'package:boorusama/core/content/groups/group_source_provider.dart';
 import 'package:boorusama/core/content/types.dart';
 import 'package:boorusama/core/hive/hive_adapters.dart';
 import 'package:boorusama/core/navigation/destination_activity.dart';
+import 'package:boorusama/core/navigation/destination_router.dart';
 import 'package:boorusama/core/posts/details/src/providers/media_group_provider.dart';
 import 'package:boorusama/core/posts/details/src/providers/viewer_source_access_provider.dart';
 import 'package:boorusama/core/posts/details/src/types/inherited_post.dart';
@@ -35,6 +36,7 @@ import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/core/settings/providers.dart';
 import 'package:boorusama/core/settings/src/types/settings.dart';
 import 'package:boorusama/core/themes/colors/src/colors.dart';
+import 'package:boorusama/foundation/loggers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -170,6 +172,8 @@ Future<WorkBookmarkWidgetFixture> mountWorkBookmarks(
   WidgetTester tester, {
   bool narrow = false,
   bool directTargets = false,
+  String site = 'https://www.pixiv.net',
+  ContentAccessContext? sourceAccess,
   List<Override> overrides = const [],
   Widget Function(WorkBookmarkWidgetFixture)? homeBuilder,
 }) async {
@@ -183,13 +187,13 @@ Future<WorkBookmarkWidgetFixture> mountWorkBookmarks(
   if (!Hive.isAdapterRegistered(5)) {
     Hive.registerAdapter(BookmarkGroupHiveObjectAdapter());
   }
-  final access = workAccess();
+  final access = sourceAccess ?? workAccess(site: site);
   final current = StateProvider<ContentAccessContext?>((ref) => access);
   final data = ValueNotifier<GroupBookmarkPresentationData?>(
     bookmarkData(access),
   );
   final active = ValueNotifier(true);
-  final observer = RouteObserver<ModalRoute<dynamic>>();
+  final observer = DestinationRouteObserver();
   final fixture = (await tester.runAsync(() async {
     final posts = await Hive.openBox<BookmarkHiveObject>('posts');
     final legacyGroups = await Hive.openBox<BookmarkGroupHiveObject>('groups');
@@ -214,6 +218,9 @@ Future<WorkBookmarkWidgetFixture> mountWorkBookmarks(
       overrides: [
         ...storage.overrides,
         booruEngineRegistryProvider.overrideWithValue(_CodecRegistry()),
+        loggerProvider.overrideWithValue(
+          ConsoleLogger(options: const ConsoleLoggerOptions.defaults()),
+        ),
         postLinkGeneratorProvider.overrideWith(
           (ref, config) => const NoLinkPostLinkGenerator(),
         ),

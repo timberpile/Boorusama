@@ -30,6 +30,9 @@ class ConfirmedFavoriteRepository<T extends Post>
   bool? isPostFavorited(T post) => delegate.isPostFavorited(post);
 
   @override
+  bool get requiresKnownStatus => delegate.requiresKnownStatus;
+
+  @override
   bool get supportsFavoriteLookup => delegate.supportsFavoriteLookup;
 
   @override

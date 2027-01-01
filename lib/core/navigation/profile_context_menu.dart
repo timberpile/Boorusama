@@ -33,12 +33,14 @@ class ProfileContextMenuButton extends StatefulWidget {
     required this.selectedProfileId,
     required this.onSelected,
     required this.tooltip,
+    this.identifySharedHost = false,
     super.key,
   });
   final List<ProfileMenuEntry> entries;
   final String? selectedProfileId;
   final ValueChanged<String> onSelected;
   final String tooltip;
+  final bool identifySharedHost;
   @override
   State<ProfileContextMenuButton> createState() =>
       _ProfileContextMenuButtonState();
@@ -72,6 +74,24 @@ class _ProfileContextMenuButtonState extends State<ProfileContextMenuButton> {
     final captions = {
       for (final entry in widget.entries) entry.id: _caption(entry),
     };
+    final host = Uri.tryParse(current?.url ?? '')?.host;
+    final peers = widget.identifySharedHost && host != null && host.isNotEmpty
+        ? widget.entries
+              .where((e) => Uri.tryParse(e.url ?? '')?.host == host)
+              .toList()
+        : const <ProfileMenuEntry>[];
+    final shared = current != null && peers.length > 1;
+    final caption = shared ? captions[current.id]! : '';
+    final initial = caption.characters.take(1).toString().toUpperCase();
+    final monogram =
+        shared &&
+            peers.any(
+              (p) =>
+                  p.id != current.id &&
+                  captions[p.id]!.toUpperCase().startsWith(initial),
+            )
+        ? '${peers.indexOf(current) + 1}'
+        : initial;
     final style = Theme.of(context).textTheme.bodyMedium!;
     final scaler = MediaQuery.textScalerOf(context);
     var contentWidth = 180.0;
@@ -194,13 +214,23 @@ class _ProfileContextMenuButtonState extends State<ProfileContextMenuButton> {
       ),
       child: IconButton(
         focusNode: trigger,
-        tooltip: widget.tooltip,
+        tooltip: shared ? '${widget.tooltip} · $caption' : widget.tooltip,
         constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
         onPressed: () {
           trigger.requestFocus();
           controller.show();
         },
-        icon: current == null
+        icon: shared
+            ? ExcludeSemantics(
+                child: CircleAvatar(
+                  radius: 16,
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: FittedBox(child: Text(monogram, style: style)),
+                  ),
+                ),
+              )
+            : current == null
             ? const Icon(Icons.account_circle)
             : SizedBox(
                 width: 24,

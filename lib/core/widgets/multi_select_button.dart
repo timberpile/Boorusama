@@ -11,6 +11,7 @@ class MultiSelectButton extends StatelessWidget {
     required this.onPressed,
     this.menuOnly = false,
     this.primary = false,
+    this.textOnly = false,
     this.wrapLabel = false,
     this.decorate,
     super.key,
@@ -23,6 +24,7 @@ class MultiSelectButton extends StatelessWidget {
   final void Function()? onPressed;
   final bool menuOnly;
   final bool primary;
+  final bool textOnly;
   final bool wrapLabel;
 
   /// Keeps action metadata intact when adding an anchored interaction surface.
@@ -48,47 +50,55 @@ class MultiSelectButton extends StatelessWidget {
             borderRadius: BorderRadius.circular(8),
           ),
           onTap: onPressed,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const SizedBox(height: 4),
-              Theme(
-                data: ThemeData(
-                  iconTheme: iconTheme.copyWith(
-                    color: onPressed != null
-                        ? colorScheme.onSurface
-                        : colorScheme.hintColor,
-                  ),
-                ),
-                child: icon,
-              ),
-              if (wrapLabel)
-                _WrappedButtonLabel(
+          child: textOnly
+              ? _WrappedButtonLabel(
                   name: name,
                   enabled: onPressed != null,
+                  textOnly: true,
                 )
-              else ...[
-                const SizedBox(height: 4),
-                Padding(
-                  padding: const EdgeInsets.only(
-                    left: 4,
-                    right: 4,
-                    bottom: 4,
-                  ),
-                  child: Text(
-                    name,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 10,
-                      letterSpacing: 0.5,
-                      color: onPressed != null ? null : colorScheme.hintColor,
+              : Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const SizedBox(height: 4),
+                    Theme(
+                      data: ThemeData(
+                        iconTheme: iconTheme.copyWith(
+                          color: onPressed != null
+                              ? colorScheme.onSurface
+                              : colorScheme.hintColor,
+                        ),
+                      ),
+                      child: icon,
                     ),
-                  ),
+                    if (wrapLabel)
+                      _WrappedButtonLabel(
+                        name: name,
+                        enabled: onPressed != null,
+                      )
+                    else ...[
+                      const SizedBox(height: 4),
+                      Padding(
+                        padding: const EdgeInsets.only(
+                          left: 4,
+                          right: 4,
+                          bottom: 4,
+                        ),
+                        child: Text(
+                          name,
+                          textAlign: TextAlign.center,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10,
+                            letterSpacing: 0.5,
+                            color: onPressed != null
+                                ? null
+                                : colorScheme.hintColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
-            ],
-          ),
         ),
       ),
     );
@@ -96,10 +106,15 @@ class MultiSelectButton extends StatelessWidget {
   }
 }
 
-/// Reuses the single-line label and spacing budget to keep the icon and hit
-/// target fixed. Only the caption scales down when its words need more room.
+/// Keeps the hit target fixed while fitting the caption into the available space.
 class _WrappedButtonLabel extends StatelessWidget {
-  const _WrappedButtonLabel({required this.name, required this.enabled});
+  const _WrappedButtonLabel({
+    required this.name,
+    required this.enabled,
+    this.textOnly = false,
+  });
+
+  final bool textOnly;
 
   final String name;
   final bool enabled;
@@ -111,6 +126,8 @@ class _WrappedButtonLabel extends StatelessWidget {
       letterSpacing: 0.5,
       color: enabled ? null : Kurumi.themeOf(context).colorScheme.hintColor,
     );
+    // A multi-kind action can use the icon space for its target breakdown.
+    final lines = textOnly ? 4 : 2;
     final painter = TextPainter(
       text: TextSpan(
         text: name,
@@ -118,15 +135,30 @@ class _WrappedButtonLabel extends StatelessWidget {
       ),
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
-      maxLines: 2,
+      maxLines: lines,
     );
     painter.layout();
     final lineHeight = painter.preferredLineHeight;
-    final wordWidth = painter.minIntrinsicWidth;
+    // A soft break (for example after a slash) can make the longest
+    // unbreakable word narrower than the width needed for the available lines.
+    var wordWidth = painter.minIntrinsicWidth.ceilToDouble();
+    var upper = painter.maxIntrinsicWidth.ceilToDouble();
+    painter.layout(maxWidth: wordWidth);
+    if (painter.didExceedMaxLines) {
+      while (wordWidth < upper) {
+        final width = ((wordWidth + upper) / 2).floorToDouble();
+        painter.layout(maxWidth: width);
+        if (painter.didExceedMaxLines) {
+          wordWidth = width + 1;
+        } else {
+          upper = width;
+        }
+      }
+    }
     painter.dispose();
 
     return SizedBox(
-      height: lineHeight + 8,
+      height: lineHeight + (textOnly ? 36 : 8),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: LayoutBuilder(
@@ -138,7 +170,7 @@ class _WrappedButtonLabel extends StatelessWidget {
                   : null,
               child: Text(
                 name,
-                maxLines: 2,
+                maxLines: lines,
                 textAlign: TextAlign.center,
                 overflow: TextOverflow.ellipsis,
                 style: style.copyWith(height: 1),

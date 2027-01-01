@@ -7,6 +7,7 @@ import '../../../core/configs/auth/widgets.dart';
 import '../../../core/configs/config/providers.dart';
 import '../../../core/posts/favorites/widgets.dart';
 import '../../../core/posts/post/providers.dart';
+import 'providers.dart';
 
 class SankakuFavoritesPage extends ConsumerWidget {
   const SankakuFavoritesPage({super.key});
@@ -16,6 +17,7 @@ class SankakuFavoritesPage extends ConsumerWidget {
     final config = ref.watchConfigAuth;
 
     return BooruConfigAuthFailsafe(
+      hasLogin: hasSankakuCredentials(config),
       unauthorizedBuilder: (_) => const FavoritesUnavailablePage(),
       builder: (_) => SankakuFavoritesPageInternal(
         username: config.login!,

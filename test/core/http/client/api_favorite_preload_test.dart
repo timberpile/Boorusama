@@ -28,7 +28,7 @@ void main() {
           booruType: BooruType.danbooru,
           url: 'https://site.test',
           customDownloadFileNameFormat: null,
-        );
+        ).copyWith(login: 'fixture', apiKey: 'fixture');
         final coordinator = ApiRequestCoordinator();
         addTearDown(coordinator.dispose);
         final key = ApiQuotaKey.fromUri(Uri.parse(config.url));
@@ -66,7 +66,16 @@ void main() {
             ).overrideWithValue(DanbooruClient(baseUrl: config.url, dio: dio)),
             danbooruCurrentUserProvider(
               config.auth,
-            ).overrideWith((ref) => Future.value(UserSelf.placeholder())),
+            ).overrideWith(
+              (ref) => Future.value(
+                const UserSelf(
+                  id: 7,
+                  name: 'fixture',
+                  level: UserLevel.member,
+                  blacklistedTags: {},
+                ),
+              ),
+            ),
             favoriteRepoProvider(config.auth).overrideWith(
               (ref) => ref.watch(danbooruFavoriteRepoProvider(config.auth)),
             ),

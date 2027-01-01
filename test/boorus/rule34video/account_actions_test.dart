@@ -8,6 +8,9 @@ import 'package:boorusama/boorus/rule34video/account/actions.dart';
 import 'package:boorusama/boorus/rule34video/account/client_provider.dart';
 import 'package:boorusama/boorus/rule34video/account/favorites.dart';
 import 'package:boorusama/boorus/rule34video/account/session.dart';
+import 'package:boorusama/boorus/rule34video/rule34video.dart';
+import 'package:boorusama/boorus/rule34video/client_provider.dart';
+import 'package:boorusama/core/widgets/widgets.dart';
 import 'package:boorusama/boorus/rule34video/rule34video_builder.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/boorus/engine/providers.dart';
@@ -16,6 +19,7 @@ import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/http/client/coordination.dart';
 import 'package:boorusama/core/navigation/app_navigation_shell.dart';
+import 'package:boorusama/core/navigation/navigation_catalog_provider.dart';
 import 'package:boorusama/core/navigation/navigation_controller.dart';
 import 'package:boorusama/core/posts/details_parts/src/toolbars/customizable_post_toolbar.dart';
 import 'package:boorusama/core/posts/details_parts/src/toolbars/viewer_toolbar_profile_actions.dart';
@@ -23,10 +27,13 @@ import 'package:boorusama/core/posts/listing/widgets.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kurumi/material.dart';
 
+import '../../application/support/app_flow_finders.dart';
 import '../../application/support/fake_booru_backend.dart';
 import '../../application/support/headless_app_harness.dart';
 import '../../support/boorusama_test_runtime.dart';
+import '../../support/native_favorite_selection_capture.dart';
 
 final _profile = BooruConfig.fromJson({
   ...BooruConfig.defaultConfig(
@@ -160,23 +167,49 @@ void main() {
   });
 
   testWidgets(
-    'Favorites honors a saved Hide Explicit edit without an account read',
+    'Favorites removes selected videos and honors a saved Hide Explicit edit',
     (tester) async {
-      final backend = FakeBooruBackend();
+      await loadNativeFavoriteSelectionCaptureFonts(tester);
+      final components = createRule34video();
+      final backend = FakeBooruBackend(
+        additionalBoorus: {
+          BooruType.rule34video: components.parser.parse(),
+        },
+      );
+      backend.registry.register(BooruType.rule34video, components);
       final profile = _profile.toBooruConfigData().toBooruConfig(
         id: _profile.id,
       )!;
       final profiles = [backend.config, profile];
+      final favorites = {42, 43, 44};
+      final removed = <int>[];
       final adapter = _Adapter((options, _) {
+        expect(options.uri.origin, rule34VideoSite.origin);
+        if (options.uri.path == rule34VideoPlaylistSecurityPath) {
+          return _security();
+        }
+        if (rule34VideoIdFromPath(options.uri.path) case final id?) {
+          if (options.method == 'POST') {
+            final form = options.data as Map;
+            expect(form['video_id'], '$id');
+            expect(form['action'], 'delete_from_favourites');
+            expect(favorites.remove(id), isTrue);
+            removed.add(id);
+            return _json('{"status":"success"}');
+          }
+          return _accountVideo(favorite: favorites.contains(id), id: id);
+        }
         expect(options.uri.path, rule34VideoFavoritePath);
         return ResponseBody.fromString(
           '''
 <div class="hd-acct"><a class="hd-acct__who" href="/members/58/">Synthetic member</a></div>
 <div id="list_videos_my_favourite_videos_items">
+  ${favorites.map((id) => """
   <div class="item ma-v">
-    <a class="ma-thumb" href="/video/42/fixture/"></a>
-    <a class="ma-v__t" href="/video/42/fixture/">Fixture video</a>
+    <a class="ma-thumb" href="/video/$id/fixture/"></a>
+    <a class="ma-v__t" href="/video/$id/fixture/">Fixture video $id</a>
   </div>
+  """).join()}
 </div>
 ''',
           200,
@@ -194,10 +227,8 @@ void main() {
           configs: profiles,
           booruConfigRepository: MemoryBooruConfigRepository(configs: profiles),
         ),
+        viewportSize: const Size(320, 800),
         additionalOverrides: [
-          booruBuilderProvider.overrideWith(
-            (ref, config) => Rule34VideoBuilder(),
-          ),
           rule34VideoCredentialStoreProvider.overrideWithValue(
             const _SavedCredentials(),
           ),
@@ -205,16 +236,23 @@ void main() {
             _SessionStore(_testSession()),
           ),
           rule34VideoAccountClientProvider.overrideWith(
-            (_, _) => Rule34VideoAccountClient(dio),
+            (_, _) => Rule34VideoAccountClient(dio, expectedAccountId: '58'),
           ),
         ],
       );
       await harness.pumpUntilFound(tester, find.byType(AppNavigationShell));
       await harness.settle(tester);
       final ref = tester.element(find.byType(AppNavigationShell)) as WidgetRef;
-      await ref
-          .read(navigationControllerProvider.notifier)
-          .selectFavoritesProfile(profile.id, [profile.id]);
+      final eligible = ref
+          .read(navigationCatalogProvider)
+          .eligibleFavoritesProfileIds;
+      expect(eligible, contains(profile.id));
+      expect(
+        await ref
+            .read(navigationControllerProvider.notifier)
+            .selectFavoritesProfile(profile.id, eligible),
+        isTrue,
+      );
       final page = find.byType(Rule34VideoFavoritesPage);
       final card = find.descendant(
         of: page,
@@ -222,6 +260,51 @@ void main() {
       );
       await harness.pumpUntilFound(tester, card);
       expect(adapter.requests, hasLength(1));
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await harness.settle(tester);
+      Offset cardPoint(int index) =>
+          tester.getTopLeft(card.at(index)) + const Offset(24, 24);
+      await tester.longPressAt(cardPoint(0));
+      await harness.settle(tester);
+      final favorite = find.byKey(const Key('native-favorite-selection'));
+      expect(favorite, findsOneWidget);
+      await tester.tapAt(cardPoint(1));
+      await harness.settle(tester);
+      for (final (index, id) in [42, 43].indexed) {
+        final indicator = find.descendant(
+          of: card.at(index),
+          matching: find.byKey(const ValueKey('selection-indicator')),
+        );
+        expect(
+          tester.getBottomLeft(indicator).dy,
+          lessThanOrEqualTo(
+            tester.getTopLeft(find.text('Fixture video $id')).dy,
+          ),
+        );
+        final preview = find.byWidgetPredicate(
+          (w) => w is Tooltip && w.message == 'Preview #$id',
+        );
+        expect(find.bySemanticsLabel('Preview #$id'), findsOneWidget);
+        expect(tester.getSize(preview), const Size.square(48));
+        expect(preview.hitTestable(), findsOneWidget);
+      }
+      await captureNativeFavoriteSelection(tester, 'rule34video-selected');
+      expect(find.bySemanticsLabel('Unfavorite'), findsOneWidget);
+      await tester.tap(favorite);
+      await harness.settle(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(removed, [42, 43]);
+      await captureNativeFavoriteSelection(
+        tester,
+        'rule34video-own-favorites-remove',
+      );
+      expect(
+        adapter.requests.where((r) => r.uri.path == rule34VideoFavoritePath),
+        hasLength(2),
+      );
+      expect(card, findsOneWidget);
+      final requestsBeforeEdit = adapter.requests.length;
 
       final edited = BooruConfig.fromJson({
         ...profile.toJson(),
@@ -254,9 +337,95 @@ void main() {
         await harness.settle(tester);
       }
       expect(card, findsNothing);
-      expect(adapter.requests, hasLength(1));
+      expect(adapter.requests, hasLength(requestsBeforeEdit));
     },
   );
+
+  for (final signedIn in [false, true]) {
+    testWidgets(
+      'Rule34Video Browse selection uses the secure session (signed in: $signedIn)',
+      (
+        tester,
+      ) async {
+        await loadNativeFavoriteSelectionCaptureFonts(tester);
+        final components = createRule34video();
+        final backend = FakeBooruBackend(
+          additionalBoorus: {BooruType.rule34video: components.parser.parse()},
+        )..registry.register(BooruType.rule34video, components);
+        final public = _Adapter((options, _) {
+          expect(options.method, 'GET');
+          return ResponseBody.fromString(
+            '''
+<div id="custom_list_videos_latest_videos_list_items">
+  <article data-video-card-id="42">
+    <a class="th" href="$_path"><span class="thumb_title">Fixture video</span></a>
+  </article>
+</div>
+''',
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['text/html'],
+            },
+          );
+        });
+        final account = videoFavoriteSelectionFixture(signedIn: signedIn);
+        final publicDio = Dio()..httpClientAdapter = public;
+        addTearDown(publicDio.close);
+        final harness = await HeadlessAppHarness.mount(
+          tester,
+          viewportSize: const Size(390, 844),
+          booruBackend: backend,
+          runtime: backend.createRuntime(configs: [backend.config, _profile]),
+          additionalOverrides: [
+            rule34VideoClientProvider.overrideWith(
+              (_, _) => Rule34VideoClient(publicDio),
+            ),
+            ...account.overrides,
+          ],
+        );
+        await harness.pumpUntilFound(tester, find.byType(AppNavigationShell));
+        final ref =
+            tester.element(find.byType(AppNavigationShell)) as WidgetRef;
+        expect(
+          await ref
+              .read(navigationControllerProvider.notifier)
+              .selectBrowseProfile(_profile.id),
+          isTrue,
+        );
+        await harness.pumpUntilFound(tester, postTile(42));
+        await tester.longPress(postTile(42));
+        await harness.settle(tester);
+        final favorite = find.byKey(const Key('native-favorite-selection'));
+        expect(
+          find.byKey(const Key('selection-single-bookmark')),
+          findsOneWidget,
+        );
+        expect(find.byType(MultiSelectionActionBar), findsOneWidget);
+        await captureNativeFavoriteSelection(tester, 'video-signed-$signedIn');
+        if (signedIn) {
+          expect(favorite, findsOneWidget);
+          expect(account.requests, isEmpty);
+          expect(find.bySemanticsLabel('Favorite'), findsOneWidget);
+          await tester.tap(favorite);
+          await tester.tap(favorite);
+          await harness.settle(tester);
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(account.added(), isTrue);
+          expect(account.requests.map((request) => request.method), [
+            'GET',
+            'GET',
+            'POST',
+          ]);
+          expect(find.bySemanticsLabel('Unfavorite'), findsOneWidget);
+          expect(account.requests, hasLength(3));
+          await captureNativeFavoriteSelection(tester, 'video-added');
+        } else {
+          expect(favorite, findsNothing);
+          expect(account.requests, isEmpty);
+        }
+      },
+    );
+  }
 
   test(
     'the toolbar editor offers votes only to the profile with saved credentials',
@@ -321,7 +490,7 @@ void main() {
         return _accountVideo(favorite: false, vote: Rule34VideoVote.up);
       });
       final harness = await _Harness.open(adapter);
-      final revision = rule34VideoFavoritesRevisionProvider((
+      final revision = rule34VideoFavoritesStateProvider((
         profileId: _profile.id,
         generation: harness.container
             .read(rule34VideoSessionProvider(_profile.id))
@@ -337,7 +506,8 @@ void main() {
       );
       expect(harness.current.confirmed?.favorite, isTrue);
       expect(harness.current.confirmed?.vote, Rule34VideoVote.up);
-      expect(harness.container.read(revision), 1);
+      expect(harness.container.read(revision).revision, 1);
+      expect(harness.container.read(revision).confirmed, {42: true});
       expect(adapter.requests.map((request) => request.method), [
         'GET',
         'GET',
@@ -792,6 +962,60 @@ class _Harness {
   }
 }
 
+// Shared by Browse and mixed saved selections with a Pixiv privacy warning.
+({
+  BooruConfig profile,
+  List<Override> overrides,
+  List<RequestOptions> requests,
+  bool Function() added,
+})
+videoFavoriteSelectionFixture({required bool signedIn}) {
+  var added = false;
+  final account = _Adapter((options, _) {
+    if (options.uri.path == rule34VideoPlaylistSecurityPath) {
+      return _security();
+    }
+    expect(options.uri.path, _path);
+    if (options.method == 'POST') {
+      expect(
+        (options.data as Map)['action'],
+        added ? 'delete_from_favourites' : 'add_to_favourites',
+      );
+      added = !added;
+      return _json('{"status":"success"}');
+    }
+    return _accountVideo(favorite: added);
+  });
+  final accountDio = Dio()..httpClientAdapter = account;
+  addTearDown(accountDio.close);
+
+  return (
+    profile: _profile,
+    requests: account.requests,
+    added: () => added,
+    overrides: [
+      rule34VideoCredentialStoreProvider.overrideWithValue(
+        const _SavedCredentials(),
+      ),
+      rule34VideoSessionStoreProvider.overrideWithValue(
+        _SessionStore(signedIn ? _testSession() : null),
+      ),
+      rule34VideoAutomaticSignInProvider.overrideWithValue(
+        (_, _, _, _) async => throw StateError('Unexpected automatic sign-in'),
+      ),
+      rule34VideoAccountClientProvider.overrideWith(
+        (ref, id) =>
+            ref.watch(rule34VideoSessionProvider(id)).asData?.value == null
+            ? null
+            : Rule34VideoAccountClient(
+                accountDio,
+                expectedAccountId: '58',
+              ),
+      ),
+    ],
+  );
+}
+
 Rule34VideoSession _testSession() => Rule34VideoSession(
   accountId: '58',
   cookies: Rule34VideoSessionCookies(
@@ -868,13 +1092,13 @@ ResponseBody _accountVideo({
   Rule34VideoVote? vote = Rule34VideoVote.none,
 }) => ResponseBody.fromString(
   '''
-<link rel="canonical" href="https://rule34video.com$_path">
+<link rel="canonical" href="https://rule34video.com/video/$id/fixture/">
 <div class="hd-acct"><a class="hd-acct__who" href="/members/58/">Synthetic member</a></div>
 <div class="vp-actions">
-  <div class="${favorite == false ? '' : 'hidden'}"><a class="button_fav" data-video-id="42" data-fav-type="0" href="#add_to_fav">Add</a></div>
-  <div class="${(favorite ?? false) ? '' : 'hidden'}"><a class="delete button_fav" data-video-id="42" data-fav-type="0" href="#delete">Delete</a></div>
-  <a class="button_rate rate-like ${vote == Rule34VideoVote.up ? 'voted' : ''}" data-video-id="42" data-vote="5">Like</a>
-  ${vote == null ? '' : '<a class="button_rate rate-dislike ${vote == Rule34VideoVote.down ? 'voted' : ''}" data-video-id="42" data-vote="0">Dislike</a>'}
+  <div class="${favorite == false ? '' : 'hidden'}"><a class="button_fav" data-video-id="$id" data-fav-type="0" href="#add_to_fav">Add</a></div>
+  <div class="${(favorite ?? false) ? '' : 'hidden'}"><a class="delete button_fav" data-video-id="$id" data-fav-type="0" href="#delete">Delete</a></div>
+  <a class="button_rate rate-like ${vote == Rule34VideoVote.up ? 'voted' : ''}" data-video-id="$id" data-vote="5">Like</a>
+  ${vote == null ? '' : '<a class="button_rate rate-dislike ${vote == Rule34VideoVote.down ? 'voted' : ''}" data-video-id="$id" data-vote="0">Dislike</a>'}
 </div>
 '''.replaceAll('42', '$id'),
   200,

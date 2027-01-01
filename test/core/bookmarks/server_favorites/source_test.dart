@@ -1,3 +1,4 @@
+import 'package:boorusama/boorus/registry.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foundation/foundation.dart';
 import 'package:boorusama/core/posts/post/types.dart';
@@ -16,7 +17,15 @@ BooruConfigAuth _auth(
 }) => BooruConfigAuth(
   booruId: type.id,
   booruIdHint: type.id,
-  url: 'https://example.invalid',
+  url:
+      createBooruRegistry()
+          .getParser(type)
+          ?.parse()
+          .config
+          .sites
+          .firstOrNull
+          ?.url ??
+      'https://example.invalid',
   login: login,
   apiKey: apiKey,
   passHash: null,
@@ -24,28 +33,37 @@ BooruConfigAuth _auth(
   networkSettings: null,
 );
 
+String _query(BooruConfigAuth auth) => serverFavoriteQuery(
+  auth,
+  createBooruRegistry()
+      .getFavorites(auth.booruType)
+      ?.forUrl(auth.url)
+      .sync
+      .adapter,
+);
+
 void main() {
   test('Danbooru uses the existing ordered-favorites query', () {
     expect(
-      serverFavoriteQuery(_auth(BooruType.danbooru)),
+      _query(_auth(BooruType.danbooru)),
       'ordfav:example_user',
     );
   });
 
   test('e621 uses the dedicated account-favorites endpoint', () {
-    expect(serverFavoriteQuery(_auth(BooruType.e621)), '');
+    expect(_query(_auth(BooruType.e621)), '');
   });
 
   test('additional engines use their existing account queries', () {
     expect(
-      serverFavoriteQuery(_auth(BooruType.moebooru)),
+      _query(_auth(BooruType.moebooru)),
       'vote:3:example_user order:vote',
     );
     expect(
-      serverFavoriteQuery(_auth(BooruType.gelbooru, login: '123')),
+      _query(_auth(BooruType.gelbooru, login: '123')),
       'fav:123',
     );
-    expect(serverFavoriteQuery(_auth(BooruType.szurubooru)), 'special:fav');
+    expect(_query(_auth(BooruType.szurubooru)), 'special:fav');
   });
 
   test('repository downloads use raw options and report search-depth caps as partial', () async {
@@ -70,7 +88,7 @@ void main() {
 
   test('unverified engines are explicitly unsupported', () {
     expect(
-      () => serverFavoriteQuery(_auth(BooruType.sankaku)),
+      () => _query(_auth(BooruType.sankaku)),
       throwsA(
         isA<ServerFavoriteException>().having(
           (error) => error.problem,
@@ -89,7 +107,7 @@ void main() {
       _auth(BooruType.e621, apiKey: ' '),
     ]) {
       expect(
-        () => serverFavoriteQuery(auth),
+        () => _query(auth),
         throwsA(
           isA<ServerFavoriteException>().having(
             (error) => error.problem,

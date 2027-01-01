@@ -3,12 +3,14 @@ import 'package:i18n/i18n.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../core/boorus/booru/types.dart';
+import '../core/boorus/engine/types.dart';
 import '../core/configs/config/types.dart';
 import '../core/navigation/destination_definition.dart';
-import 'eshuushuu/configs/extra_data.dart';
+import 'eshuushuu/favorites/providers.dart';
 import 'nhentai/favorites/account.dart';
 import 'pixiv/configs/extra_data.dart';
 import 'pixiv/following/l10n.dart';
+import 'sankaku/favorites/providers.dart';
 
 /// Fork-local capability projection. The caller supplies the engine's existing
 /// local login rules and already resolved metadata. No provider is watched and
@@ -16,6 +18,7 @@ import 'pixiv/following/l10n.dart';
 ProfileNavigationCapabilities describeEngineNavigation({
   required BooruConfig config,
   required BooruLoginDetails loginDetails,
+  required BooruFavoritesCapability favoritesCapability,
   required bool hasFavoritesBuilder,
   int? knownUserId,
   bool? knownShimmieFavorites,
@@ -34,7 +37,9 @@ ProfileNavigationCapabilities describeEngineNavigation({
       ? waiting
       : available;
   final eshuushuuAccount =
-      login && EshuushuuExtraData.fromPassHash(config.passHash).userId != null
+      config.auth.booruType == BooruType.eshuushuu &&
+          login &&
+          eshuushuuFavoriteUserId(config.auth) != null
       ? available
       : requiresAccount;
   SiteToolDefinition tool(
@@ -159,14 +164,9 @@ ProfileNavigationCapabilities describeEngineNavigation({
   };
   final favorites = !hasFavoritesBuilder
       ? unsupported
-      : switch (config.auth.booruType) {
-          BooruType.danbooru ||
-          BooruType.gelbooru ||
-          BooruType.gelbooruV2 ||
-          BooruType.moebooru ||
-          BooruType.e621 ||
-          BooruType.szurubooru => account,
-          BooruType.pixiv =>
+      : switch (favoritesCapability.read.adapter) {
+          FavoritesAccountGate.engineLogin => account,
+          FavoritesAccountGate.pixivAccount =>
             (config.apiKey?.isNotEmpty ?? false) &&
                     (int.tryParse(
                               PixivExtraData.fromPassHash(config.passHash)
@@ -177,18 +177,21 @@ ProfileNavigationCapabilities describeEngineNavigation({
                         0
                 ? available
                 : requiresAccount,
-          BooruType.hydrus => available,
-          BooruType.nhentai
-              when nhentaiAvailable && isNhentaiProfile(config.auth) =>
-            account,
-          BooruType.rule34video =>
+          FavoritesAccountGate.hydrusRatingService => available,
+          FavoritesAccountGate.nhentaiAccount =>
+            nhentaiAvailable && isNhentaiProfile(config.auth)
+                ? account
+                : unsupported,
+          FavoritesAccountGate.rule34VideoSession =>
             rule34VideoSignedIn ? available : requiresAccount,
-          BooruType.sankaku =>
-            config.login != null ? available : requiresAccount,
-          BooruType.animePictures =>
-            config.passHash != null ? available : requiresAccount,
-          BooruType.eshuushuu => eshuushuuAccount,
-          BooruType.shimmie2 =>
+          FavoritesAccountGate.sankakuLogin =>
+            hasSankakuCredentials(config.auth) ? available : requiresAccount,
+          FavoritesAccountGate.animePicturesSession =>
+            (config.passHash?.trim().isNotEmpty ?? false)
+                ? available
+                : requiresAccount,
+          FavoritesAccountGate.eshuushuuAccount => eshuushuuAccount,
+          FavoritesAccountGate.shimmieExtension =>
             !login
                 ? requiresAccount
                 : switch (knownShimmieFavorites) {
@@ -196,7 +199,7 @@ ProfileNavigationCapabilities describeEngineNavigation({
                     false => unsupported,
                     null => waiting,
                   },
-          _ => unsupported,
+          null => unsupported,
         };
   return ProfileNavigationCapabilities(
     profileId: config.id,

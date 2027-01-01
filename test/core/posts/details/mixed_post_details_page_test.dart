@@ -8093,6 +8093,7 @@ void main() {
       _mobileViewport(tester);
       final config = BooruConfig.fromJson({
         ..._configs[2].toJson(),
+        'url': 'https://www.pixiv.net',
         'apiKey': 'fixture-refresh',
         'passHash': const PixivExtraData(userId: '100').toPassHash(),
       });

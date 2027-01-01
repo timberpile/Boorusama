@@ -15,6 +15,9 @@ class EshuushuuExtraData {
     try {
       final json = jsonDecode(passHash);
       return switch (json) {
+        // A bare decimal account ID is valid JSON and never reaches the
+        // legacy number fallback below.
+        final int id => EshuushuuExtraData(userId: id),
         {'userId': final int id} => EshuushuuExtraData(
           userId: id,
           tokenExpiry: switch (json) {

@@ -14,6 +14,7 @@ import '../../../core/content/widgets/native_content_grid.dart';
 import '../../../core/posts/listing/types.dart';
 import '../../../core/settings/providers.dart';
 import '../../../core/navigation/destination_activity.dart';
+import '../../../core/posts/favorites/src/widgets/native_favorite_selection.dart';
 import '../favorites/favorite_control.dart';
 import '../favorites/favorite_state.dart';
 import 'work_mapper.dart';
@@ -205,7 +206,9 @@ class _FavoritesListRefreshState extends ConsumerState<_FavoritesListRefresh> {
     final route = ModalRoute.of(context);
     bool active() =>
         mounted && NavigationActivity.of(context) && (route?.isCurrent ?? true);
-    if (active() && revision != _applied) {
+    if (active() &&
+        revision != _applied &&
+        !nativeFavoriteBatchActive(ref, widget.profileId)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!active() || revision == _applied) return;
         _applied = revision;

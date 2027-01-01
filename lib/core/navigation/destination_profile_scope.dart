@@ -17,6 +17,20 @@ class DestinationScope extends InheritedWidget {
   final bool active;
   static DestinationScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<DestinationScope>();
+
+  /// Follow the destination even after its originating cell or popup is gone.
+  static bool Function()? captureActivity(BuildContext context) {
+    final element = context
+        .getElementForInheritedWidgetOfExactType<DestinationScope>();
+    if (element == null) return null;
+    final id = (element.widget as DestinationScope).id;
+    return () {
+      if (!element.mounted) return false;
+      final scope = element.widget as DestinationScope;
+      return scope.active && scope.id == id;
+    };
+  }
+
   @override
   bool updateShouldNotify(DestinationScope oldWidget) =>
       id != oldWidget.id || active != oldWidget.active;

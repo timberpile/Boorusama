@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
@@ -27,6 +28,8 @@ class QuickFavoriteButton extends ConsumerStatefulWidget {
     required this.isFaved,
     super.key,
     this.onFavToggle,
+    this.verification,
+    this.semanticLabel,
     this.controlled = false,
     this.enabled = true,
     this.isCurrent,
@@ -34,6 +37,14 @@ class QuickFavoriteButton extends ConsumerStatefulWidget {
 
   final Future<void> Function(bool value)? onFavToggle;
   final bool isFaved;
+  // Engines with an existing visibility or retry tooltip supply their own
+  // semantics. Other consumers can name the action from the displayed value.
+  final String Function(BuildContext context, bool liked)? semanticLabel;
+
+  static String actionLabel(BuildContext context, bool liked) =>
+      liked ? context.t.post.action.unfavorite : context.t.post.action.favorite;
+
+  final FavoriteVerification? verification;
   final bool controlled;
   final bool enabled;
   final bool Function()? isCurrent;
@@ -50,6 +61,31 @@ class _QuickFavoriteButtonState extends ConsumerState<QuickFavoriteButton> {
   Widget build(BuildContext context) {
     final hapticsLevel = ref.watch(hapticFeedbackLevelProvider);
 
+    final liked = _likedOnTap ?? widget.isFaved;
+    if (widget.verification case final check?) {
+      return Semantics(
+        label: check.label(context),
+        button: true,
+        enabled: false,
+        child: const SizedBox.square(
+          dimension: ThumbnailOverlayDimensions.favoriteTouchTarget,
+          child: Align(
+            alignment: Alignment.bottomRight,
+            child: Padding(
+              padding: EdgeInsets.all(
+                ThumbnailOverlayDimensions.favoritePadding,
+              ),
+              child: Icon(
+                Icons.help_outline,
+                size: ThumbnailOverlayDimensions.favoriteIcon,
+                color: Colors.white70,
+                shadows: [mediaOverlayIconShadow],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return SizedBox.square(
       dimension: ThumbnailOverlayDimensions.favoriteTouchTarget,
       child: LayoutBuilder(
@@ -73,12 +109,15 @@ class _QuickFavoriteButtonState extends ConsumerState<QuickFavoriteButton> {
             bottom: ThumbnailOverlayDimensions.favoritePadding,
             right: ThumbnailOverlayDimensions.favoritePadding,
           ),
-          isLiked: _likedOnTap ?? widget.isFaved,
+          isLiked: liked,
           controlled: widget.controlled,
           enabled: widget.enabled,
           onTap: (isLiked) async {
             final isCurrent = widget.isCurrent;
-            bool current() => mounted && (isCurrent?.call() ?? true);
+            bool current() =>
+                mounted &&
+                favoriteDestinationActive(context) &&
+                (isCurrent?.call() ?? true);
             if (_likedOnTap != null || !current()) return null;
             final liked = !isLiked;
             // Keep the shared notifier's optimistic state from animating
@@ -102,6 +141,7 @@ class _QuickFavoriteButtonState extends ConsumerState<QuickFavoriteButton> {
           builder: (isLiked) {
             return Icon(
               Symbols.favorite,
+              semanticLabel: widget.semanticLabel?.call(context, isLiked),
               size: ThumbnailOverlayDimensions.favoriteIcon,
               color: isLiked
                   ? Kurumi.themeOf(context)
@@ -133,11 +173,21 @@ class DefaultQuickFavoriteButton extends ConsumerWidget {
     final notifier = ref.watch(favoritesProvider(config).notifier);
     final canFavorite = ref.watch(canFavoriteProvider(config));
     final profileId = ref.watchConfig.id;
+    final params = (config, post.id);
+    final check = ref.watch(favoriteVerificationProvider(params));
 
     return canFavorite
         ? QuickFavoriteButton(
             key: ValueKey((config.computeHash(), profileId, post.id)),
-            isFaved: ref.watch(favoriteProvider((config, post.id))),
+            isFaved: ref.watch(favoriteProvider(params)),
+            verification: check,
+            semanticLabel: QuickFavoriteButton.actionLabel,
+            enabled: check == null,
+            isCurrent: () =>
+                context.mounted &&
+                ref.readConfigAuth == config &&
+                ref.readConfig.id == profileId &&
+                ref.read(favoriteWriteBlockProvider(params)) == null,
             controlled: true,
             onFavToggle: (isFaved) async {
               final confirmed = await notifier.setFavorite(

@@ -12,7 +12,6 @@ import '../../../core/posts/details_parts/widgets.dart';
 import '../../../core/posts/details_parts/src/toolbars/customizable_post_toolbar.dart';
 import '../../../core/posts/details_parts/src/toolbars/post_vote_toolbar_button.dart';
 import '../../../core/posts/details_parts/src/toolbars/viewer_toolbar_profile_actions.dart';
-import '../../../core/posts/favorites/providers.dart';
 import '../../../core/posts/favorites/widgets.dart';
 import '../../../core/posts/shares/widgets.dart';
 import '../../../core/posts/post/types.dart';
@@ -56,8 +55,6 @@ class SzurubooruPostActionToolbar extends ConsumerWidget {
     final config = ref.watchConfigAuth;
     final configViewer = ref.watchConfigViewer;
     final download = ref.watchConfigDownload;
-    final isFaved = ref.watch(favoriteProvider((config, post.id)));
-    final favNotifier = ref.watch(favoritesProvider(config).notifier);
     final hasLogin = ref
         .watch(szurubooruLoginDetailsProvider(config))
         .hasLogin();
@@ -69,12 +66,12 @@ class SzurubooruPostActionToolbar extends ConsumerWidget {
       download: download,
     );
     final downloadAction = DownloadPostButton.action(context, ref, post);
-    final favorite = FavoritePostButton(
-      isFaved: isFaved,
+    final favorite = FavoritePostButton.forPost(
+      ref,
+      post.id,
       isAuthorized: hasLogin,
-      addFavorite: () => favNotifier.add(post.id, profileId: profileId),
-      removeFavorite: () => favNotifier.remove(post.id, profileId: profileId),
     );
+    final isFaved = favorite.isFaved ?? false;
 
     return SliverToBoxAdapter(
       child: CommonPostButtonsBuilder(

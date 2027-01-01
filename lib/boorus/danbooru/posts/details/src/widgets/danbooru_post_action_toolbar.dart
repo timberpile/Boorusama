@@ -11,7 +11,6 @@ import '../../../../../../core/posts/details_parts/src/toolbars/customizable_pos
 import '../../../../../../core/posts/details_parts/src/toolbars/post_vote_toolbar_button.dart';
 import '../../../../../../core/posts/details_parts/src/toolbars/viewer_toolbar_profile_actions.dart';
 import '../../../../../../core/posts/details_parts/widgets.dart';
-import '../../../../../../core/posts/favorites/providers.dart';
 import '../../../../../../core/posts/favorites/widgets.dart';
 import '../../../../../../core/posts/shares/widgets.dart';
 import '../../../../../../core/posts/post/types.dart';
@@ -83,20 +82,18 @@ class DanbooruPostActionToolbar extends ConsumerWidget {
     final configViewer = ref.watchConfigViewer;
     final download = ref.watchConfigDownload;
     final params = (config, post.id);
-    final isFaved = ref.watch(favoriteProvider(params));
     final postVote = ref.watch(danbooruPostVoteProvider(params));
     final voteState = postVote?.voteState ?? VoteState.unvote;
-    final notifier = ref.watch(favoritesProvider(config).notifier);
     final loginDetails = ref.watch(danbooruLoginDetailsProvider(config));
     final detailsController = PostDetails.of<Post>(context).controller;
     final hasLogin = loginDetails.hasLogin();
     final scoped = PostActionToolbarScope.maybeOf(context);
     final voteId = postVote?.voteId;
-    final favorite = FavoritePostButton(
-      isFaved: isFaved,
+    final favorite = FavoritePostButton.forPost(
+      ref,
+      post.id,
       isAuthorized: hasLogin,
-      addFavorite: () => notifier.add(post.id, profileId: profile.id),
-      removeFavorite: () => notifier.remove(post.id, profileId: profile.id),
+      isCurrentPost: () => detailsController.currentPost.value.id == post.id,
     );
     final favoriteAction = favorite.action(context);
     final vote = VotePostButton(
@@ -135,11 +132,17 @@ class DanbooruPostActionToolbar extends ConsumerWidget {
                   widget: favorite,
                   onTap: favoriteAction,
                   enabled: favoriteAction != null,
-                  title: isFaved
-                      ? context.t.post.action.unfavorite
-                      : context.t.post.action.favorite,
+                  title:
+                      favorite.tooltip ??
+                      ((favorite.isFaved ?? false)
+                          ? context.t.post.action.unfavorite
+                          : context.t.post.action.favorite),
                   icon: Icon(
-                    isFaved ? Icons.favorite : Icons.favorite_border,
+                    favorite.isFaved == null
+                        ? Icons.help_outline
+                        : favorite.isFaved!
+                        ? Icons.favorite
+                        : Icons.favorite_border,
                   ),
                 ),
               if (hasLogin)

@@ -10,8 +10,6 @@ import '../../../../content/groups/group_capability.dart';
 import '../../../../router.dart';
 import '../../../../widgets/adaptive_button_row.dart';
 import '../../../details/types.dart';
-import '../../../favorites/providers.dart';
-import '../../../favorites/types.dart';
 import '../../../favorites/widgets.dart';
 import '../../../post/types.dart';
 import '../../../shares/widgets.dart';
@@ -211,37 +209,15 @@ class DefaultPostActionToolbar<T extends Post> extends ConsumerWidget {
       );
     }
     final config = ref.watchConfigAuth;
-    final isFaved = ref.watch(favoriteProvider((config, post.id)));
-    final notifier = ref.watch(favoritesProvider(config).notifier);
     final showFavorite = ref.watch(
       standardViewerFavoriteAvailableProvider(config),
     );
-    final profileId = ref.watchConfig.id;
-    Future<void> setFavorite(bool favorited) async {
-      final confirmed = await notifier.setFavorite(
-        post.id,
-        favorited: favorited,
-        profileId: profileId,
-      );
-      if (!confirmed) throw FavoriteActionFailure.unconfirmed;
-    }
-
     return SimplePostActionToolbar<T>(
       post: post,
       maxVisibleButtons: 5,
       onStartSlideshow: PostDetailsPageViewScope.of(context).startSlideshow,
       favoriteButton: !forceHideFav && showFavorite
-          ? FavoritePostButton(
-              key: ValueKey((config.computeHash(), profileId, post.id)),
-              isFaved: isFaved,
-              isAuthorized: true,
-              isCurrent: () =>
-                  context.mounted &&
-                  ref.readConfigAuth == config &&
-                  ref.readConfig.id == profileId,
-              addFavorite: () => setFavorite(true),
-              removeFavorite: () => setFavorite(false),
-            )
+          ? FavoritePostButton.forPost(ref, post.id, isAuthorized: true)
           : null,
     );
   }

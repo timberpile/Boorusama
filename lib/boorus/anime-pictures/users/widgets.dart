@@ -1,10 +1,10 @@
 // Package imports:
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
 import '../../../core/configs/config/providers.dart';
+import '../../../core/posts/favorites/widgets.dart';
 import 'providers.dart';
 
 class AnimePicturesCurrentUserIdScope extends ConsumerWidget {
@@ -17,32 +17,28 @@ class AnimePicturesCurrentUserIdScope extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final account = animePicturesCurrentUserIdProvider(ref.watchConfigAuth);
     return ref
-        .watch(animePicturesCurrentUserIdProvider(ref.watchConfigAuth))
+        .watch(account)
         .when(
-          data: (value) => value != null
+          skipLoadingOnRefresh: false,
+          data: (value) => value != null && value > 0
               ? ProviderScope(
                   overrides: [
                     uidProvider.overrideWithValue(value),
                   ],
                   child: child,
                 )
-              : _buildInvalidPage(context),
+              : const FavoritesUnavailablePage(),
           loading: () => const Scaffold(
             appBar: KurumiAppBar(),
             body: Center(
               child: CircularProgressIndicator(),
             ),
           ),
-          error: (e, _) => _buildInvalidPage(context),
+          error: (_, _) => FavoritesUnavailablePage(
+            onRetry: () => ref.invalidate(account),
+          ),
         );
-  }
-
-  Widget _buildInvalidPage(BuildContext context) {
-    return Scaffold(
-      body: Center(
-        child: Text(context.t.auth.login_required),
-      ),
-    );
   }
 }

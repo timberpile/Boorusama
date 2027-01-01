@@ -5,6 +5,8 @@ import 'package:boorusama/boorus/pixiv/client_provider.dart';
 import 'package:boorusama/boorus/pixiv/configs/extra_data.dart';
 import 'package:boorusama/boorus/pixiv/favorites/favorite_control.dart';
 import 'package:boorusama/boorus/pixiv/favorites/favorite_state.dart';
+import 'package:boorusama/boorus/pixiv/pixiv.dart';
+import 'package:boorusama/boorus/pixiv/posts/parser.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
@@ -14,16 +16,53 @@ import 'package:boorusama/core/posts/details_parts/src/toolbars/customizable_pos
 import 'package:boorusama/core/themes/theme/types.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kurumi/kurumi.dart';
 
 import '../core/search/following_topics/following_topic_test_utils.dart';
+import 'pixiv/works/work_test_fixtures.dart' as fixture;
 
 const _illust = 712345;
 final _profile = _config(100);
 final _replacement = _config(200);
 
 void main() {
+  testWidgets('changing the signed-in origin revokes both native hearts', (
+    tester,
+  ) async {
+    final rig = _Rig();
+    await rig.mount(tester);
+    final profiles =
+        rig.harness.container.read(booruConfigProvider.notifier) as _Profiles;
+    final hearts = find.byType(QuickFavoriteButton);
+    expect(hearts.hitTestable(), findsNWidgets(2));
+    final previous = rig.state.actor!;
+    profiles.changeHost('www.pixiv.net.invalid');
+    await tester.pumpAndSettle();
+    expect(hearts, findsNothing);
+    expect(rig.state.actor, isNull);
+    await rig.notifier.lookup(previous, _illust, isCurrent: () => true);
+    await rig.notifier.setFavorite(
+      previous,
+      _illust,
+      addVisibility: PixivBookmarkVisibility.public,
+      isCurrent: () => true,
+    );
+    expect(rig.server.lookups, isEmpty);
+    expect(rig.server.writes, isEmpty);
+    profiles.changeHost('pixiv.net');
+    await tester.pumpAndSettle();
+    expect(hearts.hitTestable(), findsNWidgets(2));
+    await tester.tap(hearts.first);
+    await tester.pumpAndSettle();
+    expect(rig.server.writes.single.data, {
+      'illust_id': _illust,
+      'restrict': 'public',
+    });
+    await rig.unmount(tester);
+  });
+
   for (final inMore in [false, true]) {
     testWidgets(
       'configured Pixiv Favorite preserves actions in ${inMore ? 'More' : 'Toolbar'}',
@@ -394,6 +433,9 @@ BooruConfig _config(int account) => BooruConfig.fromJson({
 class _Profiles extends BooruConfigNotifier {
   _Profiles() : super(initialConfigs: [_profile]);
   void replace() => state = [_replacement];
+  void changeHost(String host) => state = [
+    BooruConfig.fromJson({..._profile.toJson(), 'url': 'https://$host/'}),
+  ];
 }
 
 class _Rig {
@@ -407,7 +449,9 @@ class _Rig {
   late final harness = FollowingTopicHarness(
     overrides: [
       booruConfigProvider.overrideWith(_Profiles.new),
-      currentReadOnlyBooruConfigProvider.overrideWithValue(_profile),
+      currentReadOnlyBooruConfigProvider.overrideWith(
+        (ref) => ref.watch(booruConfigProvider).first,
+      ),
       pixivClientProvider.overrideWith((ref, _) {
         final dio = Dio(BaseOptions(baseUrl: kPixivApiBaseUrl))
           ..interceptors.add(InterceptorsWrapper(onRequest: server.respond));
@@ -431,34 +475,49 @@ class _Rig {
     WidgetTester tester, {
     double textScale = 1,
     bool restricted = false,
-  }) => harness.pump(
-    tester,
-    Scaffold(
-      body: Builder(
-        builder: (context) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(textScale)),
-          child: Center(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                PixivFavoriteControl(
-                  illustId: _illust,
-                  compact: true,
-                  restricted: restricted,
-                ),
-                PixivFavoriteControl(
-                  illustId: _illust,
-                  compact: true,
-                  restricted: restricted,
-                ),
-              ],
+  }) {
+    final quick = createPixiv().createBuilder().quickFavoriteButtonBuilder!;
+    final pages = illustDtoToPosts(
+      fixture.work(
+        id: _illust,
+        pageCount: 2,
+        pages: [
+          for (var index = 0; index < 2; index++)
+            fixture.page(
+              _illust,
+              index,
+              original: restricted
+                  ? 'https://s.pximg.net/common/images/limit_unviewable_360.png'
+                  : null,
+            ),
+        ],
+      ),
+    );
+    expect(pages, hasLength(2));
+    return harness.pump(
+      tester,
+      Scaffold(
+        body: Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(textScale)),
+            child: Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final page in pages)
+                    Consumer(
+                      builder: (context, ref, _) =>
+                          quick(context, ref, page) ?? const SizedBox.shrink(),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Future<void> unmount(WidgetTester tester) =>
       tester.pumpWidget(const SizedBox.shrink());

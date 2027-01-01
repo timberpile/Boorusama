@@ -5,6 +5,7 @@ import 'package:boorusama/boorus/danbooru/client_provider.dart';
 import 'package:boorusama/boorus/danbooru/posts/favorites/src/data/providers.dart';
 import 'package:boorusama/boorus/danbooru/posts/post/src/providers.dart';
 import 'package:boorusama/boorus/danbooru/users/user/providers.dart';
+import 'package:boorusama/boorus/danbooru/users/user/types.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/cache/persistent/providers.dart';
 import 'package:boorusama/core/configs/config/types.dart';
@@ -25,6 +26,36 @@ const _owner = 'fixture';
 const _query = 'ordfav:$_owner';
 
 void main() {
+  test('A display fallback is never an authenticated User login', () async {
+    final fixture = await _Fixture.start(warm: true);
+    fixture.transport.selfName = null;
+    final user = await fixture.container.read(
+      danbooruCurrentUserProvider(fixture.config.auth).future,
+    );
+    expect(user!.name, 'User');
+    expect(user.copyWith().matchesLogin('User'), isFalse);
+  });
+  test(
+    'A cached identity for another login cannot seed an empty negative',
+    () async {
+      final fixture = await _Fixture.start(warm: true);
+      fixture.transport.selfName = 'another';
+      final notifier = fixture.container.read(
+        favoritesProvider(fixture.config.auth).notifier,
+      );
+      await notifier.checkFavorites([51]);
+      expect(fixture.status(51), isNull);
+      expect(fixture.transport.favoriteRequests, isEmpty);
+      fixture.transport.selfName = _owner.toUpperCase();
+      final retry = fixture.container.read(
+        danbooruRetryCurrentUserProvider(fixture.config.auth),
+      );
+      expect((await retry())?.id, 7);
+      await notifier.checkFavorites([51]);
+      expect(fixture.status(51), isFalse);
+      expect(fixture.transport.favoriteRequests, ['GET']);
+    },
+  );
   for (final warm in [false, true]) {
     test(
       'proof-only failure before concurrent identity retry (warm: $warm)',
@@ -54,6 +85,131 @@ void main() {
     );
   }
 
+  test(
+    'Warm identity retry ignores a separately failed profile proof',
+    () async {
+      final f = await _Fixture.start(warm: true, profileStatus: 401);
+      final auth = f.config.auth;
+      f.transport.malformedSelf = true;
+      await expectLater(
+        f.container.read(danbooruUserProfileProvider(auth).future),
+        throwsA(isA<DioException>()),
+      );
+      expect(
+        await f.container.read(danbooruCurrentUserProvider(auth).future),
+        isNull,
+      );
+      f.transport.malformedSelf = false;
+      final retry = f.container.read(danbooruRetryCurrentUserProvider(auth));
+      final users = await Future.wait([retry(), retry()]);
+      expect(users.map((u) => u?.id), [7, 7]);
+      expect(await f.proof(), isFalse);
+      expect(f.transport.profileRequests, 1);
+      expect(
+        f.transport.requests.where((r) => r.path == '/users/7.json'),
+        hasLength(2),
+      );
+    },
+  );
+  test('First cold identity retry recovers a proof-only failure', () async {
+    final f = await _Fixture.start(profileStatus: 401);
+    final auth = f.config.auth;
+    final proof = f.container.read(danbooruFavoritesSelfProvider(auth));
+    expect(await proof.verify(retryUnverified: false), isFalse);
+    expect(f.container.exists(danbooruCurrentUserProvider(auth)), isFalse);
+    expect(await f.proof(), isFalse);
+    expect(f.transport.profileRequests, 1);
+    final held = f.transport.holdProfile();
+    final retry = f.container.read(danbooruRetryCurrentUserProvider(auth));
+    final pending = Future.wait([retry(), retry()]);
+    held.complete(fixtureDanbooruJson(fixtureDanbooruProfile(7, _owner)));
+    expect((await pending).map((u) => u?.id), [7, 7]);
+    expect(await f.proof(), isTrue);
+    expect(f.transport.profileRequests, 2);
+    expect(
+      f.transport.requests.where((r) => r.path == '/users/7.json'),
+      hasLength(1),
+    );
+  });
+  for (final proofFirst in [true, false]) {
+    test(
+      'Concurrent cold retries share one replacement (proof first $proofFirst)',
+      () async {
+        final f = await _Fixture.start(profileStatus: 401);
+        final auth = f.config.auth;
+        await f.page(1);
+        expect(await f.proof(), isFalse);
+        final held = f.transport.holdProfile();
+        final retry = f.container.read(danbooruRetryCurrentUserProvider(auth));
+        Future<bool> verify() => f.container
+            .read(danbooruFavoritesSelfProvider(auth))
+            .verify(retryUnverified: true);
+        final before = proofFirst ? verify() : retry();
+        final identity = retry();
+        final proof = verify();
+        held.complete(fixtureDanbooruJson(fixtureDanbooruProfile(7, _owner)));
+        await before;
+        expect(await proof, isTrue);
+        expect((await identity)?.id, 7);
+        expect(f.transport.profileRequests, 2);
+        expect(
+          f.transport.requests.where((r) => r.path == '/users/7.json'),
+          hasLength(1),
+        );
+        expect(await f.proof(), isTrue);
+      },
+    );
+  }
+  test(
+    'Cold Retry repairs shared identity for an unrelated favorite lookup',
+    () async {
+      final f = await _Fixture.start(profileStatus: 401);
+      final auth = f.config.auth;
+      final identity = danbooruCurrentUserProvider(auth);
+      expect(await f.page(1), [51]);
+      expect(await f.proof(), isFalse);
+      await expectLater(
+        f.container.read(identity.future),
+        throwsA(isA<DioException>()),
+      );
+      f.transport.profileStatus = 200;
+      expect(await f.page(2), [52]);
+      expect(f.transport.profileRequests, 1);
+      expect(await f.page(1, retrySelfProof: true), [51]);
+      expect(await f.proof(), isTrue);
+      expect((await f.container.read(identity.future))?.id, 7);
+      await f.container.read(favoritesProvider(auth).notifier).checkFavorites([
+        999,
+      ]);
+      expect(f.status(999), isFalse);
+      expect(f.transport.favoriteRequests, ['GET']);
+      expect(f.transport.profileRequests, 2);
+    },
+  );
+
+  for (final warm in [true, false]) {
+    test(
+      'Malformed self fails safely and Retry renews only self (warm $warm)',
+      () async {
+        final f = await _Fixture.start(warm: warm);
+        final identity = danbooruCurrentUserProvider(f.config.auth);
+        f.transport.malformedSelf = true;
+        expect(await f.page(1), [51]);
+        expect(await f.container.read(identity.future), isNull);
+        expect(await f.proof(), isTrue);
+        f.transport.malformedSelf = false;
+        await f.page(2);
+        expect(await f.container.read(identity.future), isNull);
+        await f.page(1, retrySelfProof: true);
+        expect((await f.container.read(identity.future))?.id, 7);
+        expect(f.transport.profileRequests, 1);
+        expect(
+          f.transport.requests.where((r) => r.path == '/users/7.json'),
+          hasLength(2),
+        );
+      },
+    );
+  }
   for (final (label, route) in [
     ('different authority', _Redirect.otherHost),
     ('different query and page', _Redirect.otherQuery),
@@ -410,6 +566,8 @@ class _Transport {
   });
 
   int profileStatus;
+  var malformedSelf = false;
+  String? selfName = _owner;
   final Map<String, Object>? profile;
   final bool redirectProfile;
   final _Redirect redirect;
@@ -484,7 +642,8 @@ class _Transport {
           status: profileStatus,
         );
       case '/users/7.json':
-        return _json({'id': 7, 'name': _owner});
+        if (malformedSelf) return _json([]);
+        return _json({'id': 7, 'name': selfName});
       case '/post_votes.json':
         return _json([]);
       case '/favorites.json':

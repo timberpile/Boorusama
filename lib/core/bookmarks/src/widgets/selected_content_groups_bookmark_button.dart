@@ -181,6 +181,7 @@ class SelectedContentGroupsBookmarkButton extends ConsumerWidget {
       final strings = context.t.bookmark.bulk;
       return MultiSelectPopupButton(
         icon: icon,
+        wrapLabel: true,
         name: label,
         enabled: valid,
         items: [
@@ -199,6 +200,7 @@ class SelectedContentGroupsBookmarkButton extends ConsumerWidget {
     }
     return MultiSelectButton(
       icon: icon,
+      wrapLabel: true,
       name: label,
       onPressed: valid ? add : null,
     );

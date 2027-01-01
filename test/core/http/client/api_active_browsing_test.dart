@@ -92,7 +92,16 @@ void main() {
             if (!cold)
               danbooruCurrentUserProvider(
                 config.auth,
-              ).overrideWith((ref) => Future.value(UserSelf.placeholder())),
+              ).overrideWith(
+                (ref) => Future.value(
+                  const UserSelf(
+                    id: 7,
+                    name: 'fixture',
+                    level: UserLevel.member,
+                    blacklistedTags: {},
+                  ),
+                ),
+              ),
             favoriteRepoProvider(config.auth).overrideWith(
               (ref) => ref.watch(danbooruFavoriteRepoProvider(config.auth)),
             ),

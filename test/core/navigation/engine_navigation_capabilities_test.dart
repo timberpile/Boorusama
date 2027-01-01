@@ -1,3 +1,5 @@
+import 'package:boorusama/boorus/registry.dart';
+import 'package:boorusama/core/boorus/engine/types.dart';
 import 'package:boorusama/boorus/navigation_capabilities.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/configs/config/types.dart';
@@ -8,6 +10,7 @@ import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 
 void main() {
+  final registry = createBooruRegistry();
   ProfileNavigationCapabilities capabilities(
     BooruType type, {
     bool login = false,
@@ -17,7 +20,9 @@ void main() {
   }) {
     final config = BooruConfig.defaultConfig(
       booruType: type,
-      url: 'https://example.invalid',
+      url:
+          registry.getParser(type)?.parse().config.sites.firstOrNull?.url ??
+          'https://example.invalid',
       customDownloadFileNameFormat: null,
     );
     return describeEngineNavigation(
@@ -28,10 +33,101 @@ void main() {
         url: config.url,
       ),
       hasFavoritesBuilder: true,
+      favoritesCapability:
+          registry.getFavorites(type)?.forUrl(config.url) ??
+          BooruFavoritesRegistration.unregistered,
       knownUserId: userId,
       knownShimmieFavorites: canFavorite,
       rule34VideoSignedIn: rule34VideoSignedIn,
     );
+  }
+
+  for (final (type, url, login, key, session, available) in [
+    (
+      BooruType.sankaku,
+      'https://chan.sankakucomplex.com/',
+      'member',
+      '',
+      null,
+      false,
+    ),
+    (
+      BooruType.sankaku,
+      'https://chan.sankakucomplex.com/',
+      'member',
+      'key',
+      null,
+      true,
+    ),
+    (
+      BooruType.animePictures,
+      'https://anime-pictures.net/',
+      null,
+      null,
+      '',
+      false,
+    ),
+    (
+      BooruType.eshuushuu,
+      'https://e-shuushuu.net/',
+      'member',
+      'key',
+      '{"userId":0}',
+      false,
+    ),
+    (
+      BooruType.eshuushuu,
+      'https://e-shuushuu.net/',
+      'member',
+      '',
+      '{"userId":42}',
+      false,
+    ),
+    (
+      BooruType.eshuushuu,
+      'https://e-shuushuu.net/',
+      'member',
+      'key',
+      '{"userId":42}',
+      true,
+    ),
+    (
+      BooruType.eshuushuu,
+      'https://e-shuushuu.net/',
+      'member',
+      'key',
+      '42',
+      true,
+    ),
+  ]) {
+    test('$type Favorites availability $available with metadata $session', () {
+      final config = BooruConfig.fromJson({
+        ...BooruConfig.empty.toJson(),
+        'id': '00000000-0000-4000-8000-000000000217',
+        'booruId': type.id,
+        'booruIdHint': type.id,
+        'url': url,
+        'login': login,
+        'apiKey': key,
+        'passHash': session,
+      });
+      final profile = describeEngineNavigation(
+        config: config,
+        loginDetails: DefaultBooruLoginDetails(
+          login: login,
+          apiKey: key,
+          url: url,
+        ),
+        hasFavoritesBuilder: true,
+        favoritesCapability: registry.getFavorites(type)!.forUrl(url),
+      );
+      expect(
+        profile.favorites,
+        available
+            ? NavigationAvailability.available
+            : NavigationAvailability.requiresAccount,
+      );
+    });
   }
 
   test('Rule34Video Favorites requires the exact profile session', () {

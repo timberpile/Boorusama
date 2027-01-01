@@ -49,10 +49,61 @@ import 'package:boorusama/core/themes/colors/types.dart';
 import 'package:boorusama/foundation/filesystem.dart';
 import 'package:boorusama/foundation/loggers.dart';
 
+import 'package:booru_clients/sankaku.dart' as sk;
+import 'package:boorusama/boorus/sankaku/client_provider.dart';
+import 'package:boorusama/boorus/sankaku/sankaku.dart';
+import 'package:boorusama/core/configs/listing/providers.dart';
+import 'package:boorusama/core/configs/listing/types.dart';
+import 'package:boorusama/core/posts/favorites/src/pages/favorites_page.dart';
+
+import '../../../application/support/fake_image_dio.dart';
 import '../../../support/fakes/memory_app_file_system.dart';
 import '../../../support/fakes/test_post.dart';
 
 void main() {
+  testWidgets(
+    'filtered Sankaku Favorites removes on the first tap despite a late page',
+    (tester) async {
+      final profile = BooruConfig.fromJson({
+        ..._favoriteProfile(
+          BooruType.sankaku,
+          'https://chan.sankakucomplex.com/',
+        ).toJson(),
+        'login': 'reader',
+        'alwaysIncludeTags': '["landscape"]',
+      });
+      final client = _SankakuClient();
+      final router = GoRouter(
+        routes: [GoRoute(path: '/', builder: (_, _) => const FavoritesPage())],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        _TestApp(router: router, globalConfig: profile, sankaku: client),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(FavoritesPageScaffold), findsOneWidget);
+      final heart = find.byType(QuickFavoriteButton).hitTestable();
+      expect(tester.widget<QuickFavoriteButton>(heart).isFaved, isTrue);
+      expect(client.requests.first, '1:landscape fav:reader');
+      client.holdNextPage = true;
+      final delayed = tester
+          .widget<PostScope<Post>>(find.byType(PostScope<Post>))
+          .fetcher(2)
+          .run();
+      await tester.pump();
+      expect(client.pending, isTrue, reason: client.requests.toString());
+      expect(client.requests.last, '2:landscape fav:reader');
+      await tester.tap(heart);
+      await tester.pumpAndSettle();
+      expect(client.removed, [const sk.StringId('native-id')]);
+      client.release.complete();
+      expect((await delayed).isRight(), isTrue);
+      await tester.pumpAndSettle();
+      expect(tester.widget<QuickFavoriteButton>(heart).isFaved, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   for (final (name, openPage, profile, query) in [
     (
       'Gelbooru',
@@ -327,12 +378,50 @@ final _origin = PostOrigin.fromSource(
   profileIdHint: _config.id,
 );
 
+class _SankakuClient extends Fake implements sk.SankakuClient {
+  final removed = <sk.SankakuId>[];
+  final release = Completer<void>();
+  final requests = <String>[];
+  var holdNextPage = false;
+  var pending = false;
+
+  @override
+  Future<List<sk.PostDto>> getPosts({
+    List<String>? tags,
+    int? page = 1,
+    int? limit = 60,
+  }) async {
+    requests.add('$page:${tags!.join(' ')}');
+    if (page != 1) {
+      if (page != 2 || !holdNextPage) return [];
+      pending = true;
+      await release.future;
+    }
+    return [
+      sk.PostDto(
+        id: const sk.StringId('native-id'),
+        previewUrl: 'https://example.invalid/a.png',
+        fileUrl: 'https://example.invalid/a.png',
+      ),
+    ];
+  }
+
+  @override
+  Future<bool> removeFromFavorites({required sk.SankakuId postId}) async {
+    removed.add(postId);
+    return true;
+  }
+}
+
 final class _TestApp extends StatelessWidget {
   const _TestApp({
     required this.router,
     required this.globalConfig,
     this.originAwareRepository,
+    this.sankaku,
   });
+
+  final _SankakuClient? sankaku;
 
   final GoRouter router;
   final PostRepository<Post>? originAwareRepository;
@@ -372,9 +461,20 @@ final class _TestApp extends StatelessWidget {
       imageListingSettingsProvider.overrideWithValue(
         Settings.defaultSettings.listing,
       ),
-      booruPostPresentationProvider.overrideWith(
-        (ref, request) => const _Presentation(),
-      ),
+      deterministicFaviconDioOverride(),
+      if (sankaku case final client?) ...[
+        sankakuClientProvider.overrideWith((_, _) => client),
+        thumbnailActionsProvider.overrideWithValue(
+          const ThumbnailActions.defaultActions(),
+        ),
+      ] else ...[
+        booruPostPresentationProvider.overrideWith(
+          (ref, request) => const _Presentation(),
+        ),
+        booruBuilderProvider.overrideWith((ref, config) => null),
+        booruRepoProvider.overrideWith((ref, config) => null),
+        canFavoriteProvider.overrideWith((ref, config) => false),
+      ],
       if (originAwareRepository case final repository?) ...[
         originAwarePostRepoProvider.overrideWith((ref, config) => repository),
         gelbooruV2FavoritesPostRepoProvider.overrideWith(
@@ -384,10 +484,8 @@ final class _TestApp extends StatelessWidget {
       gridThumbnailUrlGeneratorProvider.overrideWith(
         (ref, config) => const _ThumbnailGenerator(),
       ),
-      booruBuilderProvider.overrideWith((ref, config) => null),
-      booruRepoProvider.overrideWith((ref, config) => null),
       booruEngineRegistryProvider.overrideWith((ref) {
-        final components = createGelbooru();
+        final components = sankaku == null ? createGelbooru() : createSankaku();
         final booru = components.parser.parse();
         return BooruEngineRegistry()..register(
           booru.type,
@@ -404,7 +502,6 @@ final class _TestApp extends StatelessWidget {
       loggerProvider.overrideWithValue(const _Logger()),
       blacklistTagsProvider.overrideWith((ref, config) => {}),
       blacklistTagEntriesProvider.overrideWith((ref, config) => {}),
-      canFavoriteProvider.overrideWith((ref, config) => false),
       automaticMediaLoadingEnabledProvider.overrideWithValue(false),
       appFileSystemProvider.overrideWithValue(MemoryAppFileSystem()),
     ],

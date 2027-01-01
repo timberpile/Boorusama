@@ -1,11 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../boorus/booru/types.dart';
 import '../../../../boorus/e621/favorites/providers.dart';
-import '../../../../boorus/moebooru/moebooru.dart';
 import '../../../../boorus/gelbooru_v2/favorites/providers.dart';
 import '../../../../boorus/gelbooru_v2/gelbooru_v2_provider.dart';
 import '../../../../boorus/pixiv/configs/extra_data.dart';
+import '../../../../boorus/registry.dart';
+import '../../../boorus/engine/types.dart';
 import '../../../configs/config/types.dart';
 import '../../../posts/post/providers.dart';
 import '../../../posts/post/types.dart';
@@ -22,59 +22,44 @@ abstract interface class ServerFavoriteSource {
   Future<Post?> getPost(int postId);
 }
 
-bool supportsServerFavoriteFetch(BooruType type) => switch (type) {
-  BooruType.danbooru ||
-  BooruType.e621 ||
-  BooruType.moebooru ||
-  BooruType.gelbooru ||
-  BooruType.gelbooruV2 ||
-  BooruType.szurubooru ||
-  BooruType.pixiv => true,
-  _ => false,
-};
-
-bool supportsServerFavoriteProjection(BooruType type) => switch (type) {
-  BooruType.danbooru ||
-  BooruType.e621 ||
-  BooruType.moebooru ||
-  BooruType.gelbooru ||
-  BooruType.gelbooruV2 ||
-  BooruType.szurubooru => true,
-  _ => false,
-};
-
 /// Legacy Post listing queries. Pixiv uses its artwork cursor source.
-String serverFavoriteQuery(BooruConfigAuth auth) {
-  if (!supportsServerFavoriteFetch(auth.booruType) ||
-      auth.booruType == BooruType.pixiv) {
+String serverFavoriteQuery(
+  BooruConfigAuth auth,
+  FavoritesSyncAdapter? adapter,
+) {
+  if (adapter == null || adapter == FavoritesSyncAdapter.pixivWorks) {
     throw const ServerFavoriteException(ServerFavoriteProblem.unsupported);
   }
   final login = auth.login;
   final hasApiKey = auth.apiKey?.trim().isNotEmpty ?? false;
-  final hasCookie =
-      auth.booruType == BooruType.gelbooruV2 &&
-      (auth.passHash?.trim().isNotEmpty ?? false);
+  final gelbooruV2 =
+      adapter == FavoritesSyncAdapter.gelbooruV2Posts ||
+      adapter == FavoritesSyncAdapter.realbooruPosts;
+  final hasCookie = gelbooruV2 && (auth.passHash?.trim().isNotEmpty ?? false);
   if (login == null || login.trim().isEmpty || (!hasApiKey && !hasCookie)) {
     throw const ServerFavoriteException(ServerFavoriteProblem.signedOut);
   }
   final username = login.replaceAll(' ', '_');
-  return switch (auth.booruType) {
-    BooruType.danbooru => 'ordfav:$username',
+  return switch (adapter) {
+    FavoritesSyncAdapter.danbooruPosts => 'ordfav:$username',
     // The dedicated endpoint preserves favorite order for the signed-in account.
-    BooruType.e621 => '',
-    BooruType.moebooru => 'vote:3:$username order:vote',
-    BooruType.gelbooru when int.tryParse(login) != null => 'fav:$login',
-    BooruType.gelbooru => throw const ServerFavoriteException(
-      ServerFavoriteProblem.signedOut,
-    ),
+    FavoritesSyncAdapter.e621Posts => '',
+    FavoritesSyncAdapter.moebooruPosts => 'vote:3:$username order:vote',
+    FavoritesSyncAdapter.gelbooruPosts when int.tryParse(login) != null =>
+      'fav:$login',
     // Gelbooru V2 uses its dedicated account-favorites endpoint, not tag search.
-    BooruType.gelbooruV2 when int.tryParse(login) != null => '',
-    BooruType.gelbooruV2 => throw const ServerFavoriteException(
+    FavoritesSyncAdapter.gelbooruV2Posts ||
+    FavoritesSyncAdapter.realbooruPosts when int.tryParse(login) != null => '',
+    FavoritesSyncAdapter.gelbooruPosts ||
+    FavoritesSyncAdapter.gelbooruV2Posts ||
+    FavoritesSyncAdapter.realbooruPosts => throw const ServerFavoriteException(
       ServerFavoriteProblem.signedOut,
     ),
     // The authenticated-account token avoids wildcard or query injection in usernames.
-    BooruType.szurubooru => 'special:fav',
-    _ => throw const ServerFavoriteException(ServerFavoriteProblem.unsupported),
+    FavoritesSyncAdapter.szurubooruPosts => 'special:fav',
+    FavoritesSyncAdapter.pixivWorks => throw const ServerFavoriteException(
+      ServerFavoriteProblem.unsupported,
+    ),
   };
 }
 
@@ -82,19 +67,16 @@ String serverFavoriteQuery(BooruConfigAuth auth) {
 final serverFavoriteAvailabilityProvider =
     Provider.family<ServerFavoriteProblem?, BooruConfigAuth>((ref, auth) {
       try {
-        if (auth.booruType == BooruType.pixiv) {
+        final adapter = ref
+            .watch(booruFavoritesCapabilityProvider(auth))
+            .sync
+            .adapter;
+        if (adapter == FavoritesSyncAdapter.pixivWorks) {
           return pixivAuthenticatedUserId(auth) == null
               ? ServerFavoriteProblem.signedOut
               : null;
         }
-        if (!supportsServerFavoriteFetch(auth.booruType)) {
-          return ServerFavoriteProblem.unsupported;
-        }
-        if (auth.booruType == BooruType.moebooru &&
-            !ref.watch(moebooruProvider).supportsFavorite(auth.url)) {
-          return ServerFavoriteProblem.unsupported;
-        }
-        serverFavoriteQuery(auth);
+        serverFavoriteQuery(auth, adapter);
         return null;
       } on ServerFavoriteException catch (error) {
         return error.problem;
@@ -128,30 +110,38 @@ final serverFavoriteSourceProvider =
       final auth = config.auth;
       final problem = ref.watch(serverFavoriteAvailabilityProvider(auth));
       if (problem != null) throw ServerFavoriteException(problem);
-      final query = serverFavoriteQuery(auth);
+      final adapter = ref
+          .watch(booruFavoritesCapabilityProvider(auth))
+          .sync
+          .adapter;
+      final query = serverFavoriteQuery(auth, adapter);
       // Never apply the profile's browsing filters, automatic tags, blacklist,
       // or rating filter to an account-favorites download.
       final search = _rawSearch(auth);
-      final realbooru =
-          auth.booruType == BooruType.gelbooruV2 &&
-          const {
-            'realbooru.com',
-            'www.realbooru.com',
-          }.contains(Uri.tryParse(auth.url)?.host);
-      final gelbooruV2 = auth.booruType == BooruType.gelbooruV2;
       final repository = OriginAwarePostRepository(
-        delegate: switch (auth.booruType) {
-          BooruType.gelbooruV2 when realbooru => ref.watch(
+        delegate: switch (adapter) {
+          FavoritesSyncAdapter.realbooruPosts => ref.watch(
             realbooruFavoritesListingRepoProvider((search, auth.login!.trim())),
           ),
-          BooruType.gelbooruV2 => ref.watch(
+          FavoritesSyncAdapter.gelbooruV2Posts => ref.watch(
             gelbooruV2FavoritesPostRepoProvider((
               search,
               auth.login!.trim(),
             )),
           ),
-          BooruType.e621 => ref.watch(e621FavoritesPostRepoProvider(search)),
-          _ => ref.watch(postRepoProvider(search)),
+          FavoritesSyncAdapter.e621Posts => ref.watch(
+            e621FavoritesPostRepoProvider(search),
+          ),
+          FavoritesSyncAdapter.danbooruPosts ||
+          FavoritesSyncAdapter.moebooruPosts ||
+          FavoritesSyncAdapter.gelbooruPosts ||
+          FavoritesSyncAdapter.szurubooruPosts => ref.watch(
+            postRepoProvider(search),
+          ),
+          FavoritesSyncAdapter.pixivWorks ||
+          null => throw const ServerFavoriteException(
+            ServerFavoriteProblem.unsupported,
+          ),
         },
         origin: postOriginFromConfig(config),
       );
@@ -159,8 +149,7 @@ final serverFavoriteSourceProvider =
         repository,
         query,
         resolvePosts:
-            gelbooruV2 &&
-            !realbooru &&
+            adapter == FavoritesSyncAdapter.gelbooruV2Posts &&
             (ref
                     .watch(gelbooruV2Provider)
                     .getCapabilitiesForSite(auth.url)

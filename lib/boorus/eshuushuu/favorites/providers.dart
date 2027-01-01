@@ -7,17 +7,24 @@ import '../../../core/posts/favorites/providers.dart';
 import '../../../core/posts/favorites/types.dart';
 import '../../../core/posts/favorites/src/types/favorite_interruption.dart';
 import '../client_provider.dart';
+import '../configs/extra_data.dart';
 import '../posts/types.dart';
+
+bool _hasCredentials(BooruConfigAuth config) =>
+    (config.login?.trim().isNotEmpty ?? false) &&
+    (config.apiKey?.trim().isNotEmpty ?? false);
+
+int? eshuushuuFavoriteUserId(BooruConfigAuth config) {
+  if (!_hasCredentials(config)) return null;
+  final id = EshuushuuExtraData.fromPassHash(config.passHash).userId;
+  return id != null && id > 0 ? id : null;
+}
 
 final eshuushuuFavoriteRepoProvider =
     Provider.family<FavoriteRepository<Post>, BooruConfigAuth>(
       (ref, config) {
         final client = ref.watch(eshuushuuClientProvider(config));
-        final hasAuth =
-            config.login != null &&
-            config.login!.isNotEmpty &&
-            config.apiKey != null &&
-            config.apiKey!.isNotEmpty;
+        final hasAuth = _hasCredentials(config);
 
         return FavoriteRepositoryBuilder(
           add: (postId) async {

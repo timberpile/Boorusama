@@ -11,6 +11,8 @@ class KurumiSelectableItem extends StatefulWidget {
   const KurumiSelectableItem({
     required this.item,
     required this.onPreview,
+    required this.previewLabel,
+    this.captionHeight,
     required this.isInSelectionMode,
     required this.isSelected,
     super.key,
@@ -19,6 +21,8 @@ class KurumiSelectableItem extends StatefulWidget {
 
   final Widget item;
   final VoidCallback onPreview;
+  final String previewLabel;
+  final double Function(BuildContext context, double width)? captionHeight;
   final bool isInSelectionMode;
   final bool isSelected;
   final double? indicatorSize;
@@ -126,15 +130,33 @@ class _KurumiSelectableItemState extends State<KurumiSelectableItem>
               ],
             ),
           ),
-          Positioned(
+          PositionedDirectional(
             top: 0,
-            right: 0,
+            end: 0,
             child: _buildPreviewButton(),
           ),
-          Positioned(
-            bottom: 0,
-            right: 0,
-            child: _buildCheckmark(isSelected, colorScheme),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: LayoutBuilder(
+                builder: (context, size) {
+                  final caption =
+                      widget.captionHeight?.call(context, size.maxWidth) ?? 0;
+                  final compact =
+                      size.maxHeight - caption <
+                      48 + (widget.indicatorSize ?? 32) + 8;
+                  return Padding(
+                    padding: EdgeInsetsDirectional.only(
+                      bottom: caption,
+                      end: compact ? 48 : 0,
+                    ),
+                    child: Align(
+                      alignment: AlignmentDirectional.bottomEnd,
+                      child: _buildCheckmark(isSelected, colorScheme),
+                    ),
+                  );
+                },
+              ),
+            ),
           ),
         ],
       ],
@@ -176,11 +198,31 @@ class _KurumiSelectableItemState extends State<KurumiSelectableItem>
   }
 
   Widget _buildPreviewButton() {
-    return IconButton(
-      padding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
-      icon: const Icon(Icons.zoom_in),
-      onPressed: widget.onPreview,
+    return SizedBox.square(
+      dimension: 48,
+      child: Tooltip(
+        message: widget.previewLabel,
+        excludeFromSemantics: true,
+        child: IconButton(
+          padding: EdgeInsets.zero,
+          visualDensity: VisualDensity.standard,
+          icon: DecoratedBox(
+            decoration: const BoxDecoration(
+              color: Colors.black54,
+              shape: BoxShape.circle,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(
+                Icons.zoom_in,
+                color: Colors.white,
+                semanticLabel: widget.previewLabel,
+              ),
+            ),
+          ),
+          onPressed: widget.onPreview,
+        ),
+      ),
     );
   }
 
@@ -188,6 +230,7 @@ class _KurumiSelectableItemState extends State<KurumiSelectableItem>
     final size = widget.indicatorSize ?? 32;
 
     return Container(
+      key: const ValueKey('selection-indicator'),
       margin: const EdgeInsets.all(4),
       width: size,
       height: size,

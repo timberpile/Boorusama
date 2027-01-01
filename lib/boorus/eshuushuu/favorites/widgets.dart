@@ -11,8 +11,8 @@ import '../../../core/posts/favorites/widgets.dart';
 import '../../../core/posts/post/providers.dart';
 import '../../../core/posts/post/types.dart';
 import '../client_provider.dart';
-import '../configs/extra_data.dart';
 import '../posts/parser.dart' as parser;
+import 'providers.dart';
 
 class EshuushuuFavoritesPage extends ConsumerWidget {
   const EshuushuuFavoritesPage({super.key});
@@ -20,12 +20,13 @@ class EshuushuuFavoritesPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final config = ref.watchConfigAuth;
-    final extraData = EshuushuuExtraData.fromPassHash(config.passHash);
+    final userId = eshuushuuFavoriteUserId(config);
+    if (userId == null) return const FavoritesUnavailablePage();
 
     return BooruConfigAuthFailsafe(
       unauthorizedBuilder: (_) => const FavoritesUnavailablePage(),
       builder: (_) => _EshuushuuFavoritesPageInternal(
-        userId: extraData.userId ?? 0,
+        userId: userId,
       ),
     );
   }
@@ -46,7 +47,7 @@ class _EshuushuuFavoritesPageInternal extends ConsumerWidget {
     return FavoritesPageScaffold(
       favoriteOwner: '$userId',
       favoriteAccountFromAuth: (auth) =>
-          EshuushuuExtraData.fromPassHash(auth.passHash).userId?.toString(),
+          eshuushuuFavoriteUserId(auth)?.toString(),
       favQueryBuilder: null,
       fetcher: (page) => TaskEither.Do(($) async {
         final dtos = await client.getPosts(

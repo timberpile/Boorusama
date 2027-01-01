@@ -5,6 +5,7 @@ import 'package:i18n/i18n.dart';
 import 'package:kurumi/kurumi.dart';
 import 'package:kurumi/material.dart';
 
+import '../../../../boorus/registry.dart';
 import '../../../config_widgets/website_logo.dart';
 import '../../../configs/config/types.dart';
 import '../../../navigation/navigation_catalog_provider.dart';
@@ -261,6 +262,11 @@ class _ServerFavoritesDialogState extends ConsumerState<ServerFavoritesDialog> {
                                     reason: serverFavoriteProblemText(
                                       context,
                                       reason,
+                                      capability: ref.watch(
+                                        booruFavoritesCapabilityProvider(
+                                          profile.auth,
+                                        ),
+                                      ),
                                     ),
                                   ),
                                   if (progress[profile.id] case final value?)

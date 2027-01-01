@@ -1,3 +1,5 @@
+import 'package:boorusama/boorus/registry.dart';
+
 import 'dart:async';
 
 import 'package:booru_clients/pixiv.dart';
@@ -75,7 +77,12 @@ void main() {
           ServerFavoriteProblem.signedOut,
         );
       }
-      expect(supportsServerFavoriteProjection(pixiv.auth.booruType), isFalse);
+      expect(
+        h.container
+            .read(booruFavoritesCapabilityProvider(pixiv.auth))
+            .projectsPostActions,
+        isFalse,
+      );
       expect(listing.requests, isEmpty);
     },
   );

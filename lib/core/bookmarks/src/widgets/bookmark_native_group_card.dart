@@ -143,6 +143,10 @@ class BookmarkNativeGroupCard extends ConsumerWidget {
           index: index,
           builder: (_, selected) => KurumiSelectableItem(
             item: AspectRatio(aspectRatio: .6, child: card),
+            previewLabel: context.t.post.action.preview_item(
+              item: bookmark.summary.title ?? '#${index + 1}',
+            ),
+            captionHeight: card.captionHeight,
             onPreview: onOpen,
             isInSelectionMode: selection.isActive,
             isSelected: selected,

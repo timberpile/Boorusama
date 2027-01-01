@@ -97,7 +97,18 @@ class CustomizablePostToolbar extends ConsumerWidget {
       if (!entries.whereType<ViewerToolbarButtonData>().any(
         (entry) => entry.action == ViewerToolbarAction.vote,
       )) {
-        return row();
+        if (!entries.whereType<ViewerToolbarButtonData>().any(
+          (entry) => entry.action == ViewerToolbarAction.favorite,
+        )) {
+          return row();
+        }
+        return LayoutBuilder(
+          builder: (_, constraints) {
+            final capacity = viewerToolbarCapacity(constraints.maxWidth - 24);
+            final fits = capacity >= entries.where((b) => b.required).length;
+            return row(buttonWidth: fits && capacity > 0 ? 48 : null);
+          },
+        );
       }
       return LayoutBuilder(
         builder: (context, constraints) => row(

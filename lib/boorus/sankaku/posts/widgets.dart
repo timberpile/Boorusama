@@ -35,7 +35,15 @@ class SankakuQuickFavoriteButton extends ConsumerWidget {
     final notifier = ref.watch(sankakuFavoritesProvider(config).notifier);
     final isFaved = ref.watch(sankakuFavoriteProvider((config, id)));
 
+    final profileId = ref.watchConfig.id;
     return QuickFavoriteButton(
+      controlled: true,
+      semanticLabel: QuickFavoriteButton.actionLabel,
+      key: ValueKey((config.computeHash(), profileId, id)),
+      isCurrent: () =>
+          context.mounted &&
+          ref.readConfigAuth == config &&
+          ref.readConfig.id == profileId,
       isFaved: isFaved,
       onFavToggle: (isFaved) async {
         if (isFaved) {
@@ -63,6 +71,7 @@ class SankakuPostActionToolbar extends ConsumerWidget {
         ? ref.watch(sankakuFavoriteProvider((config, id)))
         : false;
     final notifier = ref.watch(sankakuFavoritesProvider(config).notifier);
+    final profileId = ref.watchConfig.id;
 
     return SliverToBoxAdapter(
       child: SimplePostActionToolbar(
@@ -71,6 +80,10 @@ class SankakuPostActionToolbar extends ConsumerWidget {
         onStartSlideshow: controller.startSlideshow,
         favoriteButton: canFavorite && id != null
             ? FavoritePostButton(
+                isCurrent: () =>
+                    context.mounted &&
+                    ref.readConfigAuth == config &&
+                    ref.readConfig.id == profileId,
                 isFaved: isFaved,
                 isAuthorized: canFavorite,
                 addFavorite: () => notifier.add(id),

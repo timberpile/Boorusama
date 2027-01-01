@@ -60,6 +60,14 @@ class PoolGridItem extends ConsumerWidget {
   final Widget Function(Widget thumbnail)? thumbnailBuilder;
   final EdgeInsetsGeometry padding;
 
+  double captionHeight(BuildContext context, double width) {
+    final title = name;
+    if (title == null || title.isEmpty) return 0;
+    final insets = padding.resolve(Directionality.of(context));
+    return insets.bottom +
+        GridCardTitle.measureHeight(context, title, width - insets.horizontal);
+  }
+
   String? _visibleCount(BuildContext context, double availableWidth) {
     final displayedCount = kind == PoolGridItemKind.related
         ? null

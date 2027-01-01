@@ -431,6 +431,9 @@ class PostGridItem extends ConsumerWidget {
             item: item,
             config: config,
             indicatorSize: ref.watch(selectionIndicatorSizeProvider),
+            captionHeight: (resolvedAdditions.title?.trim().isNotEmpty ?? false)
+                ? (context, _) => ImageGridItem.captionExtent(context)
+                : null,
             onPreview: onSelectionPreview,
           );
     final tooltip =

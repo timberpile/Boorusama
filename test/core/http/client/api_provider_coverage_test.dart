@@ -73,7 +73,6 @@ void main() {
                     postRequestUrl: 'https://secondary.test',
                     salt: '',
                     version: null,
-                    favoriteSupport: null,
                     overrideProtocol: null,
                   ),
                 ],

@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 // Project imports:
 import '../../booru/types.dart';
 import '../../../content/groups/group_capability.dart';
+import '../../../posts/favorites/src/types/native_favorite_selection.dart';
 import 'booru_builder.dart';
 import 'booru_engine.dart';
+import 'booru_favorites.dart';
 import 'booru_repository.dart';
 
 class BooruComponents {
@@ -13,17 +15,29 @@ class BooruComponents {
     required this.parser,
     required this.createBuilder,
     required this.createRepository,
+    required this.favorites,
     this.createGroupCapability,
+    this.favoriteSelection,
   });
 
   final BooruParser parser;
   final BooruBuilder Function() createBuilder;
   final BooruRepository Function(Ref ref) createRepository;
+  final BooruFavoritesRegistration favorites;
+  final NativeFavoriteSelectionAdapter? favoriteSelection;
   final BooruGroupCapability Function(Ref ref)? createGroupCapability;
 }
 
 class BooruRegistry {
   final Map<BooruType, BooruComponents> _components = {};
+
+  Iterable<BooruType> get types => _components.keys;
+
+  BooruFavoritesRegistration? getFavorites(BooruType type) =>
+      _components[type]?.favorites;
+
+  NativeFavoriteSelectionAdapter? getFavoriteSelection(BooruType type) =>
+      _components[type]?.favoriteSelection;
 
   void register(BooruType booruType, BooruComponents components) {
     _components[booruType] = components;

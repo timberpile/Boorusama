@@ -1,8 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../../boorus/registry.dart';
 import '../../../../bookmarks/src/server_favorites/controller.dart';
 import '../../../../bookmarks/src/server_favorites/target_settings.dart';
 import '../../../../boorus/engine/providers.dart';
+import '../../../../boorus/engine/types.dart';
 import '../../../../configs/config/types.dart';
 import '../types/types.dart';
 import 'confirmed_favorite_repository.dart';
@@ -39,7 +41,10 @@ FavoriteRepository _repository(
   BooruConfigAuth auth, {
   String? profileId,
 }) {
-  if (auth.anonymousReadScope != null) return EmptyFavoriteRepository();
+  if (ref.watch(booruFavoritesCapabilityProvider(auth)).actions.adapter !=
+      FavoritesActionAdapter.postRepository) {
+    return EmptyFavoriteRepository();
+  }
   final delegate = ref
       .watch(booruEngineRegistryProvider)
       .getRepository(auth.booruType)

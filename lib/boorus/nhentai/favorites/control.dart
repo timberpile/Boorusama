@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:i18n/i18n.dart';
@@ -11,6 +13,7 @@ import '../../../core/configs/manage/providers.dart';
 import '../../../core/content/capabilities.dart';
 import '../../../core/content/types.dart';
 import '../../../core/navigation/destination_activity.dart';
+import '../../../core/http/client/coordination.dart';
 import '../../../core/posts/favorites/src/widgets/favorite_post_button.dart';
 import '../../../core/posts/favorites/src/widgets/quick_favorite_button.dart';
 import '../../../core/posts/favorites/types.dart';
@@ -31,13 +34,15 @@ class NhentaiFavoritesRevision
   void changed() => state++;
 }
 
-final _favoriteWriterProvider = Provider.autoDispose
+final nhentaiFavoriteWriterProvider = Provider.autoDispose
     .family<
       Future<bool> Function(
         NhentaiFavoriteCache cache,
         int id,
-        bool favorited,
-      )?,
+        bool favorited, {
+        bool Function()? canStart,
+        CancelToken? cancellation,
+      })?,
       ContentAccessKey
     >(
       (ref, access) {
@@ -45,7 +50,22 @@ final _favoriteWriterProvider = Provider.autoDispose
         if (client == null) return null;
         final token = CancelToken();
         ref.onDispose(token.cancel);
-        return (cache, id, favorited) async {
+        return (cache, id, favorited, {canStart, cancellation}) async {
+          final request = cancellation == null ? token : CancelToken();
+          var started = false;
+          // A selection owns admission, not settlement. Once dispatched, keep
+          // the account's response even when the user changes the selection.
+          unawaited(
+            cancellation?.whenCancel.then((error) {
+              if (!started || error.error is TimeoutException) request.cancel();
+            }),
+          );
+          bool admitted() =>
+              !token.isCancelled &&
+              !(cancellation?.isCancelled ?? false) &&
+              !request.isCancelled &&
+              (canStart?.call() ?? true);
+          if (!admitted()) return false;
           // The write stays owned by this account when the card scrolls away.
           final lease = ref.keepAlive();
           var acknowledged = false;
@@ -53,12 +73,56 @@ final _favoriteWriterProvider = Provider.autoDispose
             final confirmed = await cache.setFavorite(
               id,
               favorited,
+              verifyUnknown: canStart != null,
               confirm: () async {
-                final actual = await client.setFavorite(
-                  id,
-                  favorited,
-                  cancelToken: token,
-                );
+                if (!admitted()) return false;
+                final bool actual;
+                var admissionChecked = false;
+                try {
+                  actual = await runWithApiRequestContext(
+                    ApiRequestContext(
+                      cancelToken: request,
+                      canStart: () {
+                        admissionChecked = true;
+                        return admitted();
+                      },
+                      canAdmit: admitted,
+                      onStarted: () => started = true,
+                      replaySafety: ApiReplaySafety.mutation,
+                      allowCooldownRetry: false,
+                    ),
+                    () =>
+                        client.setFavorite(id, favorited, cancelToken: request),
+                  );
+                } on DioException {
+                  if (token.isCancelled || cancellation?.isCancelled != true) {
+                    rethrow;
+                  }
+                  // Only the coordinator pairs admission checks with onStarted.
+                  // An interceptor can bypass both, leaving dispatch uncertain.
+                  if (admissionChecked && !started) return false;
+
+                  // A page can prove presence, never absence. Otherwise forget
+                  // the old positive so the next mixed add cannot skip this id.
+                  if (!favorited &&
+                      cancellation?.cancelError?.error is! TimeoutException) {
+                    try {
+                      final page = await runWithApiRequestContext(
+                        ApiRequestContext(
+                          cancelToken: token,
+                          admissionBehavior:
+                              ApiAdmissionBehavior.dropIfUnavailable,
+                          allowCooldownRetry: false,
+                        ),
+                        () => client.getFavorites(1, cancelToken: token),
+                      );
+                      if (page.items.any((item) => item.id == id)) return false;
+                    } catch (_) {
+                      // Leave membership unknown if the check also failed.
+                    }
+                  }
+                  return token.isCancelled ? false : null;
+                }
                 if (token.isCancelled) return false;
                 if (actual != favorited) {
                   throw FavoriteActionFailure.unconfirmed;
@@ -167,7 +231,7 @@ class NhentaiFavoriteControl extends ConsumerWidget {
         : context.t.post.action.favorite;
     Future<void> change(bool favorited) async {
       if (!current()) throw FavoriteActionFailure.unconfirmed;
-      final writer = ref.read(_favoriteWriterProvider(access.key));
+      final writer = ref.read(nhentaiFavoriteWriterProvider(access.key));
       if (writer == null ||
           !await writer(ref.read(provider.notifier), galleryId, favorited)) {
         throw FavoriteActionFailure.unconfirmed;

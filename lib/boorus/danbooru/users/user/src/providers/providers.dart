@@ -42,7 +42,8 @@ final danbooruRetryCurrentUserProvider =
         final state = ref.exists(identity) ? ref.read(identity) : null;
         if (state == null ||
             (!state.isLoading &&
-                (state.hasError || state.valueOrNull == null))) {
+                (state.hasError ||
+                    state.valueOrNull?.matchesLogin(config.login) != true))) {
           retryFailedDanbooruProfile(
             ref,
             config,

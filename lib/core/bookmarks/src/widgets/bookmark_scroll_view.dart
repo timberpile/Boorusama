@@ -13,6 +13,7 @@ import '../../../backups/mitemite/actions.dart' show isCurrentSyncService;
 import '../../../posts/listing/src/widgets/related_grid_card.dart';
 
 import '../providers/bookmark_read_access.dart';
+import '../../../posts/favorites/src/types/native_favorite_selection.dart';
 import 'bookmark_group_viewer_entry.dart';
 import '../../../backups/mitemite/providers.dart';
 import '../../../backups/mitemite/page.dart';
@@ -46,7 +47,9 @@ import '../../../config_widgets/website_logo.dart';
 import '../../../configs/config/providers.dart';
 import '../../../configs/config/types.dart';
 import '../../../configs/manage/widgets.dart';
+import '../../../configs/manage/providers.dart';
 import '../../../content/content_media_failures.dart';
+import '../../../content/content_access_provider.dart';
 import '../../../content/anonymous_access_provider.dart';
 import '../../../posts/details/src/types/post_presentation_fallback_reason.dart';
 import '../../../posts/listing/providers.dart';
@@ -462,6 +465,17 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
           multiSelectActions: DefaultMultiSelectionActions(
             postController: controller,
             bookmark: false,
+            favoriteSourceIsCurrent: () =>
+                _favoriteSourceIsCurrent(library.asData?.value),
+            selectedFavoriteGroups: (ref) => [
+              for (final entry
+                  in _selectedAvailableEntries()
+                      .whereType<BookmarkNativeGroupEntry>())
+                _favoriteGroupSource(ref, entry, controller),
+              for (final _
+                  in _selectedAvailableEntries().whereType<BookmarkPoolEntry>())
+                null,
+            ],
             selectedPostsBuilder: (_) {
               final posts = controller.itemsNotifier.value;
               return [
@@ -508,6 +522,7 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
                           pools.isNotEmpty ||
                           (!unified && selectedPosts.isNotEmpty)),
                   icon: const Icon(Symbols.bookmarks),
+                  wrapLabel: true,
                   name: context.t.bookmark.bulk.title,
                   items: [
                     BookmarkMultiSelectionMenu(
@@ -1072,6 +1087,79 @@ class _BookmarkScrollViewState extends ConsumerState<BookmarkScrollView> {
           ),
         },
       ),
+    );
+  }
+
+  // A refresh can be deferred while a dialog covers the saved grid. A still
+  // visible row must not outlive its membership or its received Group owner.
+  bool _favoriteSourceIsCurrent(BookmarkLibraryState? captured) {
+    if (!mounted || _fetchedView != widget.view || _refreshScheduled) {
+      return false;
+    }
+    if (_selectedAvailableEntries().length !=
+        _selectionModeController.selection.length) {
+      return false;
+    }
+    final current = ref.read(bookmarkProvider).asData?.value;
+    final rendered = _fetchedLibrary;
+    if (captured == null ||
+        current == null ||
+        rendered == null ||
+        bookmarkViewContentsChanged(captured, current, widget.view) ||
+        bookmarkViewContentsChanged(rendered, current, widget.view)) {
+      return false;
+    }
+    if (identical(current, captured) && identical(current, rendered)) {
+      return true;
+    }
+    final group = widget.view.groupId;
+    if (widget.view.kind == BookmarkViewKind.group
+        ? captured.mirrors.owners[group] != current.mirrors.owners[group]
+        : captured.mirrors != current.mirrors) {
+      return false;
+    }
+    return _selectedEntries.every((entry) {
+      final id = switch (entry) {
+        BookmarkPostEntry(:final bookmark) => bookmark.id,
+        BookmarkNativeGroupEntry(:final bookmark) => bookmark.id,
+        BookmarkPoolEntry() => null,
+      };
+      return id == null ||
+          (identical(current.byId[id], rendered.byId[id]) &&
+              identical(current.byId[id], captured.byId[id]));
+    });
+  }
+
+  NativeFavoriteSelectionSource? _favoriteGroupSource(
+    WidgetRef ref,
+    BookmarkNativeGroupEntry entry,
+    PostGridController<Post> controller,
+  ) {
+    final bookmark = entry.bookmark;
+    final origin = nativeBookmarkGroupOrigin(bookmark);
+    // A publisher's hints are stripped on receipt. An unbound locator can
+    // authorize a mutation only when there is one matching saved profile.
+    BooruConfig? resolveActor(List<BooruConfig> profiles) =>
+        switch (const PostOriginResolver().resolve(
+          origin,
+          profiles,
+          allowProfileHintFallback: false,
+        )) {
+          ResolvedPostOrigin(:final config) => config,
+          _ => null,
+        };
+    final actor = resolveActor(ref.watch(booruConfigProvider));
+    if (actor == null) return null;
+    final access = ref.watch(contentProfileAccessProvider(actor.id));
+    if (access?.config != actor) return null;
+    final container = ProviderScope.containerOf(ref.context, listen: false);
+    return NativeFavoriteSelectionSource.group(
+      actor,
+      bookmark.summary,
+      onPreview: () => _openEntry(entry.key, controller),
+      access: access,
+      isBindingCurrent: () =>
+          resolveActor(container.read(booruConfigProvider)) == actor,
     );
   }
 

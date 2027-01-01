@@ -156,7 +156,16 @@ void main() {
               ),
               danbooruCurrentUserProvider(
                 config,
-              ).overrideWith((ref) => Future.value(UserSelf.placeholder())),
+              ).overrideWith(
+                (ref) => Future.value(
+                  const UserSelf(
+                    id: 7,
+                    name: 'fixture-user',
+                    level: UserLevel.member,
+                    blacklistedTags: {},
+                  ),
+                ),
+              ),
               danbooruPostVoteRepoProvider(config).overrideWithValue(voteRepo),
               favoriteRepoProvider(config).overrideWith(
                 (ref) => ref.watch(danbooruFavoriteRepoProvider(config)),
@@ -330,7 +339,7 @@ class _FavoriteTransport implements HttpClientAdapter {
       return ResponseBody.fromString('', 200);
     }
     return ResponseBody.fromString(
-      '[{"id":7,"post_id":1,"user_id":0}]',
+      '[{"id":7,"post_id":1,"user_id":7}]',
       200,
       headers: {
         'content-type': ['application/json'],

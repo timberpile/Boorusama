@@ -11,6 +11,9 @@ import 'package:boorusama/boorus/pixiv/explore/widgets.dart';
 import 'package:boorusama/boorus/pixiv/favorites/favorite_control.dart';
 import 'package:boorusama/boorus/pixiv/favorites/page.dart';
 import 'package:boorusama/boorus/pixiv/works/work_presentation.dart';
+import 'package:boorusama/boorus/pixiv/works/related_page.dart';
+import 'package:boorusama/boorus/pixiv/works/search_page.dart';
+import 'package:boorusama/core/search/search/routes.dart';
 import 'package:boorusama/boorus/pixiv/works/bookmark_actions.dart';
 import 'package:boorusama/boorus/pixiv/pixiv_builder.dart';
 import 'package:boorusama/boorus/pixiv/pixiv_repository.dart';
@@ -58,6 +61,7 @@ import 'package:kurumi/material.dart';
 import 'package:kurumi/kurumi.dart';
 
 import '../core/search/following_topics/following_topic_test_utils.dart';
+import '../support/native_favorite_selection_capture.dart';
 import '../support/fakes/memory_repositories.dart' show MemoryMiscDataStore;
 
 final _a = _profile(100, testProfile.id);
@@ -66,6 +70,284 @@ final _current = StateProvider<BooruConfig>((ref) => _a);
 final _visible = StateProvider<bool>((ref) => true);
 
 void main() {
+  for (final route in ['Favorites', 'Explore', 'Search', 'Related']) {
+    testWidgets('native Favorites covers animation and still on $route', (
+      tester,
+    ) async {
+      await loadNativeFavoriteSelectionCaptureFonts(tester, forLayout: true);
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final page = _Harness(selection: true);
+      final own = route == 'Favorites';
+      final rows = [
+        for (final id in [101, 102])
+          <String, dynamic>{
+            'id': id,
+            'title': id == 101 ? 'Animation 101' : 'Still 102',
+            'width': 100,
+            'height': 100,
+            'type': id == 101 ? 'ugoira' : 'illust',
+            'page_count': 1,
+            'visible': true,
+            if (!own) 'is_bookmarked': id == 102,
+            'user': {'id': 99, 'name': 'Fixture'},
+            'image_urls': {'medium': 'https://i.pximg.net/$id.jpg'},
+            'meta_single_page': {
+              'original_image_url': 'https://i.pximg.net/original/$id.jpg',
+            },
+          },
+      ];
+      if (own) {
+        await page.pump(tester);
+        await _selectPrivate(tester);
+        await _until(tester, () => page.calls.length == 2);
+        page.calls.first.reply({'illusts': []});
+      } else {
+        await page.harness.pump(tester, switch (route) {
+          'Explore' => const PixivExplorePage(),
+          'Search' => const PixivWorkSearchPage(
+            params: SearchParams(query: 'cat'),
+          ),
+          _ => Consumer(
+            builder: (_, ref, _) {
+              final access = ref.watch(contentProfileAccessProvider(_a.id));
+              if (access == null) return const SizedBox.shrink();
+              return PixivRelatedTimelinePage(
+                args: (
+                  query: (access: access.key, illustId: 77),
+                  firstPage: PixivRelatedPage(
+                    rows.map(PixivIllustDto.fromJson).toList(),
+                  ),
+                ),
+              );
+            },
+          ),
+        });
+      }
+      if (route != 'Related') {
+        await _until(tester, () => page.calls.isNotEmpty);
+        page.calls.last.reply({'illusts': rows});
+      }
+      await tester.pumpAndSettle();
+      final grid = page.controller(tester);
+      expect(grid.entries.map((e) => e.reference.sourceKey), [
+        'work-page:101:0',
+        'work:102',
+      ]);
+      final start = page.calls.length;
+      final action = find.byKey(const Key('native-favorite-selection'));
+      await tester.longPress(find.byType(PostGridItem));
+      await tester.pumpAndSettle();
+      expect(action, findsOneWidget);
+      expect(find.byType(PixivSelectedWorksBookmarkButton), findsNothing);
+      await tester.tap(find.byType(PoolGridItem));
+      await tester.pumpAndSettle();
+      expect(find.text('2 items selected'), findsOneWidget);
+      expect(find.byType(PixivSelectedWorksBookmarkButton), findsNothing);
+      expect(page.calls, hasLength(start));
+      await captureNativeFavoriteSelection(tester, '$route-mixed');
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      if (!own) {
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.textContaining('2 Works'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Favorited: 1'), findsOneWidget);
+        await captureNativeFavoriteSelection(tester, '$route-choice');
+        final choice = find.textContaining('Add Private Favorite');
+        final button = tester.widget<TextButton>(
+          find.ancestor(of: choice, matching: find.byType(TextButton)),
+        );
+        final navigator = Navigator.of(tester.element(choice));
+        unawaited(
+          showDialog<void>(
+            context: tester.element(choice),
+            builder: (_) => const AlertDialog(title: Text('Cover')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        button.onPressed!();
+        await tester.idle();
+        expect(page.calls, hasLength(start));
+        navigator.pop();
+        await tester.pumpAndSettle();
+        await tester.tap(choice);
+      }
+      var index = start;
+      Future<_Request> next() async {
+        await _until(tester, () => page.calls.length > index);
+        return page.calls[index++];
+      }
+
+      for (final id in [101, if (own) 102]) {
+        final read = await next();
+        expect(read.options.queryParameters['illust_id'].toString(), '$id');
+        read.reply({
+          'bookmark_detail': {
+            'is_bookmarked': own,
+            if (own) 'restrict': 'private',
+          },
+        });
+        final write = await next();
+        expect(
+          write.options.path,
+          own ? '/v1/illust/bookmark/delete' : '/v2/illust/bookmark/add',
+        );
+        expect(write.options.data, containsPair('illust_id', id));
+        if (!own) {
+          expect(write.options.data, containsPair('restrict', 'private'));
+        }
+        write.reply({});
+        final verify = await next();
+        expect(verify.options.queryParameters['illust_id'].toString(), '$id');
+        verify.reply({
+          'bookmark_detail': {
+            'is_bookmarked': !own,
+            if (!own) 'restrict': 'private',
+          },
+        });
+      }
+      if (own) {
+        final refresh = await next();
+        expect(refresh.options.path, '/v1/user/bookmarks/illust');
+        expect(refresh.options.queryParameters['restrict'], 'private');
+        refresh.reply({'illusts': []});
+        await _until(tester, () => grid.entries.isEmpty);
+      }
+      await tester.pumpAndSettle();
+      expect(page.calls, hasLength(index));
+      expect(find.byType(AlertDialog), findsNothing);
+      if (!own) {
+        const label = 'Unfavorite (Public/Private?)';
+        expect(find.bySemanticsLabel(label), findsOneWidget);
+        final caption = tester.renderObject<RenderParagraph>(find.text(label));
+        expect(caption.didExceedMaxLines, isFalse);
+      }
+      await captureNativeFavoriteSelection(tester, '$route-settled');
+      await page.close(tester);
+    });
+  }
+
+  for (final change in [
+    'visibility',
+    'filter',
+    'profile',
+    'private',
+    'restore',
+    'cover',
+  ]) {
+    testWidgets('native Favorites rejects retained mixed action on $change', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final page = _Harness(selection: true, visibility: true);
+      await page.pump(tester);
+      page.calls.single.complete(101, count: 2, animations: {101});
+      await tester.pumpAndSettle();
+      final grid = page.controller(tester);
+      await tester.longPress(find.byType(PostGridItem));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(PoolGridItem));
+      await tester.pumpAndSettle();
+      final heart = find.byKey(const Key('native-favorite-selection'));
+      final action = tester.widget<MultiSelectButton>(heart);
+      expect(action.onPressed, isNotNull);
+      final selection = tester
+          .widget<CollectionSelectionBar>(find.byType(CollectionSelectionBar))
+          .controller;
+      switch (change) {
+        case 'visibility':
+          page.harness.container.read(_visible.notifier).state = false;
+        case 'filter':
+          grid.setMediaFilter(
+            const PostMediaFilter(mediaType: MediaType.image),
+          );
+        case 'profile':
+          page.harness.container.read(_current.notifier).state = _b;
+        case 'private':
+          await tester.tap(find.text('Private'));
+        case 'restore':
+          selection.toggleItem(0);
+          selection.toggleItem(0);
+        case 'cover':
+          unawaited(
+            showDialog<void>(
+              context: tester.element(heart),
+              builder: (_) => const AlertDialog(title: Text('Cover')),
+            ),
+          );
+      }
+      action.onPressed!();
+      await tester.idle();
+      expect(page.calls, hasLength(1));
+      await tester.pumpAndSettle();
+      expect(
+        page.calls.where(
+          (request) => request.options.path != '/v1/user/bookmarks/illust',
+        ),
+        isEmpty,
+      );
+      await page.close(tester);
+    });
+  }
+  testWidgets('Selection Manager removes a Work from own Private Favorites', (
+    tester,
+  ) async {
+    await loadNativeFavoriteSelectionCaptureFonts(tester);
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final page = _Harness();
+    await page.pump(tester);
+    final public = page.calls.single;
+    await _selectPrivate(tester);
+    await _until(tester, () => page.calls.length == 2);
+    public.reply({'illusts': []});
+    page.calls.last.complete(10);
+    final controller = page.controller(tester);
+    await _until(tester, () => controller.entries.length == 1);
+    final card = find.byType(PoolGridItem);
+    await tester.longPressAt(tester.getTopLeft(card) + const Offset(24, 24));
+    await tester.pumpAndSettle();
+    final favorites = find.byKey(const Key('native-favorite-selection'));
+    expect(find.bySemanticsLabel('Unfavorite (Private)'), findsOneWidget);
+    await captureNativeFavoriteSelection(
+      tester,
+      'pixiv-own-private-favorites-remove',
+    );
+    await tester.tap(favorites);
+    await tester.pump();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    await _until(tester, () => page.calls.length == 3);
+    page.calls.last.reply({
+      'bookmark_detail': {'is_bookmarked': true, 'restrict': 'private'},
+    });
+    await _until(tester, () => page.calls.length == 4);
+    expect(page.calls.last.options.path, '/v1/illust/bookmark/delete');
+    expect(page.calls.last.options.data, {'illust_id': 10});
+    page.calls.last.reply({});
+    await _until(tester, () => page.calls.length == 5);
+    page.calls.last.reply({
+      'bookmark_detail': {'is_bookmarked': false},
+    });
+    await _until(tester, () => page.calls.length == 6);
+    expect(page.calls.last.options.path, '/v1/user/bookmarks/illust');
+    expect(page.calls.last.options.queryParameters['restrict'], 'private');
+    page.calls.last.reply({'illusts': []});
+    await _until(tester, () => controller.entries.isEmpty);
+    await page.close(tester);
+  });
+
   for (final input in ['title', 'image', 'Select All', 'Ctrl+A']) {
     for (final change in [
       'same',

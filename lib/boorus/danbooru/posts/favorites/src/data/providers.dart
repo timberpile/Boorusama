@@ -3,8 +3,11 @@ import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 // Project imports:
+import '../../../../../../foundation/loggers/providers.dart';
 import '../../../../../../core/configs/config/types.dart';
+import '../../../../../../core/http/client/coordination.dart';
 import '../../../../../../core/posts/favorites/providers.dart';
+import '../../../../../../core/posts/favorites/src/data/favorite_update_log.dart';
 import '../../../../../../core/posts/favorites/types.dart';
 import '../../../../../../core/posts/favorites/src/types/favorite_interruption.dart';
 import '../../../../client_provider.dart';
@@ -18,8 +21,11 @@ final danbooruFavoriteRepoProvider =
       (ref, config) {
         final client = ref.watch(danbooruClientProvider(config));
         final loginDetails = ref.watch(danbooruLoginDetailsProvider(config));
+        void unconfirmed() =>
+            reportUnconfirmedFavorite(ref.read(loggerProvider));
 
         return FavoriteRepositoryBuilder(
+          requiresKnownStatus: true,
           add: (postId) async {
             final votesNotifier = ref.read(
               danbooruPostVotesProvider(config).notifier,
@@ -29,6 +35,8 @@ final danbooruFavoriteRepoProvider =
 
             if (success) {
               await votesNotifier.upvote(postId, localOnly: true);
+            } else {
+              unconfirmed();
             }
 
             return success
@@ -46,19 +54,27 @@ final danbooruFavoriteRepoProvider =
               // Danbooru removes positive votes as part of deleting a favorite.
               // Mirror that acknowledgement instead of sending another deletion.
               votesNotifier.removeLocalUpvote(postId);
+            } else {
+              unconfirmed();
             }
 
             return success;
           },
           canFavorite: () => loginDetails.hasLogin(),
           filter: (postIds) async {
-            final user = await ref.read(
-              danbooruCurrentUserProvider(config).future,
-            );
-            if (user == null) return null;
-
             final result = <int>[];
             try {
+              final request = ApiRequestContext.current();
+              final user =
+                  await (request.requestClass == ApiRequestClass.userInitiated
+                      ? ref.read(danbooruRetryCurrentUserProvider(config))()
+                      : ref.read(danbooruCurrentUserProvider(config).future));
+              // A stale UID must not grant even negative evidence.
+              if (user == null ||
+                  !user.matchesLogin(config.login) ||
+                  !(request.canStart?.call() ?? true)) {
+                return null;
+              }
               for (final batch in postIds.slices(100)) {
                 final favorites = await client.filterFavoritesFromUserId(
                   postIds: batch,

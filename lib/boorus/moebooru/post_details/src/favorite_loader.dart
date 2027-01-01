@@ -8,9 +8,7 @@ import '../../../../core/posts/details/providers.dart';
 import '../../../../core/posts/details/types.dart';
 import '../../../../core/posts/details_pageview/widgets.dart';
 import '../../../../core/posts/post/types.dart';
-import '../../configs/providers.dart';
 import '../../favorites/providers.dart';
-import '../../moebooru.dart';
 import '../../posts/types.dart';
 
 class MoebooruFavoriteUsersLoader extends ConsumerStatefulWidget {
@@ -66,11 +64,9 @@ class _MoebooruFavoriteUsersLoaderState
   }
 
   Future<void> _loadFavoriteUsers() async {
+    if (!mounted) return;
     final config = ref.readConfigAuth;
-    final loginDetails = ref.read(moebooruLoginDetailsProvider(config));
-    final booru = ref.read(moebooruProvider);
-
-    if (!booru.supportsFavorite(config.url) || !loginDetails.hasLogin()) return;
+    if (!ref.read(moebooruCanFavoriteProvider(config))) return;
     if (_slideshowActive) {
       _fetchSkipped = true;
       return;
@@ -171,11 +167,9 @@ class _MoebooruFavoritesLoaderState
   }
 
   Future<void> _loadFavoriteUsers(int postId) async {
+    if (!mounted) return;
     final config = ref.readConfigAuth;
-    final loginDetails = ref.watch(moebooruLoginDetailsProvider(config));
-    final booru = ref.read(moebooruProvider);
-
-    if (booru.supportsFavorite(config.url) && loginDetails.hasLogin()) {
+    if (ref.read(moebooruCanFavoriteProvider(config))) {
       // Prevent loading favorites if the slideshow is active
       if (_slideshowActive) {
         _fetchFavSlideShowSkipped = true;

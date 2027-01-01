@@ -7,7 +7,10 @@ class GridCardTitle extends StatelessWidget {
 
   static const _padding = EdgeInsets.only(left: 8);
   static const _style = TextStyle(fontWeight: FontWeight.w600);
-  static const _maxLines = 2;
+  // At enlarged type, short Gallery names can otherwise lose the entire
+  // identifying suffix. Use the same budget for masonry and selection insets.
+  static int _maxLines(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(14) >= 21 ? 3 : 2;
 
   static String _displayText(String title) => title.replaceAll('_', ' ');
 
@@ -22,7 +25,7 @@ class GridCardTitle extends StatelessWidget {
             text: _displayText(title),
             style: DefaultTextStyle.of(context).style.merge(_style),
           ),
-          maxLines: _maxLines,
+          maxLines: _maxLines(context),
           ellipsis: '…',
           textDirection: Directionality.of(context),
           textScaler: MediaQuery.textScalerOf(context),
@@ -40,7 +43,7 @@ class GridCardTitle extends StatelessWidget {
     child: Text(
       _displayText(title),
       style: _style,
-      maxLines: _maxLines,
+      maxLines: _maxLines(context),
       overflow: TextOverflow.ellipsis,
     ),
   );

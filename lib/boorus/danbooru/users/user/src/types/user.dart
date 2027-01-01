@@ -119,6 +119,7 @@ class UserSelf extends Equatable implements User {
     required this.name,
     required this.blacklistedTags,
     this.hasServerBlacklist = false,
+    this.hasAccountName = true,
   });
 
   factory UserSelf.placeholder() => const UserSelf(
@@ -135,6 +136,16 @@ class UserSelf extends Equatable implements User {
   final Username name;
   final Set<String> blacklistedTags;
 
+  // The display fallback 'User' is not evidence of a matching account.
+  final bool hasAccountName;
+
+  bool matchesLogin(String? login) =>
+      id > 0 &&
+      hasAccountName &&
+      name.trim().isNotEmpty &&
+      name.replaceAll(' ', '_').toLowerCase() ==
+          login?.replaceAll(' ', '_').toLowerCase();
+
   /// The response supplied a real account name and an explicit blacklist.
   final bool hasServerBlacklist;
 
@@ -144,6 +155,7 @@ class UserSelf extends Equatable implements User {
     level,
     name,
     blacklistedTags,
+    hasAccountName,
     hasServerBlacklist,
   ];
 }
@@ -159,6 +171,7 @@ extension UserSelfX on UserSelf {
     name: name ?? this.name,
     blacklistedTags: blacklistedTags,
     hasServerBlacklist: hasServerBlacklist,
+    hasAccountName: hasAccountName,
   );
 }
 

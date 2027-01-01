@@ -10,6 +10,7 @@ import 'package:kurumi/material.dart';
 // Project imports:
 import '../../../../configs/config/providers.dart';
 import '../../../../configs/manage/providers.dart';
+import '../../../../navigation/destination_activity.dart';
 import '../../../post/types.dart';
 import '../providers/favorites_notifier.dart';
 import '../types/types.dart';
@@ -51,7 +52,7 @@ class FavoriteContextMenuTile extends ConsumerWidget {
         ref.readConfigAuth == config;
     final feedback = feedbackContext ?? context;
     bool canShowFeedback() {
-      if (!feedback.mounted) return false;
+      if (!favoriteDestinationActive(feedback)) return false;
       if (context.mounted) return isCurrent();
       // A popup can close while the action is pending. Its caller can provide
       // a longer-lived feedback context for the same profile.
@@ -65,7 +66,12 @@ class FavoriteContextMenuTile extends ConsumerWidget {
         ? context.t.post.action.unfavorite
         : context.t.post.action.favorite;
     void toggle() {
-      if (isLoading || !isCurrent()) return;
+      if (isLoading ||
+          !favoriteDestinationActive(feedback) ||
+          !isCurrent() ||
+          ref.read(favoriteWriteBlockProvider(params)) != null) {
+        return;
+      }
       if (canExecute?.call() == false) {
         Kurumi.showErrorToast(
           feedback,
@@ -110,6 +116,7 @@ class FavoriteContextMenuTile extends ConsumerWidget {
     required String profileId,
     required bool Function() isCurrent,
   }) async {
+    final foreground = NavigationActivity.captureForeground(context);
     final result = await runFavoriteAction(
       context,
       () async => isFavorited
@@ -123,6 +130,7 @@ class FavoriteContextMenuTile extends ConsumerWidget {
     );
 
     if (!context.mounted ||
+        !foreground() ||
         !isCurrent() ||
         result == null ||
         result.cleanupInterrupted) {

@@ -544,6 +544,7 @@ class _GelbooruFlow {
       ..register(
         BooruType.gelbooru,
         BooruComponents(
+          favorites: components.favorites,
           parser: DefaultBooruParser(config: yaml),
           createBuilder: components.createBuilder,
           createRepository: components.createRepository,

@@ -1,10 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:boorusama/core/bookmarks/server_favorites.dart';
 import 'package:boorusama/boorus/danbooru/posts/favorites/src/favorites_page.dart';
 import 'package:boorusama/boorus/e621/favorites/widgets.dart';
 import 'package:boorusama/boorus/pixiv/favorites/page.dart';
+import 'package:boorusama/boorus/anime-pictures/users/providers.dart';
+import 'package:boorusama/boorus/anime-pictures/users/widgets.dart';
+import 'package:boorusama/boorus/sankaku/favorites/widgets.dart';
+import 'package:boorusama/boorus/eshuushuu/favorites/widgets.dart';
 import 'package:boorusama/core/boorus/engine/providers.dart';
 import 'package:boorusama/core/boorus/engine/types.dart';
 import 'package:boorusama/core/bookmarks/src/server_favorites/dialog.dart';
@@ -23,6 +29,7 @@ import 'package:boorusama/core/developer_options/providers.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/groups/folder_tree.dart';
 import 'package:boorusama/core/images/providers.dart';
+import 'package:boorusama/core/posts/favorites/src/pages/favorites_page.dart';
 import 'package:boorusama/core/posts/favorites/widgets.dart';
 import 'package:boorusama/core/posts/post/providers.dart';
 import 'package:boorusama/core/posts/post/types.dart';
@@ -31,6 +38,7 @@ import 'package:boorusama/core/settings/types.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:i18n/i18n.dart';
 import 'package:kurumi/material.dart';
 import 'package:oktoast/oktoast.dart';
@@ -41,6 +49,12 @@ import '../../../application/support/fake_image_dio.dart';
 import '../../posts/details/progressive_image_test_utils.dart';
 import 'test_support.dart';
 import '../../../support/legacy_material_test_scope.dart';
+
+const _coverageCaptureDirectory = String.fromEnvironment(
+  'FAVORITES_COVERAGE_CAPTURE_DIR',
+);
+const _coverageCaptureKey = ValueKey('favorites-coverage-capture');
+const _unverifiedSiteMessage = 'Favorites support is unverified for this site.';
 
 void main() {
   late FavoriteHarness h;
@@ -137,6 +151,7 @@ void main() {
     Size size = const Size(320, 740),
     double textScale = 2,
     bool legacyBridge = true,
+    Key? captureKey,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -150,13 +165,18 @@ void main() {
             // Tests dismiss notifications explicitly, without exit timers.
             duration: Duration.zero,
             child: MaterialApp(
-              builder: (context, child) => MediaQuery(
-                data: MediaQuery.of(context)
-                    .copyWith(textScaler: TextScaler.linear(textScale)),
-                child: legacyBridge
-                    ? LegacyMaterialTestScope(child: child!)
-                    : child!,
-              ),
+              builder: (context, child) {
+                final content = MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(textScaler: TextScaler.linear(textScale)),
+                  child: legacyBridge
+                      ? LegacyMaterialTestScope(child: child!)
+                      : child!,
+                );
+                return captureKey == null
+                    ? content
+                    : RepaintBoundary(key: captureKey, child: content);
+              },
               home:
                   child ??
                   CurrentBooruConfigScope(
@@ -243,14 +263,22 @@ void main() {
     BooruType type = BooruType.danbooru,
     String id = '00000000-0000-4000-8000-000000000002',
     bool signedOut = false,
+    String? url,
   }) => BooruConfig.fromJson({
     ...h.profile.toJson(),
     'id': id,
     'name': name,
     'booruId': type.id,
     'booruIdHint': type.id,
+    'url': ?url,
     if (signedOut) 'apiKey': null,
   });
+
+  BooruConfig unverifiedHost() => other(
+    name: 'Unverified host',
+    type: BooruType.gelbooruV2,
+    url: 'https://hypnohub.net/',
+  );
   Future<void> pick(WidgetTester tester, String label) async {
     final contents = find.byType(BookmarkFolderPickerContents);
     final row = find.descendant(
@@ -314,6 +342,214 @@ void main() {
   Future<ServerFavoriteSettings> saved() =>
       container.read(serverFavoriteSettingsProvider.future);
 
+  for (final (label, size, scale) in [
+    ('wide', const Size(1024, 720), 1.0),
+    ('standard', const Size(390, 844), 1.0),
+    ('narrow', const Size(320, 740), 1.0),
+    ('enlarged', const Size(320, 740), 2.0),
+  ]) {
+    testWidgets('Favorites coverage shows Sync eligibility at $label', (
+      tester,
+    ) async {
+      final capture = _coverageCaptureDirectory.isNotEmpty;
+      if (capture) await tester.runAsync(_loadCoverageFonts);
+      final unverified = unverifiedHost();
+      final gallery = BooruConfig.fromJson({
+        ...other(
+          name: 'Gallery account',
+          type: BooruType.nhentai,
+          id: '00000000-0000-4000-8000-000000000003',
+        ).toJson(),
+        'url': 'https://nhentai.net/',
+      });
+      final unsupported = other(
+        name: 'Unsupported site',
+        type: BooruType.zerochan,
+        url: 'https://zerochan.net/',
+        id: '00000000-0000-4000-8000-000000000004',
+      );
+      await prepare(profiles: [h.profile, unverified, gallery, unsupported]);
+      final group = await library.createGroup('Fixture target');
+      await container
+          .read(serverFavoriteSettingsProvider.notifier)
+          .setGlobal(
+            group.id,
+          );
+      await mount(
+        tester,
+        size: size,
+        textScale: scale,
+        captureKey: capture ? _coverageCaptureKey : null,
+      );
+      await open(tester);
+      expect(fetchEnabled(tester, h.profile.id), isTrue);
+      expect(getFetch(unverified.id), findsNothing);
+      expect(getFetch(gallery.id), findsNothing);
+      await tap(tester, unavailable());
+      expect(find.text('Unverified host'), findsOneWidget);
+      final siteReason = find.textContaining(_unverifiedSiteMessage);
+      expect(siteReason, findsOneWidget);
+      expect(
+        find.textContaining('Not supported for this site.'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Favorites Sync is unverified for this site.'),
+        findsOneWidget,
+      );
+      final galleryRow = find.text('Gallery account');
+      expect(galleryRow, findsOneWidget);
+      if (capture) await _captureCoverage(tester, label);
+      await tester.ensureVisible(siteReason);
+      await tester.pumpAndSettle();
+      expect(siteReason.hitTestable(), findsOneWidget);
+      await tester.ensureVisible(galleryRow);
+      await tester.pumpAndSettle();
+      expect(galleryRow.hitTestable(), findsOneWidget);
+      if (capture && scale > 1) {
+        await _captureCoverage(tester, '$label-scrolled');
+      }
+      await tap(tester, getFetch(h.profile.id));
+      expect(h.source.calls, greaterThan(0));
+      await tap(tester, close());
+      expect(find.byType(ServerFavoritesDialog), findsNothing);
+      expect(
+        find.byKey(const ValueKey('favorites-page-menu')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final (type, url, page) in [
+    (
+      BooruType.animePictures,
+      'https://anime-pictures.net/',
+      const AnimePicturesCurrentUserIdScope(child: Text('Unexpected listing')),
+    ),
+    (
+      BooruType.sankaku,
+      'https://chan.sankakucomplex.com/',
+      const SankakuFavoritesPage(),
+    ),
+    (
+      BooruType.eshuushuu,
+      'https://e-shuushuu.net/',
+      const EshuushuuFavoritesPage(),
+    ),
+  ]) {
+    testWidgets('Favorites coverage keeps $type sign-in separate from sync', (
+      tester,
+    ) async {
+      final profile = other(
+        type: type,
+        url: url,
+        signedOut: type == BooruType.sankaku,
+      );
+      await prepare(profiles: [profile]);
+      await mount(
+        tester,
+        child: CurrentBooruConfigScope(config: profile, child: page),
+      );
+      expect(
+        find.text('Sign in to fetch favorites.').hitTestable(),
+        findsOneWidget,
+      );
+      await open(tester);
+      await tap(tester, unavailable());
+      expect(
+        find.textContaining('Favorites Sync is unverified for this site.'),
+        findsOneWidget,
+      );
+      expect(getFetch(profile.id), findsNothing);
+      await tap(tester, close());
+      expect(h.source.calls, 0);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'Anime Pictures profile failure keeps the menu and retries once',
+    (tester) async {
+      final profile = other(
+        type: BooruType.animePictures,
+        url: 'https://anime-pictures.net/',
+      );
+      await prepare(profiles: [profile]);
+      var attempts = 0;
+      await mount(
+        tester,
+        child: CurrentBooruConfigScope(
+          config: profile,
+          child: ProviderScope(
+            overrides: [
+              animePicturesCurrentUserIdProvider.overrideWith((
+                ref,
+                config,
+              ) {
+                expect(config, profile.auth);
+                if (++attempts == 1) {
+                  return Future<int>.error(StateError('private fixture'));
+                }
+                return Future.value(42);
+              }),
+            ],
+            child: AnimePicturesCurrentUserIdScope(
+              child: Consumer(
+                builder: (_, ref, _) =>
+                    Text('Account ${ref.watch(uidProvider)}'),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('private fixture'), findsNothing);
+      expect(find.text('Sign in to fetch favorites.'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('favorites-page-menu')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
+      await tap(tester, find.text('Retry'));
+      expect(find.text('Account 42'), findsOneWidget);
+      expect(attempts, 2);
+      expect(h.source.calls, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Favorites coverage explains the unverified site on the page', (
+    tester,
+  ) async {
+    final capture = _coverageCaptureDirectory.isNotEmpty;
+    if (capture) await tester.runAsync(_loadCoverageFonts);
+    final profile = unverifiedHost();
+    await prepare(profiles: [profile]);
+    await mount(
+      tester,
+      size: const Size(390, 844),
+      textScale: 1,
+      captureKey: capture ? _coverageCaptureKey : null,
+      child: CurrentBooruConfigScope(
+        config: profile,
+        child: const FavoritesPage(),
+      ),
+    );
+    expect(find.byType(FavoritesUnavailablePage), findsOneWidget);
+    expect(find.text(_unverifiedSiteMessage).hitTestable(), findsOneWidget);
+    expect(find.text('Not supported for this site.'), findsNothing);
+    if (capture) await _captureCoverage(tester, 'fallback');
+    await open(tester);
+    await tap(tester, unavailable());
+    expect(getFetch(profile.id), findsNothing);
+    expect(h.source.calls, 0);
+    await tap(tester, close());
+    expect(find.byType(ServerFavoritesDialog), findsNothing);
+    expect(find.text(_unverifiedSiteMessage).hitTestable(), findsOneWidget);
+    expect(h.source.calls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'Pixiv Favorites opens the shared editor',
     (tester) async {
@@ -356,7 +592,8 @@ void main() {
       final second = other();
       final unsupported = other(
         name: 'Unsupported account',
-        type: BooruType.sankaku,
+        type: BooruType.zerochan,
+        url: 'https://zerochan.net/',
         id: '00000000-0000-4000-8000-000000000003',
       );
       final signedOut = other(
@@ -414,7 +651,7 @@ void main() {
         expect(getFetch(profile.id), findsNothing);
       }
       expect(
-        find.textContaining('Not supported for this engine.'),
+        find.textContaining('Not supported for this site.'),
         findsOneWidget,
       );
       expect(
@@ -535,14 +772,31 @@ void main() {
         await library.createGroup(groupName);
         await mount(tester, size: size, profile: h.profiles.profiles.single);
         await open(tester);
-        final footer = tester.getRect(getSave());
         await tap(tester, getGlobal());
         await pick(tester, groupName);
-        expect(
-          find.descendant(of: getGlobal(), matching: find.text(groupName)),
-          findsOneWidget,
+        final selected = find.descendant(
+          of: getGlobal(),
+          matching: find.text(groupName),
         );
+        expect(selected, findsOneWidget);
+        final paragraph = tester.renderObject<RenderParagraph>(selected);
+        final lines = paragraph
+            .getBoxesForSelection(
+              const TextSelection(
+                baseOffset: 0,
+                extentOffset: groupName.length,
+              ),
+            )
+            .map((box) => box.top)
+            .toSet();
+        expect(lines, hasLength(2));
         for (final global in [true, false]) {
+          // A wrapped group name and expanded options can resize the dialog.
+          // Opening and cancelling a picker must leave the same layout intact.
+          if (!global) await tap(tester, target());
+          final footer = tester.getRect(getSave());
+          expect(footer.bottom, lessThanOrEqualTo(size.height));
+          expect(getSave().hitTestable(), findsOneWidget);
           if (global) {
             await tap(tester, getGlobal());
           } else {
@@ -562,6 +816,7 @@ void main() {
           );
           await tap(tester, find.text('Cancel'));
           expect(tester.getRect(getSave()), footer);
+          expect(getSave().hitTestable(), findsOneWidget);
           expect(tester.takeException(), isNull);
         }
       } finally {
@@ -1007,6 +1262,7 @@ void main() {
       final unsupported = other(
         name: 'Unsupported',
         type: BooruType.sankaku,
+        url: 'https://chan.sankakucomplex.com/',
         id: '00000000-0000-4000-8000-000000000005',
       );
       final missing = other(
@@ -1290,7 +1546,9 @@ void main() {
         final profile = BooruConfig.fromJson({
           ...h.profile.toJson(),
           'apiKey': null,
+          'booruId': danbooru ? BooruType.danbooru.id : BooruType.e621.id,
           'booruIdHint': danbooru ? BooruType.danbooru.id : BooruType.e621.id,
+          if (!danbooru) 'url': 'https://e621.net/',
         });
         await prepare(profiles: [profile]);
         await container
@@ -1386,6 +1644,39 @@ void main() {
       expect(find.textContaining('The server action succeeded'), findsNothing);
     },
   );
+}
+
+Future<void> _loadCoverageFonts() async {
+  const sdkFonts = '.fvm/flutter_sdk/bin/cache/artifacts/material_fonts';
+  for (final (family, path) in [
+    ('Roboto', '$sdkFonts/Roboto-Regular.ttf'),
+    ('MaterialIcons', '$sdkFonts/MaterialIcons-Regular.otf'),
+    (
+      'packages/material_symbols_icons/MaterialSymbolsOutlined',
+      'build/unit_test_assets/packages/material_symbols_icons/lib/fonts/MaterialSymbolsOutlined.ttf',
+    ),
+  ]) {
+    await (FontLoader(
+      family,
+    )..addFont(File(path).readAsBytes().then(ByteData.sublistView))).load();
+  }
+}
+
+Future<void> _captureCoverage(WidgetTester tester, String label) async {
+  final boundary = tester.renderObject<RenderRepaintBoundary>(
+    find.byKey(_coverageCaptureKey),
+  );
+  await tester.runAsync(() async {
+    final image = await boundary.toImage(pixelRatio: 2);
+    try {
+      final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      File('$_coverageCaptureDirectory/$label.png')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(data.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
 }
 
 Translations _strings(WidgetTester tester) =>

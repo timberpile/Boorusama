@@ -39,6 +39,8 @@ import '../../posts/listing/src/widgets/sliver_post_grid_place_holder.dart';
 import '../../posts/listing/src/_internal/raw_post_grid.dart'
     show PostGridConstraints;
 import '../../posts/listing/providers.dart';
+import '../../posts/favorites/src/types/native_favorite_selection.dart';
+import '../../posts/favorites/src/widgets/native_favorite_selection.dart';
 import '../../settings/providers.dart';
 import '../../widgets/viewport_bottom_insets.dart';
 import '../../posts/listing/src/types/timeline_continuation_controller.dart';
@@ -347,7 +349,10 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
     return false;
   }
 
-  bool Function() _captureDispatch(Set<Object> keys) {
+  bool Function() _captureDispatch(
+    Set<Object> keys, {
+    bool allowPopup = false,
+  }) {
     final controller = _controller;
     final revision = _actionRevision;
     return () {
@@ -358,7 +363,11 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
           keys.isEmpty ||
           keys.length != _selection.selection.length ||
           !_selection.selectedKeys.containsAll(keys) ||
-          !_sourceActive) {
+          !(allowPopup
+              ? NavigationActivity.selectionChromeOf(context) &&
+                    controller.current() &&
+                    (widget.selectionSourceCurrent?.call() ?? true)
+              : _sourceActive)) {
         return false;
       }
       final presentation = ref
@@ -453,14 +462,60 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                 final selectedKeys = _actionKeys;
                 final canDispatch = _captureDispatch(selectedKeys);
                 final selectedCount = _selection.selection.length;
-                final selectedEntries = [
+                final selectedRows = [
                   if (selectedKeys.isNotEmpty)
                     for (final (index, entry) in _controller.entries.indexed)
                       if (selectedKeys.contains(
                         _controller.viewerEntries[index].occurrenceId,
                       ))
-                        entry,
+                        (entry, _controller.viewerEntries[index].occurrenceId),
                 ];
+                final selectedEntries = selectedRows.map((row) => row.$1);
+                final access = widget.access;
+                final listingController = _controller;
+                final currentSelection = _captureDispatch(
+                  selectedKeys,
+                  allowPopup: true,
+                );
+                VoidCallback preview(Object occurrence) =>
+                    () => _open(
+                      listingController.viewerEntries.indexWhere(
+                        (item) => item.occurrenceId == occurrence,
+                      ),
+                      '',
+                      occurrence: occurrence,
+                    );
+                final nativeFavorite =
+                    selectedRows.isEmpty || access.config == null
+                    ? null
+                    : buildNativeFavoriteSelectionAction(
+                        context,
+                        projectionRef,
+                        selection: _selection,
+                        sourceIsCurrent: () =>
+                            !listingController.refreshing &&
+                            currentSelection() &&
+                            widget.access.hasSameAuthorization(access),
+                        sources: [
+                          for (final (entry, occurrence) in selectedRows)
+                            switch (entry) {
+                              GroupContentEntry(:final summary) =>
+                                NativeFavoriteSelectionSource.group(
+                                  access.config!,
+                                  summary,
+                                  onPreview: preview(occurrence),
+                                  access: access,
+                                ),
+                              PostContentEntry(:final post) =>
+                                NativeFavoriteSelectionSource.post(
+                                  access.config!,
+                                  post,
+                                  onPreview: preview(occurrence),
+                                  access: access,
+                                ),
+                            },
+                        ],
+                      );
                 final selectedEntry = selectedCount == 1
                     ? selectedEntries.singleOrNull
                     : null;
@@ -649,6 +704,7 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
                                 ),
                                 controller: _selection,
                                 actions: [
+                                  ?nativeFavorite,
                                   if (selectedPost != null &&
                                       canFindOnOtherProfiles(
                                         ref,
@@ -908,6 +964,9 @@ class _NativeContentGridState extends ConsumerState<NativeContentGrid> {
             (cover) => KurumiSelectableItem(
               isInSelectionMode: _selection.isActive,
               isSelected: selected,
+              previewLabel: context.t.post.action.preview_item(
+                item: group?.title ?? '#${index + 1}',
+              ),
               onPreview: () {
                 if (context.mounted && canPreview()) {
                   _open(index, image, occurrence: occurrence);

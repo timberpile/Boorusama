@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -18,6 +19,8 @@ import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_group_re
 import 'package:boorusama/core/bookmarks/src/data/hive/unified_bookmark_repository.dart';
 import 'package:boorusama/core/bookmarks/src/data/providers.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_provider.dart';
+import 'package:boorusama/core/bookmarks/src/providers/bookmark_read_access.dart';
+import 'package:boorusama/core/bookmarks/src/widgets/bookmark_native_group_card.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_group.dart';
 import 'package:boorusama/core/bookmarks/src/types/bookmark_mirror_state.dart';
 import 'package:boorusama/core/bookmarks/src/types/content_group_bookmark.dart';
@@ -33,8 +36,11 @@ import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:boorusama/core/content/nhentai_public_transport.dart';
 import 'package:boorusama/core/content/groups/group_source_provider.dart';
 import 'package:boorusama/core/content/types.dart';
+import 'package:boorusama/core/content/groups/group_capability.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:boorusama/core/content/widgets/native_content_grid.dart';
 import 'package:boorusama/core/hive/hive_adapters.dart';
+import 'package:boorusama/core/http/client/coordination.dart';
 import 'package:boorusama/core/posts/favorites/widgets.dart';
 import 'package:boorusama/core/posts/filter/src/types/post_media_filter.dart';
 import 'package:boorusama/core/selection/collection_selection_bar.dart';
@@ -42,8 +48,7 @@ import 'package:boorusama/core/posts/pools/pool_grid_item.dart';
 import 'package:boorusama/core/posts/post/types.dart';
 import 'package:boorusama/foundation/data_mutation_coordinator.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:boorusama/core/content/groups/group_capability.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:boorusama/core/bookmarks/src/widgets/scoped_bookmark_button.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -53,6 +58,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../../core/search/following_topics/following_topic_test_utils.dart';
 import '../../support/fakes/memory_repositories.dart'
     show MemoryPersistentCacheStore;
+import '../../support/native_favorite_selection_capture.dart';
 import 'fixtures.dart';
 import 'tag_store_test.dart' show Cache;
 
@@ -64,9 +70,160 @@ const _receivedId = '22222222-2222-4222-8222-222222222222';
 const _favoriteIds = {101, 102};
 
 void main() {
+  testWidgets(
+    'a received Gallery reopens with its own remote favorite account',
+    (tester) async {
+      addTearDown(Hive.close);
+      final (coordinator, repository, groups) = (await tester.runAsync(
+        _openBookmarkLibrary,
+      ))!;
+      final config = galleryAccess().config!.copyWith(
+        apiKey: 'fixture-gallery-api-key',
+      );
+      final access = ContentAccessContext.profile(
+        config: config,
+        authEpoch: 1,
+        policyEpoch: 1,
+      );
+      final reference = const ContentReferenceCodec().parse(
+        engine: BooruType.nhentai,
+        site: Uri.parse(config.url),
+        kind: ContentKind.group,
+        sourceKey: 'gallery:101',
+      );
+      final draft = ContentGroupBookmark(
+        id: 0,
+        snapshot: StoredGroupSnapshot(
+          summary: ContentGroupSummary(reference: reference),
+        ),
+        createdAt: DateTime.utc(2026),
+        observedAt: DateTime.utc(2026),
+      );
+      final receivedRecordId = (await tester.runAsync(
+        () => _storeReceivedGallery(repository, draft),
+      ))!;
+      final requests = <(String, String)>[];
+      final accountDio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              requests.add((request.method, request.uri.path));
+              handler.resolve(
+                Response(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: {'favorited': false},
+                ),
+              );
+            },
+          ),
+        );
+      addTearDown(() => accountDio.close(force: true));
+      final harness = FollowingTopicHarness(
+        profiles: [config],
+        overrides: [
+          dataMutationCoordinatorProvider.overrideWithValue(coordinator),
+          currentReadOnlyBooruConfigProvider.overrideWithValue(config),
+          contentProfileAccessProvider.overrideWith(
+            () => _ProfileAccess(access),
+          ),
+          contentAccessContextProvider(access.key).overrideWithValue(access),
+          booruGroupCapabilityProvider(BooruType.nhentai)
+              .overrideWith(createNhentaiGroupCapability),
+          nhentaiAvailableProvider.overrideWithValue(true),
+          persistentCacheStoreProvider.overrideWithValue(
+            MemoryPersistentCacheStore(),
+          ),
+          nhentaiAccountClientProvider(access.key)
+              .overrideWithValue(NhentaiAccountClient(dio: accountDio)),
+          bookmarkRepoProvider.overrideWith((_) => repository),
+          bookmarkGroupRepoProvider.overrideWith((_) => groups),
+          bookmarkUrlResolverProvider.overrideWith(
+            (_, _) => const DefaultImageUrlResolver(),
+          ),
+        ],
+      );
+      addTearDown(harness.dispose);
+      final container = harness.container;
+      final remoteState = nhentaiFavoriteCacheProvider(
+        nhentaiFavoriteOwner(access),
+      );
+      final cache = container.read(remoteState.notifier);
+      await cache.observeFavorites(_favoriteIds, cache.beginRead());
+      final record = (await tester.runAsync(() async {
+        await container
+            .read(bookmarkProvider.notifier)
+            .addContentGroupDraftsToGroup([draft], _targetId);
+        return (await repository.readAll())
+            .whereType<ContentGroupBookmark>()
+            .single;
+      }))!;
+      expect(record.id, receivedRecordId);
+      final replacement = config.copyWith(apiKey: 'replacement-fixture');
+      await harness.pump(
+        tester,
+        Scaffold(
+          body: Center(
+            child: Consumer(
+              builder: (_, ref, _) {
+                final entry = nativeGroupViewerEntryForBookmark(
+                  ref,
+                  record,
+                  occurrenceId: 'received-gallery',
+                );
+                final binding = entry.source!;
+                final reader = ref.watch(
+                  bookmarkReadAccessProvider(
+                    BookmarkReaderRequest.reference(record.reference),
+                  ),
+                )!;
+                expect(binding.bookmarkId, receivedRecordId);
+                expect(binding.resolve([replacement]), isNull);
+                expect(binding.resolve([config])?.id, reader.key.profileId);
+                final presentation =
+                    ref
+                            .watch(
+                              booruGroupCapabilityProvider(
+                                record.reference.engine,
+                              ),
+                            )!
+                            .presentation
+                        as BooruMediaGroupFavoritePresentation;
+                return presentation.buildFavoriteActions(
+                  reader,
+                  entry.summary,
+                  detailsVerified: true,
+                  isCurrent: () =>
+                      binding.resolve(ref.read(booruConfigProvider)) != null,
+                  builder: (_, actions) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [for (final action in actions) action.widget],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      final heart = find.byType(FavoritePostButton).hitTestable();
+      expect(tester.widget<FavoritePostButton>(heart).isFaved, isTrue);
+      await tester.tap(heart);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FavoritePostButton>(heart).isFaved, isFalse);
+
+      expect(container.read(remoteState).ids, {102});
+      expect(requests, [('DELETE', '/api/v2/galleries/101/favorite')]);
+      for (final groupId in [_receivedId, _targetId]) {
+        final group = await tester.runAsync(() => groups.getGroup(groupId));
+        expect(group!.bookmarkIds, {receivedRecordId});
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
   testWidgets('received collection Gallery remains separate from its Pages', (
     tester,
   ) async {
+    addTearDown(Hive.close);
     final (coordinator, repository, groups) = await _openBookmarkLibrary();
     final access = galleryAccess();
     final config = access.config!;
@@ -166,13 +323,20 @@ void main() {
       tester,
     ) async {
       if (narrow) {
-        await tester.binding.setSurfaceSize(const Size(320, 800));
+        await loadNativeFavoriteSelectionCaptureFonts(tester, forLayout: true);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 800);
         tester.platformDispatcher.textScaleFactorTestValue = 2;
-        addTearDown(() => tester.binding.setSurfaceSize(null));
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       }
       final bulk = selection.length > 1;
-      final (coordinator, repository, groups) = await _openBookmarkLibrary();
+      // Repository walks can yield to event timers even with memory boxes.
+      addTearDown(Hive.close);
+      final (coordinator, repository, groups) = (await tester.runAsync(
+        _openBookmarkLibrary,
+      ))!;
       final config = galleryAccess().config!.copyWith(
         apiKey: 'fixture-gallery-api-key',
       );
@@ -182,6 +346,7 @@ void main() {
         policyEpoch: 1,
       );
       final accountRequests = <(String, String, String?)>[];
+      final remoteIds = {..._favoriteIds};
       final accountDio = Dio()
         ..interceptors.add(
           InterceptorsWrapper(
@@ -191,6 +356,25 @@ void main() {
                 request.uri.path,
                 request.uri.queryParameters['page'],
               ));
+              if (request.uri.pathSegments
+                  case [
+                    'api',
+                    'v2',
+                    'galleries',
+                    final id,
+                    'favorite',
+                  ]
+                  when request.method == 'DELETE') {
+                remoteIds.remove(int.parse(id));
+                handler.resolve(
+                  Response(
+                    requestOptions: request,
+                    statusCode: 200,
+                    data: {'favorited': false},
+                  ),
+                );
+                return;
+              }
               if (request.method != 'GET' ||
                   request.uri.path != '/api/v2/favorites') {
                 handler.reject(DioException(requestOptions: request));
@@ -202,11 +386,11 @@ void main() {
                   statusCode: 200,
                   data: {
                     'result': [
-                      for (final id in _favoriteIds)
+                      for (final id in remoteIds)
                         {'id': id, 'english_title': 'Fixture Gallery $id'},
                     ],
                     'num_pages': 1,
-                    'total': _favoriteIds.length,
+                    'total': remoteIds.length,
                     'per_page': _favoriteIds.length,
                   },
                 ),
@@ -304,24 +488,27 @@ void main() {
       final receivedGallery = selection.singleWhere(
         (id) => id != previouslySavedId,
       );
-      final receivedRecordId = await _storeReceivedGallery(
-        repository,
-        draft(receivedGallery),
-      );
-      if (bulk) {
-        await groups.createGroup('Other local group', id: _otherId);
-      }
-      final notifier = container.read(bookmarkProvider.notifier);
-      await notifier.addContentGroupDraftsToGroup(
-        [draft(previouslySavedId), if (bulk) draft(103)],
-        _targetId,
-      );
-      if (bulk) {
-        await notifier.addContentGroupDraftsToGroup(
-          [draft(previouslySavedId)],
-          _otherId,
+      final receivedRecordId = (await tester.runAsync(() async {
+        final receivedRecordId = await _storeReceivedGallery(
+          repository,
+          draft(receivedGallery),
         );
-      }
+        if (bulk) {
+          await groups.createGroup('Other local group', id: _otherId);
+        }
+        final notifier = container.read(bookmarkProvider.notifier);
+        await notifier.addContentGroupDraftsToGroup(
+          [draft(previouslySavedId), if (bulk) draft(103)],
+          _targetId,
+        );
+        if (bulk) {
+          await notifier.addContentGroupDraftsToGroup(
+            [draft(previouslySavedId)],
+            _otherId,
+          );
+        }
+        return receivedRecordId;
+      }))!;
 
       await harness.pump(tester, const NhentaiFavoritesPage());
       await tester.pumpAndSettle();
@@ -368,6 +555,10 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      expect(
+        find.byKey(const Key('native-favorite-selection')),
+        findsOneWidget,
+      );
       final control = find.byType(SelectedContentGroupsBookmarkButton);
       expect(
         tester
@@ -387,6 +578,28 @@ void main() {
       );
 
       final dialog = find.byType(BookmarkBatchDialog);
+      Future<BookmarkGroup> readGroup(String id) async =>
+          (await tester.runAsync(() async => (await groups.getGroup(id))!))!;
+
+      Future<void> settleMembership(int expectedCount) async {
+        // A quiet frame does not mean the async bookmark write has published.
+        for (var attempt = 0; attempt < 50; attempt++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump(const Duration(milliseconds: 16));
+          final library = container.read(bookmarkProvider);
+          final count = library.hasValue
+              ? library.value?.groupsById[_targetId]?.bookmarkIds.length
+              : null;
+          if (count == expectedCount && dialog.evaluate().isEmpty) {
+            await tester.pumpAndSettle();
+            return;
+          }
+        }
+        fail(
+          'Expected $expectedCount local memberships after the picker action',
+        );
+      }
+
       Future<void> openPicker(String operation, String title) async {
         await tester.tap(control);
         await tester.pumpAndSettle();
@@ -412,11 +625,11 @@ void main() {
           )
           .hitTestable();
       await tester.tap(target);
-      await tester.pumpAndSettle();
+      await settleMembership(bulk ? 3 : 2);
 
       expect(dialog, findsNothing);
       expect(tester.element(find.byType(NativeContentGrid)), same(grid));
-      final saved = (await repository.readAll())
+      final saved = (await tester.runAsync(repository.readAll))!
           .whereType<ContentGroupBookmark>();
       expect(
         saved.map((row) => row.reference.identity),
@@ -425,12 +638,12 @@ void main() {
           if (bulk) gallery(103).identity,
         ]),
       );
-      final addedGroup = (await groups.getGroup(_targetId))!;
+      final addedGroup = await readGroup(_targetId);
       expect(
         addedGroup.bookmarkIds,
         saved.map((row) => row.id).toSet(),
       );
-      expect((await groups.getGroup(_receivedId))!.bookmarkIds, {
+      expect((await readGroup(_receivedId)).bookmarkIds, {
         receivedRecordId,
       });
       expect(
@@ -447,28 +660,28 @@ void main() {
       await tester.pumpAndSettle();
 
       if (bulk) {
-        final otherGroup = (await groups.getGroup(_otherId))!;
+        final otherGroup = await readGroup(_otherId);
         final unselected = saved.singleWhere(
           (row) => row.reference.identity == gallery(103).identity,
         );
         await openPicker('Remove From', 'Remove Bookmarks from Group');
         expect(find.text(_receivedName), findsNothing);
         await tester.tap(target);
-        await tester.pumpAndSettle();
+        await settleMembership(1);
         expect(dialog, findsNothing);
         expect(tester.element(find.byType(NativeContentGrid)), same(grid));
         expect(tester.widget<Icon>(glyph).fill, 0);
-        expect((await groups.getGroup(_targetId))!.bookmarkIds, {
+        expect((await readGroup(_targetId)).bookmarkIds, {
           unselected.id,
         });
-        expect(await groups.getGroup(_otherId), otherGroup);
+        expect(await readGroup(_otherId), otherGroup);
         expect(find.text('Undo'), findsOneWidget);
         await tester.tap(find.text('Undo'));
-        await tester.pumpAndSettle();
+        await settleMembership(3);
         expect(tester.widget<Icon>(glyph).fill, 1);
-        expect(await groups.getGroup(_targetId), addedGroup);
-        expect(await groups.getGroup(_otherId), otherGroup);
-        expect((await groups.getGroup(_receivedId))!.bookmarkIds, {
+        expect(await readGroup(_targetId), addedGroup);
+        expect(await readGroup(_otherId), otherGroup);
+        expect((await readGroup(_receivedId)).bookmarkIds, {
           receivedRecordId,
         });
         await tester.pump(const Duration(seconds: 6));
@@ -480,7 +693,7 @@ void main() {
           findsOneWidget,
         );
         await tester.tap(target);
-        await tester.pumpAndSettle();
+        await settleMembership(1);
         await tester.pump(const Duration(seconds: 6));
         await tester.pumpAndSettle();
         await openPicker('Remove From', 'Remove Bookmarks from Group');
@@ -493,8 +706,327 @@ void main() {
       expect(tester.element(find.byType(NativeContentGrid)), same(grid));
       expect(container.read(remoteState).ids, _favoriteIds);
       expect(accountRequests, [('GET', '/api/v2/favorites', '1')]);
+      final remoteControl = find.byKey(const Key('native-favorite-selection'));
+      if (narrow) {
+        for (final id in selection) {
+          final caption = find.text('Fixture Gallery $id');
+          expect(
+            tester.renderObject<RenderParagraph>(caption).didExceedMaxLines,
+            isFalse,
+          );
+          final preview = find.byWidgetPredicate(
+            (w) => w is Tooltip && w.message == 'Preview Fixture Gallery $id',
+          );
+          expect(
+            find.bySemanticsLabel('Preview Fixture Gallery $id'),
+            findsOneWidget,
+          );
+          expect(tester.getSize(preview), const Size.square(48));
+          expect(preview.hitTestable(), findsOneWidget);
+        }
+        await captureNativeFavoriteSelection(tester, 'nhentai-selected');
+      }
+      final localBeforeRefresh = await readGroup(_targetId);
+      expect(find.bySemanticsLabel('Unfavorite'), findsOneWidget);
+      await tester.tap(remoteControl);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      if (narrow) {
+        await captureNativeFavoriteSelection(
+          tester,
+          'nhentai-own-favorites-remove',
+        );
+      }
+      expect(
+        accountRequests,
+        [
+          ('GET', '/api/v2/favorites', '1'),
+          for (final id in selection)
+            ('DELETE', '/api/v2/galleries/$id/favorite', null),
+          ('GET', '/api/v2/favorites', '1'),
+        ],
+      );
+      expect(
+        container.read(remoteState).ids,
+        _favoriteIds.difference(selection.toSet()),
+      );
+      expect(accountRequests.last, ('GET', '/api/v2/favorites', '1'));
+      expect(
+        find.byType(PoolGridItem),
+        findsNWidgets(_favoriteIds.length - selection.length),
+      );
+      expect(await readGroup(_targetId), localBeforeRefresh);
+      expect(tester.takeException(), isNull);
+
       await tester.pumpWidget(const SizedBox.shrink());
     });
+  }
+
+  for (final (signedIn, failRemoval, interruption) in [
+    (false, false, null),
+    (true, false, null),
+    (true, true, null),
+    (true, false, 'dispatched'),
+    (true, false, 'uncertain'),
+    (true, false, 'queued'),
+  ]) {
+    testWidgets(
+      interruption != null
+          ? 'Gallery selection change settles only the $interruption removal'
+          : 'Popular Gallery selection uses the native account (signed in: $signedIn, removal failure: $failRemoval)',
+      (
+        tester,
+      ) async {
+        await loadNativeFavoriteSelectionCaptureFonts(tester, forLayout: true);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final config = galleryAccess().config!.copyWith(
+          apiKey: signedIn ? 'fixture-gallery-api-key' : null,
+        );
+        final access = ContentAccessContext.profile(
+          config: config,
+          authEpoch: 1,
+          policyEpoch: 1,
+        );
+        final public = Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (request, handler) {
+                expect(request.uri.path, '/api/v2/galleries/popular');
+                handler.resolve(
+                  Response(
+                    requestOptions: request,
+                    statusCode: 200,
+                    data: [
+                      {'id': 101, 'english_title': 'Popular fixture'},
+                      {'id': 102, 'english_title': 'Second fixture'},
+                    ],
+                  ),
+                );
+              },
+            ),
+          );
+        public.httpClientAdapter = NhentaiPublicTransport(
+          dio: public,
+          source: const AnonymousSourcePolicy(nhentaiEnabled: true)
+              .resolve(BooruType.nhentai, Uri.parse(config.url))!,
+          current: () => true,
+        );
+        final writes = <(String, String)>[];
+        var reject = failRemoval;
+        final response = Completer<void>();
+        RequestOptions? held;
+        final account = Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (request, handler) async {
+                if (request.method == 'GET') {
+                  expect(request.uri.path, '/api/v2/favorites');
+                  return handler.resolve(
+                    Response(
+                      requestOptions: request,
+                      statusCode: 200,
+                      data: {
+                        'result': [
+                          if (interruption == 'queued')
+                            {'id': 101, 'english_title': 'Popular fixture'},
+                          {'id': 102, 'english_title': 'Second fixture'},
+                        ],
+                        'num_pages': 1,
+                        'total': interruption == 'queued' ? 2 : 1,
+                        'per_page': 2,
+                      },
+                    ),
+                  );
+                }
+                if (interruption != null && request.method == 'DELETE') {
+                  held = request;
+                  if (interruption == 'queued') {
+                    await response.future;
+                    if (request.cancelToken?.cancelError case final error?) {
+                      return handler.reject(error);
+                    }
+                  }
+                  if (interruption == 'dispatched') {
+                    ApiRequestContext.current().onStarted?.call();
+                  }
+                }
+                writes.add((request.method, request.uri.path));
+                if (identical(request, held)) await response.future;
+                final failed =
+                    reject &&
+                    request.method == 'DELETE' &&
+                    request.uri.path.contains('/102/');
+                handler.resolve(
+                  Response(
+                    requestOptions: request,
+                    statusCode: 200,
+                    data: {'favorited': failed || request.method == 'POST'},
+                  ),
+                );
+              },
+            ),
+          );
+        final tags = NhentaiTagCache(
+          store: NhentaiPersistentTagStore(Cache()),
+          lookup: (_, _) async => throw StateError('Unexpected tag request'),
+          catalog: (_, _, _, _) async =>
+              throw StateError('Unexpected catalog request'),
+        );
+        final source = NhentaiGallerySource(
+          access: access,
+          fetchGallery: (_) async =>
+              throw StateError('Unexpected Gallery read'),
+          mediaPolicy: () async => galleryPolicy(),
+        );
+        final harness = FollowingTopicHarness(
+          profiles: [config],
+          overrides: [
+            currentReadOnlyBooruConfigProvider.overrideWithValue(config),
+            contentProfileAccessProvider.overrideWith(
+              () => _ProfileAccess(access),
+            ),
+            contentAccessContextProvider(access.key).overrideWithValue(access),
+            booruGroupCapabilityProvider(BooruType.nhentai).overrideWith(
+              createNhentaiGroupCapability,
+            ),
+            nhentaiAvailableProvider.overrideWithValue(true),
+            persistentCacheStoreProvider.overrideWithValue(
+              MemoryPersistentCacheStore(),
+            ),
+            nhentaiDioProvider(config.auth).overrideWithValue(public),
+            nhentaiAccountClientProvider(access.key).overrideWithValue(
+              signedIn ? NhentaiAccountClient(dio: account) : null,
+            ),
+            nhentaiGalleryListingProvider(access.key).overrideWithValue(
+              NhentaiGalleryListing(
+                source: source,
+                blacklist: const {},
+                cache: tags,
+                current: () => true,
+              ),
+            ),
+          ],
+        );
+        addTearDown(() {
+          harness.dispose();
+          source.dispose();
+          tags.dispose();
+          public.close(force: true);
+          account.close(force: true);
+        });
+        await harness.pump(
+          tester,
+          Scaffold(body: NhentaiPopularPage(config: config)),
+        );
+        await tester.pumpAndSettle();
+        final card = find.byType(PoolGridItem);
+        await tester.longPressAt(
+          tester.getTopLeft(card.first) + const Offset(24, 24),
+        );
+        await tester.pumpAndSettle();
+        final favorite = find.byKey(const Key('native-favorite-selection'));
+        expect(
+          find.byType(SelectedContentGroupsBookmarkButton),
+          findsOneWidget,
+        );
+        if (signedIn) {
+          expect(favorite, findsOneWidget);
+          const first = '/api/v2/galleries/101/favorite';
+          const second = '/api/v2/galleries/102/favorite';
+          expect(find.bySemanticsLabel('Favorite'), findsOneWidget);
+          await captureNativeFavoriteSelection(tester, 'gallery-single');
+          await tester.tap(favorite);
+          await tester.pumpAndSettle();
+          expect(find.bySemanticsLabel('Unfavorite'), findsOneWidget);
+          expect(writes, [('POST', first)]);
+          await tester.tapAt(
+            tester.getTopLeft(card.last) + const Offset(24, 24),
+          );
+          await tester.pumpAndSettle();
+          expect(find.bySemanticsLabel('Favorite'), findsOneWidget);
+          await captureNativeFavoriteSelection(tester, 'gallery-mixed');
+          await tester.tap(favorite);
+          await tester.pumpAndSettle();
+          expect(writes, [('POST', first), ('POST', second)]);
+          expect(find.bySemanticsLabel('Unfavorite'), findsOneWidget);
+          final provider = nhentaiFavoriteCacheProvider(
+            nhentaiFavoriteOwner(access),
+          );
+          await captureNativeFavoriteSelection(tester, 'gallery-all');
+          await tester.tap(favorite);
+          await tester.pumpAndSettle();
+          if (interruption != null) {
+            expect(held?.uri.path, first);
+            expect(harness.container.read(provider).pending, {101});
+            final point = tester.getTopLeft(card.last) + const Offset(24, 24);
+            await tester.tapAt(point);
+            await tester.pump();
+            response.complete();
+            await tester.pumpAndSettle();
+            expect(harness.container.read(provider).pending, isEmpty);
+            if (interruption == 'queued') {
+              expect(writes, [('POST', first), ('POST', second)]);
+              expect(harness.container.read(provider).ids, {101, 102});
+              return;
+            }
+            expect(
+              harness.container.read(provider).status(101),
+              interruption == 'dispatched' ? isFalse : isNull,
+            );
+            expect(harness.container.read(provider).status(102), isTrue);
+            await tester.tapAt(point);
+            await tester.pumpAndSettle();
+            expect(find.bySemanticsLabel('Favorite'), findsOneWidget);
+            await tester.tap(favorite);
+            await tester.pumpAndSettle();
+            expect(find.byType(AlertDialog), findsNothing);
+            expect(writes, [
+              ('POST', first),
+              ('POST', second),
+              ('DELETE', first),
+              ('POST', first),
+            ]);
+            return;
+          }
+          if (failRemoval) {
+            expect(harness.container.read(provider).status(101), isFalse);
+            expect(harness.container.read(provider).status(102), isTrue);
+            final failed = find.textContaining('Failed: 1');
+            expect(
+              tester.getSemantics(failed),
+              isSemantics(isLiveRegion: true),
+            );
+            expect(find.text('View Gallery #102'), findsOneWidget);
+            expect(find.text('View Gallery #101'), findsNothing);
+            await captureNativeFavoriteSelection(
+              tester,
+              'gallery-failed-removal',
+            );
+            reject = false;
+            await tester.tap(find.text('Retry Removal (1)'));
+            await tester.pumpAndSettle();
+          }
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(find.bySemanticsLabel('Favorite'), findsOneWidget);
+          expect(harness.container.read(provider).status(102), isFalse);
+          await captureNativeFavoriteSelection(tester, 'gallery-removed');
+          expect(writes, [
+            ('POST', first),
+            ('POST', second),
+            ('DELETE', first),
+            ('DELETE', second),
+            if (failRemoval) ('DELETE', second),
+          ]);
+        } else {
+          expect(favorite, findsNothing);
+          expect(writes, isEmpty);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 }
 
@@ -550,7 +1082,6 @@ _openBookmarkLibrary() async {
   if (!Hive.isAdapterRegistered(5)) {
     Hive.registerAdapter(BookmarkGroupHiveObjectAdapter());
   }
-  addTearDown(Hive.close);
   Future<Box<T>> open<T>(String name) =>
       Hive.openBox<T>(name, bytes: Uint8List(0));
   final postRows = await open<BookmarkHiveObject>('posts');

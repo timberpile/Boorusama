@@ -36,6 +36,10 @@ final gelbooruFavoriteRepoProvider =
                 return false;
               }),
           canFavorite: () => client.canFavorite,
+          needsWebsiteLogin:
+              client.passHash == null &&
+              (client.userId?.isNotEmpty ?? false) &&
+              (client.apiKey?.isNotEmpty ?? false),
         );
       },
     );

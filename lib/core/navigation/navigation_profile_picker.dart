@@ -46,6 +46,7 @@ class NavigationProfilePicker extends ConsumerWidget {
         child: ProfileContextMenuButton(
           selectedProfileId: id == localMedia ? localEntry : id.profileId,
           tooltip: context.t.navigation.choose_profile,
+          identifySharedHost: favorites,
           entries: [
             if (!favorites && ref.watch(localMediaAvailableProvider))
               ProfileMenuEntry.localMedia(caption: context.t.local_media.title),

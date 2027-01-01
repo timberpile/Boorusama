@@ -14,6 +14,7 @@ import '../../../../configs/listing/types.dart';
 import '../../../../downloads/downloader/providers.dart';
 import '../../../../routers/routers.dart';
 import '../../../details_parts/widgets.dart';
+import '../../../post/src/widgets/thumbnail_overlay.dart';
 import '../../../post/types.dart';
 
 class DefaultImagePreviewQuickActions extends ConsumerWidget {
@@ -156,13 +157,18 @@ class ThumbnailActionGroup extends StatelessWidget {
       final count = fitsVertically || fitsHorizontally
           ? children.length.clamp(0, 2)
           : 1;
+      final along = horizontal ? constraints.maxWidth : constraints.maxHeight;
+      final across = horizontal ? constraints.maxHeight : constraints.maxWidth;
+      final slot = ((along - gap * (count - 1)) / count)
+          .clamp(extent, ThumbnailOverlayDimensions.favoriteTouchTarget)
+          .clamp(extent, across);
       return Flex(
         direction: horizontal ? Axis.horizontal : Axis.vertical,
         mainAxisSize: MainAxisSize.min,
         spacing: gap,
         children: [
           for (final child in children.take(count).toList().reversed)
-            SizedBox.square(dimension: extent, child: child),
+            SizedBox.square(dimension: slot, child: child),
         ],
       );
     },

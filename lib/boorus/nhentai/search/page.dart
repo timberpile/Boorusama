@@ -20,6 +20,7 @@ import '../../../core/http/client/coordination.dart';
 import '../../../core/navigation/destination_activity.dart';
 import '../../../core/navigation/navigation_profile_picker.dart';
 import '../../../core/posts/favorites/src/widgets/favorites_page_menu.dart';
+import '../../../core/posts/favorites/src/widgets/native_favorite_selection.dart';
 import '../../../core/posts/listing/src/widgets/timeline_option_selector.dart';
 import '../../../core/posts/listing/types.dart';
 import '../../../core/posts/post/providers.dart';
@@ -189,6 +190,7 @@ class _GalleryGridState extends ConsumerState<_GalleryGrid> {
   ContentAccessKey? _key;
   NhentaiGallerySort? _selectedSort;
   var _startedWarmup = false;
+  var _visibleFavoritesRevision = 0;
 
   @override
   void didUpdateWidget(_GalleryGrid oldWidget) {
@@ -214,6 +216,7 @@ class _GalleryGridState extends ConsumerState<_GalleryGrid> {
     }
     if (_key != access?.key) {
       _key = access?.key;
+      _visibleFavoritesRevision = 0;
       _seen.clear();
     }
     if (access == null) return const _Unavailable();
@@ -230,6 +233,12 @@ class _GalleryGridState extends ConsumerState<_GalleryGrid> {
     final revision = kind == _GalleryListingKind.favorites
         ? ref.watch(nhentaiFavoritesRevisionProvider(access.key))
         : 0;
+    if (active &&
+        (ModalRoute.isCurrentOf(context) ?? true) &&
+        (kind != _GalleryListingKind.favorites ||
+            !nativeFavoriteBatchActive(ref, config.id))) {
+      _visibleFavoritesRevision = revision;
+    }
     final account = kind == _GalleryListingKind.favorites
         ? ref.watch(nhentaiAccountClientProvider(access.key))
         : null;
@@ -245,7 +254,7 @@ class _GalleryGridState extends ConsumerState<_GalleryGrid> {
     return NativeContentGrid(
       key: ValueKey(sort),
       access: access,
-      queryIdentity: (kind, query, config.search, revision),
+      queryIdentity: (kind, query, config.search, _visibleFavoritesRevision),
       pageMode: widget.pageMode ?? settings.pageMode,
       allowPageModeChange: kind != _GalleryListingKind.popular,
       initialPage: _selectedSort == null ? (widget.initialPage ?? 1) : 1,

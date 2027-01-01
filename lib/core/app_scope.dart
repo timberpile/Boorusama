@@ -217,6 +217,7 @@ List<Override> buildBoorusamaOverrides(
         (_) => builder(dependencies.packageInfo),
       ),
     booruDbProvider.overrideWithValue(dependencies.booruDb),
+    booruRegistryProvider.overrideWithValue(dependencies.booruRegistry),
     bookmarkRepositoryFactoryProvider.overrideWithValue(
       dependencies.bookmarkRepositoryFactory,
     ),

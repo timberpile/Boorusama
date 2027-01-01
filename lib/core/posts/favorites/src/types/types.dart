@@ -11,6 +11,7 @@ enum AddFavoriteStatus {
 
 enum FavoriteActionFailure implements Exception {
   unconfirmed,
+  statusUnavailable,
   websiteLoginRequired,
   websiteSessionRejected,
 }
@@ -21,6 +22,9 @@ abstract class FavoriteRepository<T extends Post> {
   Future<AddFavoriteStatus> addToFavorites(int postId);
   Future<bool> removeFromFavorites(int postId);
   bool? isPostFavorited(T post) => null;
+
+  /// Toggling an unobserved post must check its membership before any write.
+  bool get requiresKnownStatus => false;
 
   bool get supportsFavoriteLookup => false;
 

@@ -22,9 +22,24 @@ final animePicturesProvider = Provider<Booru>(
 );
 
 BooruComponents createAnimePictures() => BooruComponents(
+  favorites: BooruFavoritesRegistration(
+    engine: _favorites,
+    sites: {
+      'anime-pictures.net': _favorites,
+    },
+  ),
   parser: DefaultBooruParser(
     config: BooruYamlConfigs.animePictures,
   ),
   createBuilder: AnimePicturesBuilder.new,
   createRepository: (ref) => AnimePicturesRepository(ref: ref),
+);
+
+final _favorites = BooruFavoritesCapability.accountOnly(
+  gate: FavoritesAccountGate.animePicturesSession,
+  actions: const FavoritesFeature.unsupported(
+    'The app provides a stars listing without a star/unstar action adapter.',
+  ),
+  syncReason:
+      'The stars-by-user listing has no qualified full account snapshot.',
 );

@@ -26,9 +26,21 @@ final gelbooruProvider = Provider<Booru>(
 );
 
 BooruComponents createGelbooru() => BooruComponents(
+  favorites: BooruFavoritesRegistration(
+    engine: _favorites,
+    sites: {
+      'gelbooru.com': _favorites,
+    },
+  ),
   parser: DefaultBooruParser(
     config: BooruYamlConfigs.gelbooru,
   ),
   createBuilder: GelbooruBuilder.new,
   createRepository: (ref) => GelbooruRepository(ref: ref),
+);
+
+final _favorites = BooruFavoritesCapability.additivePosts(
+  adapter: FavoritesSyncAdapter.gelbooruPosts,
+  completenessReason:
+      'The user-ID tag search has no verified end-of-account marker.',
 );

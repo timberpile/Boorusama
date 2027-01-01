@@ -11,6 +11,16 @@ import 'danbooru_repository.dart';
 import 'pools/group_capability.dart';
 
 BooruComponents createDanbooru() => BooruComponents(
+  favorites: BooruFavoritesRegistration(
+    engine: _favorites,
+    sites: {
+      'danbooru.donmai.us': _favorites,
+      'donmai.moe': _unverifiedFavorites,
+      'safebooru.donmai.us': _unverifiedFavorites,
+      'aibooru.online': _unverifiedFavorites,
+      'testbooru.donmai.us': _unverifiedFavorites,
+    },
+  ),
   parser: DanbooruParser(),
   createBuilder: DanbooruBuilder.new,
   createRepository: (ref) => DanbooruRepository(ref: ref),
@@ -88,3 +98,12 @@ class DanbooruParser extends BooruParser {
     );
   }
 }
+
+final _favorites = BooruFavoritesCapability.additivePosts(
+  adapter: FavoritesSyncAdapter.danbooruPosts,
+  completenessReason:
+      'The ordered tag search has no authenticated account exhaustion proof.',
+);
+final _unverifiedFavorites = BooruFavoritesCapability.unverified(
+  'This deployment has no qualified account Favorites listing and mutation evidence.',
+);

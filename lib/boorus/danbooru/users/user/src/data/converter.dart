@@ -33,6 +33,7 @@ UserSelf userDtoToUserSelf(
     id: d.id ?? 0,
     level: UserLevel.parse(d.level),
     name: d.name ?? 'User',
+    hasAccountName: d.name != null,
     hasServerBlacklist:
         d.blacklistedTags != null && (d.name?.trim().isNotEmpty ?? false),
     blacklistedTags: d.blacklistedTags == null

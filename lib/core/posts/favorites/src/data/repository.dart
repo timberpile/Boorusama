@@ -22,6 +22,7 @@ class FavoriteRepositoryBuilder<T extends Post> extends FavoriteRepository<T> {
     required bool Function() canFavorite,
     this.needsWebsiteLogin = false,
     this.filter,
+    this.requiresKnownStatus = false,
   }) : _canFavorite = canFavorite;
 
   final Future<AddFavoriteStatus> Function(int postId) add;
@@ -32,6 +33,9 @@ class FavoriteRepositoryBuilder<T extends Post> extends FavoriteRepository<T> {
 
   @override
   final bool needsWebsiteLogin;
+
+  @override
+  final bool requiresKnownStatus;
 
   @override
   bool canFavorite() => _canFavorite();

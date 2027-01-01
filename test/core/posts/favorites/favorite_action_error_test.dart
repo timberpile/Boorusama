@@ -36,10 +36,10 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.textContaining('synthetic-private-detail'), findsNothing);
         expect(
-          find.text('Failed to update favorites'),
+          find.text('Failed to update favorites. Try again.'),
           type == DioExceptionType.cancel ? findsNothing : findsOneWidget,
         );
-        await tester.pump(KurumiDurations.shortToast);
+        await tester.pump(KurumiDurations.longToast);
       },
     );
   }
@@ -64,7 +64,7 @@ void main() {
     );
     expect(await result, isNull);
     await tester.pumpAndSettle();
-    expect(find.text('Failed to update favorites'), findsNothing);
+    expect(find.text('Failed to update favorites. Try again.'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

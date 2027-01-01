@@ -5,9 +5,19 @@ import 'hybooru_builder.dart';
 import 'hybooru_repository.dart';
 
 BooruComponents createHybooru() => BooruComponents(
+  favorites: BooruFavoritesRegistration(
+    engine: _favorites,
+    sites: {
+      'booru.funmaker.moe': _favorites,
+    },
+  ),
   parser: DefaultBooruParser(
     config: BooruYamlConfigs.hybooru,
   ),
   createBuilder: HybooruBuilder.new,
   createRepository: (ref) => HybooruRepository(ref: ref),
+);
+
+final _favorites = BooruFavoritesCapability.unsupported(
+  'The public search client has no account Favorites integration.',
 );

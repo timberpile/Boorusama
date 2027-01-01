@@ -14,6 +14,7 @@ import 'package:boorusama/core/posts/favorites/widgets.dart';
 import 'package:boorusama/core/posts/listing/src/types/post_action_snapshot.dart';
 import 'package:boorusama/core/posts/listing/src/widgets/post_actions.dart';
 import 'package:boorusama/core/posts/post/types.dart';
+import 'package:boorusama/core/debug/providers.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,6 +27,208 @@ import 'support/fake_booru_backend.dart';
 import 'support/headless_app_harness.dart';
 
 void main() {
+  for (final remove in [false, true]) {
+    for (final throwing in [false, true]) {
+      for (final displaced in [false, true]) {
+        testWidgets(
+          'Unlogged menu failure (remove $remove, throws $throwing, displaced $displaced)',
+          (tester) async {
+            final reply = Completer<void>();
+            Future<void> failWrite() async {
+              await reply.future;
+              if (throwing) throw StateError('synthetic-private-detail');
+            }
+
+            final flow = await _MenuFlow.mount(
+              tester,
+              postIds: [101],
+              add: (_) async {
+                await failWrite();
+                return AddFavoriteStatus.failure;
+              },
+              remove: (_) async {
+                await failWrite();
+                return false;
+              },
+            );
+            final auth = flow.profile.auth;
+            final favorites = flow.container.read(
+              favoritesProvider(auth).notifier,
+            );
+            favorites.observeFavorites({101: remove}, favorites.beginRead());
+            await flow.open(tester);
+            await tester.tap(find.text(remove ? 'Unfavorite' : 'Favorite'));
+            await flow.harness.settle(tester);
+            expect(flow.adds, [if (!remove) 101]);
+            expect(flow.removes, [if (remove) 101]);
+            final nav = Navigator.of(
+              tester.element(find.text('Open post actions')),
+            );
+            if (displaced) {
+              nav.push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => const Scaffold(body: Text('Cover')),
+                ),
+              );
+              await flow.harness.settle(tester);
+              expect(find.text('Cover'), findsOneWidget);
+            }
+            reply.complete();
+            await flow.harness.settle(tester);
+            expect(
+              flow.container.read(favoriteStatusProvider((auth, 101))),
+              remove,
+            );
+            if (displaced) {
+              _expectNoFeedback(tester);
+              nav.pop();
+              await flow.harness.settle(tester);
+              _expectNoFeedback(tester);
+            } else {
+              expect(
+                find.text(
+                  throwing
+                      ? 'Could not complete the post action. Try again.'
+                      : 'Failed to update favorites. Try again.',
+                ),
+                findsOneWidget,
+              );
+            }
+            await _clearFeedback(tester);
+            final logs = flow.container
+                .read(appLoggerProvider)
+                .logs
+                .where((entry) => entry.serviceName == 'Favorites');
+            expect(logs, hasLength(1));
+            expect(
+              logs.single.safeMessage,
+              'Favorite update not confirmed. Retry the action.',
+            );
+            expect(logs.single.sensitiveMessage, isNull);
+          },
+        );
+      }
+    }
+  }
+  for (final check in FavoriteVerification.values) {
+    final message = check == FavoriteVerification.failed
+        ? '1 of 2 updated. Couldn’t verify favorites'
+        : '1 of 2 updated. Checking favorites…';
+    testWidgets(
+      'Queued Unfavorite stops before ${check.name} without reversing intent',
+      (tester) async {
+        final gate = Completer<void>();
+        final flow = await _MenuFlow.mount(
+          tester,
+          accessBound: true,
+          add: (_) async => AddFavoriteStatus.failure,
+          removalGate: gate,
+        );
+        final auth = flow.profile.auth;
+        final favorites = flow.container.read(favoritesProvider(auth).notifier);
+        favorites.observeFavorites({
+          101: true,
+          102: true,
+        }, favorites.beginRead());
+        final checks = favoriteListChecksProvider(auth);
+        final listener = flow.container.listen(checks, (_, _) {});
+        addTearDown(listener.close);
+        await flow.open(tester);
+        await tester.tap(find.text('Unfavorite'));
+        await flow.harness.settle(tester);
+        expect(flow.removes, [101]);
+        flow.container.read(checks.notifier).state = {
+          Object(): {102: check},
+        };
+        gate.complete();
+        await flow.harness.settle(tester);
+        expect(flow.removes, [101]);
+        expect(flow.adds, isEmpty);
+        expect(
+          flow.container.read(favoriteStatusProvider((auth, 101))),
+          isFalse,
+        );
+        expect(
+          flow.container.read(favoriteStatusProvider((auth, 102))),
+          isTrue,
+        );
+        expect(find.text(message), findsOneWidget);
+        expect(find.text('Favorites updated'), findsNothing);
+        flow.container.read(checks.notifier).state = {};
+        await _clearFeedback(tester);
+        expect(flow.removes, [101]);
+        expect(flow.adds, isEmpty);
+      },
+    );
+    testWidgets(
+      'Queued favorite rechecks the second post after dismissal (${check.name})',
+      (tester) async {
+        final first = Completer<AddFavoriteStatus>();
+        final flow = await _MenuFlow.mount(
+          tester,
+          add: (id) => id == 101
+              ? first.future
+              : Future.value(AddFavoriteStatus.success),
+          accessBound: true,
+        );
+        final auth = flow.profile.auth;
+        final favorites = flow.container.read(favoritesProvider(auth).notifier);
+        favorites.observeFavorites({
+          101: false,
+          102: false,
+        }, favorites.beginRead());
+        final checks = favoriteListChecksProvider(auth);
+        final listener = flow.container.listen(checks, (_, _) {});
+        addTearDown(listener.close);
+        await flow.open(tester);
+        await tester.tap(find.text('Favorite'));
+        await flow.harness.settle(tester);
+        expect(find.byType(PostContextMenuActions), findsNothing);
+        expect(flow.adds, [101]);
+
+        flow.container.read(checks.notifier).state = {
+          Object(): {102: check},
+        };
+        first.complete(AddFavoriteStatus.success);
+        await flow.harness.settle(tester);
+        expect(flow.adds, [101]);
+        expect(
+          flow.container.read(favoriteStatusProvider((auth, 101))),
+          isTrue,
+        );
+        expect(
+          flow.container.read(favoriteStatusProvider((auth, 102))),
+          isFalse,
+        );
+        expect(find.text('Favorites updated'), findsNothing);
+        expect(
+          find.text(message),
+          findsOneWidget,
+        );
+        final logs = flow.container
+            .read(appLoggerProvider)
+            .logs
+            .where((entry) => entry.serviceName == 'Favorites');
+        expect(
+          logs.single.safeMessage,
+          'Bulk add stopped after 1 of 2: verification ${check.name}. Retry unfinished posts.',
+        );
+        expect(logs.single.sensitiveMessage, isNull);
+        await _clearFeedback(tester);
+
+        flow.container.read(checks.notifier).state = {};
+        await flow.open(tester);
+        await tester.tap(find.text('Favorite'));
+        await flow.harness.pumpUntilFound(
+          tester,
+          find.text('Favorites updated'),
+        );
+        expect(flow.adds, [101, 102]);
+        await _clearFeedback(tester);
+      },
+    );
+  }
+
   testWidgets(
     'bulk selection checks unknown favorites together and waits for the result',
     (
@@ -205,7 +408,7 @@ void main() {
 
 void _expectNoFeedback(WidgetTester tester) {
   expect(find.text('Favorites updated'), findsNothing);
-  expect(find.text('Failed to update favorites'), findsNothing);
+  expect(find.text('Failed to update favorites. Try again.'), findsNothing);
   expect(
     find.text('Could not complete the post action. Try again.'),
     findsNothing,
@@ -242,6 +445,8 @@ class _MenuFlow {
   static Future<_MenuFlow> mount(
     WidgetTester tester, {
     required Future<AddFavoriteStatus> Function(int) add,
+    Future<bool> Function(int)? remove,
+    Completer<void>? removalGate,
     List<int> postIds = const [101, 102],
     Future<List<int>?> Function(List<int>)? lookup,
     bool accessBound = false,
@@ -283,6 +488,8 @@ class _MenuFlow {
             },
             remove: (id) async {
               removes.add(id);
+              if (id == 101) await removalGate?.future;
+              if (remove != null) return remove(id);
               return true;
             },
           ),
@@ -320,24 +527,25 @@ class _MenuFlow {
                 children: [
                   if (postIds.length == 1)
                     DefaultQuickFavoriteButton(post: posts.single),
-                  KurumiContextMenu(
-                    controller: menu,
-                    menuItemsBuilder: (_) => [
-                      Consumer(
-                        builder: (context, ref, _) => PostContextMenuActions(
-                          snapshot: PostActionSnapshot.watch(ref, posts),
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final snapshot = PostActionSnapshot.watch(ref, posts);
+                      return KurumiContextMenu(
+                        controller: menu,
+                        menuItemsBuilder: (_) => [
+                          PostContextMenuActions(snapshot: snapshot),
+                        ],
+                        child: Builder(
+                          builder: (context) => TextButton(
+                            onPressed: () => menu.showAt(
+                              (context.findRenderObject()! as RenderBox)
+                                  .localToGlobal(Offset.zero),
+                            ),
+                            child: const Text('Open post actions'),
+                          ),
                         ),
-                      ),
-                    ],
-                    child: Builder(
-                      builder: (context) => TextButton(
-                        onPressed: () => menu.showAt(
-                          (context.findRenderObject()! as RenderBox)
-                              .localToGlobal(Offset.zero),
-                        ),
-                        child: const Text('Open post actions'),
-                      ),
-                    ),
+                      );
+                    },
                   ),
                 ],
               ),

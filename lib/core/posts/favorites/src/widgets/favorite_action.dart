@@ -5,8 +5,46 @@ import 'package:kurumi/material.dart';
 
 import '../../../../errors/types.dart';
 import '../../../../http/client/coordination.dart';
+import '../../../../navigation/destination_activity.dart';
+import '../../../../navigation/destination_profile_scope.dart';
+import '../providers/favorites_notifier.dart';
 import '../types/favorite_interruption.dart';
 import '../types/types.dart';
+
+bool favoriteDestinationActive(BuildContext context) =>
+    context.mounted &&
+    (context.getInheritedWidgetOfExactType<DestinationScope>()?.active ?? true);
+
+extension FavoriteVerificationLabel on FavoriteVerification {
+  String label(BuildContext context) => switch (this) {
+    FavoriteVerification.checking => context.t.favorites.checking,
+    FavoriteVerification.failed => context.t.favorites.verification_failed,
+  };
+}
+
+/// A check is a separate user intent. It never continues into a toggle.
+Future<void> checkFavoriteStatus(
+  FavoritesNotifier notifier,
+  int postId,
+  bool Function() current,
+) async {
+  if (!current() || notifier.pendingLookup(postId) != null) return;
+  await runWithApiRequestContext(
+    ApiRequestContext(
+      requestClass: ApiRequestClass.userInitiated,
+      canStart: current,
+      allowCooldownRetry: false,
+    ),
+    () => notifier.checkFavorites(
+      [postId],
+      canApply: current,
+      retryWhile: current,
+    ),
+  );
+  if (current() && !notifier.hasStatus(postId)) {
+    throw FavoriteActionFailure.statusUnavailable;
+  }
+}
 
 /// A handled failure or interruption returns null. A completed cleanup
 /// interruption still returns the acknowledged action's value.
@@ -16,9 +54,10 @@ Future<({T value, bool cleanupInterrupted})?> runFavoriteAction<T>(
   bool Function()? isCurrent,
 }) async {
   final feedbackContext = Scaffold.maybeOf(context)?.context ?? context;
-  final ownerRoute = ModalRoute.of(context);
+  final foreground = NavigationActivity.captureForeground(context);
+  final active = DestinationScope.captureActivity(context);
   bool canShowFeedback() =>
-      (ownerRoute?.isActive ?? true) && (isCurrent?.call() ?? true);
+      (active?.call() ?? true) && foreground() && (isCurrent?.call() ?? true);
   FavoriteCompletedWithInterruption? cleanup;
   try {
     final value = await collectFavoriteInterruptions(
@@ -56,11 +95,19 @@ void showFavoriteActionFailure(
   final update = context.t.favorites.update;
   final message = switch (failure) {
     FavoriteActionFailure.unconfirmed => update.failure,
+    FavoriteActionFailure.statusUnavailable =>
+      context.t.favorites.status_failed,
     FavoriteActionFailure.websiteLoginRequired => update.website_login_required,
     FavoriteActionFailure.websiteSessionRejected =>
       update.website_session_rejected(action: context.t.auth.relogin),
   };
-  Kurumi.showErrorToast(context, message, duration: KurumiDurations.shortToast);
+  Kurumi.showErrorToast(
+    context,
+    message,
+    duration: failure == FavoriteActionFailure.unconfirmed
+        ? KurumiDurations.longToast
+        : KurumiDurations.shortToast,
+  );
 }
 
 bool _showInterruption(BuildContext context, DioException error) {

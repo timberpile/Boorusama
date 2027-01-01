@@ -10,6 +10,7 @@ import 'moebooru_builder.dart';
 import 'moebooru_repository.dart';
 
 BooruComponents createMoebooru() => BooruComponents(
+  favorites: _favoritesRegistration,
   parser: MoebooruParser(),
   createBuilder: MoebooruBuilder.new,
   createRepository: (ref) => MoebooruRepository(ref: ref),
@@ -31,7 +32,6 @@ typedef MoebooruSite = ({
   String? postRequestUrl,
   String salt,
   String? version,
-  bool? favoriteSupport,
   NetworkProtocol? overrideProtocol,
 });
 
@@ -53,8 +53,7 @@ final class Moebooru extends Booru {
       _sites.firstWhereOrNull((e) => url.contains(e.url))?.postRequestUrl;
 
   bool supportsFavorite(String url) =>
-      _sites.firstWhereOrNull((e) => url.contains(e.url))?.favoriteSupport ??
-      false;
+      _favoritesRegistration.forUrl(url).actions.adapter != null;
 
   @override
   NetworkProtocol? getSiteProtocol(String url) =>
@@ -73,7 +72,6 @@ class MoebooruParser extends BooruParser {
       final salt = siteConfig.metadata['salt'] as String;
       final version = siteConfig.metadata['version'] as String?;
       final postRequestUrl = siteConfig.metadata['post-request-url'] as String?;
-      final favoriteSupport = siteConfig.metadata['favorite-support'] as bool?;
       final overrideProtocol = siteConfig.metadata['protocol'];
 
       sites.add(
@@ -82,7 +80,6 @@ class MoebooruParser extends BooruParser {
           salt: salt,
           postRequestUrl: postRequestUrl,
           version: version,
-          favoriteSupport: favoriteSupport,
           overrideProtocol: overrideProtocol != null
               ? parseProtocol(overrideProtocol)
               : null,
@@ -96,3 +93,29 @@ class MoebooruParser extends BooruParser {
     );
   }
 }
+
+final _favorites = BooruFavoritesCapability.additivePosts(
+  adapter: FavoritesSyncAdapter.moebooruPosts,
+  completenessReason:
+      'Vote search does not prove exhaustion of authenticated Favorites.',
+  actionAdapter: FavoritesActionAdapter.engine,
+);
+
+final _favoritesRegistration = BooruFavoritesRegistration(
+  engine: _favorites,
+  sites: {
+    for (final site in BooruYamlConfigs.moebooru.sites)
+      if (site.metadata['favorite-support'] case final bool supported)
+        Uri.parse(site.url).host: supported
+            ? _favorites
+            : BooruFavoritesCapability.unsupported(
+                'The site catalog explicitly disables Favorites.',
+              ),
+    if (BooruYamlConfigs.moebooru.sites.any(
+      (site) =>
+          site.metadata['post-request-url'] == 'https://www.sakugabooru.com/' &&
+          site.metadata['favorite-support'] == true,
+    ))
+      'www.sakugabooru.com': _favorites,
+  },
+);

@@ -38,6 +38,38 @@ final favoriteStatusProvider = Provider.autoDispose
       },
     );
 
+enum FavoriteVerification { checking, failed }
+
+/// Unresolved rows belong to a mounted list, never to the durable favorite
+/// cache. Separate owners allow two retained lists to clean up independently.
+final favoriteListChecksProvider = StateProvider.autoDispose
+    .family<Map<Object, Map<int, FavoriteVerification>>, BooruConfigAuth>(
+      (_, _) => const {},
+    );
+
+final favoriteVerificationProvider = Provider.autoDispose
+    .family<FavoriteVerification?, (BooruConfigAuth, int)>((ref, params) {
+      final (auth, id) = params;
+      final checks = ref.watch(favoriteListChecksProvider(auth));
+      for (final list in checks.values) {
+        if (list[id] case final check?) return check;
+      }
+      return null;
+    });
+
+/// Read-only eligibility for callbacks that can outlive a menu or selection.
+/// Unlike the selection loader, this never dispatches a lookup.
+final favoriteWriteBlockProvider = Provider.autoDispose
+    .family<FavoriteVerification?, (BooruConfigAuth, int)>((ref, params) {
+      final check = ref.watch(favoriteVerificationProvider(params));
+      if (check != null) return check;
+      if (ref.watch(favoriteRepoProvider(params.$1)).requiresKnownStatus &&
+          ref.watch(favoriteStatusProvider(params)) == null) {
+        return FavoriteVerification.failed;
+      }
+      return null;
+    });
+
 final _favoriteStatusLoaderProvider = FutureProvider.autoDispose
     .family<void, (BooruConfigAuth, IList<int>)>(
       (ref, params) {
@@ -64,6 +96,10 @@ final favoriteSelectionStatusProvider = Provider.autoDispose
     .family<({bool allFavorited, bool pending}), (BooruConfigAuth, IList<int>)>(
       (ref, params) {
         final (auth, ids) = params;
+        final checks = ref.watch(favoriteListChecksProvider(auth));
+        if (checks.values.any((list) => ids.any(list.containsKey))) {
+          return (allFavorited: false, pending: true);
+        }
         final cache = ref.watch(favoritesProvider(auth));
         final missing = <int>[];
         var allFavorited = ids.isNotEmpty;
@@ -80,7 +116,10 @@ final favoriteSelectionStatusProvider = Provider.autoDispose
                 .isLoading;
         return (
           allFavorited: allFavorited,
-          pending: pending,
+          pending:
+              pending ||
+              (missing.isNotEmpty &&
+                  ref.watch(favoriteRepoProvider(auth)).requiresKnownStatus),
         );
       },
     );
@@ -175,6 +214,8 @@ class FavoritesNotifier
   var _readSequence = 0;
 
   FavoriteRepository get repo => ref.read(favoriteRepoProvider(arg));
+
+  bool hasStatus(int postId) => state.containsKey(postId);
 
   /// Observe a batch without admitting a stale result or starting a tile read.
   Future<void>? pendingLookup(int postId) => _pendingLookups[postId]?.done;

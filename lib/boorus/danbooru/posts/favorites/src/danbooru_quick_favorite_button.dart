@@ -37,17 +37,14 @@ class DanbooruQuickFavoriteButton extends ConsumerWidget {
     final status = ref.watch(favoriteStatusProvider((config, post.id)));
     // A verified value mounts a fresh heart. Receiving an existing favorite
     // must not replay the animation for a user's successful tap.
-    if (status == null) {
+    if (status == null &&
+        ref.watch(favoriteVerificationProvider((config, post.id))) == null) {
       return _UnknownFavorite(
         key: ValueKey((config.computeHash(), ref.watchConfig.id, post.id)),
         postId: post.id,
       );
     }
-    return Semantics(
-      // Kurumi exposes the confirmed toggled state, even during a mutation.
-      label: context.t.post.action.favorite,
-      child: DefaultQuickFavoriteButton(post: post),
-    );
+    return DefaultQuickFavoriteButton(post: post);
   }
 }
 

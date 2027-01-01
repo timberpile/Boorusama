@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:booru_clients/nhentai.dart';
 import 'package:boorusama/boorus/nhentai/favorites/account.dart';
+import 'package:boorusama/boorus/nhentai/favorites/cache.dart';
 import 'package:boorusama/boorus/nhentai/favorites/control.dart';
 import 'package:boorusama/core/cache/providers.dart';
 import 'package:boorusama/core/configs/config/types.dart';
@@ -10,6 +12,7 @@ import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/content/content_access_provider.dart';
 import 'package:boorusama/core/content/types.dart';
 import 'package:boorusama/core/haptics/types.dart';
+import 'package:boorusama/core/http/client/coordination.dart';
 import 'package:boorusama/core/posts/favorites/widgets.dart';
 import 'package:boorusama/core/posts/pools/pool_grid_item.dart';
 import 'package:boorusama/core/settings/providers.dart';
@@ -29,6 +32,60 @@ Finder _tooltip(String text) => find.byWidgetPredicate(
 );
 
 void main() {
+  test('canceling a queued removal keeps confirmed Gallery favorites without a lookup', () async {
+    final access = galleryAccess();
+    final coordinator = ApiRequestCoordinator(
+      policy: (_) => const ApiQuotaPolicy(maxInFlight: 1),
+    );
+    addTearDown(coordinator.dispose);
+    final transport = _OfflineTransport();
+    final dio = Dio()..httpClientAdapter = transport;
+    coordinateApiDio(dio, coordinator);
+    addTearDown(() => dio.close(force: true));
+    final store = MemoryPersistentCacheStore();
+    final container = ProviderContainer(
+      overrides: [
+        persistentCacheStoreProvider.overrideWithValue(store),
+        nhentaiAccountClientProvider(access.key).overrideWithValue(
+          NhentaiAccountClient(dio: dio),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final provider = nhentaiFavoriteCacheProvider(nhentaiFavoriteOwner(access));
+    final cache = container.read(provider.notifier);
+    await cache.observeFavorites([102], cache.beginRead());
+    await cache.observeFavorites([101], cache.beginRead());
+
+    final key = ApiQuotaKey.fromUri(NhentaiClient.site);
+    final permit = await coordinator.acquire(key);
+    final queued = coordinator.watch(key).firstWhere((s) => s.queued == 1);
+    final cancel = CancelToken();
+    final write = container.read(nhentaiFavoriteWriterProvider(access.key))!;
+    final removal = write(
+      cache,
+      101,
+      false,
+      canStart: () => true,
+      cancellation: cancel,
+    );
+    await queued;
+    expect(container.read(provider).pending, {101});
+    cancel.cancel();
+    permit.release();
+    expect(await removal, isFalse);
+    expect(container.read(provider).pending, isEmpty);
+    expect(container.read(provider).ids, {102, 101});
+    final reopened = ProviderContainer(
+      overrides: [
+        persistentCacheStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(reopened.dispose);
+    expect(reopened.read(provider).ids, {102, 101});
+    expect(transport.requests, isEmpty);
+  });
+
   testWidgets('the favorite control contributes no action without a key', (
     tester,
   ) async {
@@ -222,6 +279,28 @@ void main() {
       ('DELETE', '/api/v2/galleries/101/favorite'),
     ]);
   });
+}
+
+class _OfflineTransport implements HttpClientAdapter {
+  final requests = <String>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) {
+    requests.add(options.method);
+    return Future.error(
+      DioException(
+        requestOptions: options,
+        type: DioExceptionType.connectionError,
+      ),
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _Profiles extends BooruConfigNotifier {

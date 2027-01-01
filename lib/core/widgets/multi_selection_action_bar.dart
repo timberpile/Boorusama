@@ -13,11 +13,13 @@ class MultiSelectionActionBar extends ConsumerWidget {
   const MultiSelectionActionBar({
     required this.children,
     this.height,
+    this.maxVisibleButtons = 5,
     super.key,
   });
 
   final List<Widget> children;
   final double? height;
+  final int maxVisibleButtons;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -33,10 +35,20 @@ class MultiSelectionActionBar extends ConsumerWidget {
                 (button) => button is! MultiSelectButton || !button.menuOnly,
               )
               .length;
-          // Size for all inline actions, reserving overflow within the five slots.
-          final slots = math.max<double>(
+          // Required actions and overflow must stay reachable even with large labels.
+          final requiredCount = children
+              .where(
+                (button) =>
+                    button is MultiSelectPopupButton ||
+                    (button is MultiSelectButton && button.primary),
+              )
+              .length;
+          final limit = math
+              .max(maxVisibleButtons, requiredCount + 1)
+              .clamp(1, 5);
+          final slots = math.max(
             1,
-            math.min(5, inline + (children.length > inline ? 1 : 0)),
+            math.min(limit, inline + (children.length > inline ? 1 : 0)),
           );
           final width = constraints.hasBoundedWidth
               ? math.min<double>(
@@ -45,7 +57,7 @@ class MultiSelectionActionBar extends ConsumerWidget {
                 )
               : 86.0;
           return AdaptiveButtonRow.menu(
-            maxVisibleButtons: 5,
+            maxVisibleButtons: limit,
             padding: EdgeInsets.zero,
             reduceAnimation: reduceAnimation,
             buttons: children

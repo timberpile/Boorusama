@@ -157,26 +157,24 @@ void main() {
                 dimension: 160,
                 child: ListenableBuilder(
                   listenable: selection,
-                  builder: (context, _) => BooruLocalization(
-                    child: BookmarkSeenIndicator(
-                      unseen: true,
-                      selecting: selection.isActive,
-                      child: PostGridItem(
-                        post: TestPost(id: 42, width: 25),
-                        index: 0,
-                        useHero: false,
-                        multiSelectEnabled: selection.isActive,
-                        config: _config.auth,
-                        additions: PostGridItemAdditions.empty,
-                        quickActionButton: const SizedBox.shrink(),
-                        onTap: (_) => taps++,
-                        imageBuilder: (_) => RawImage(
-                          key: const ValueKey('portrait-image'),
-                          width: 160,
-                          height: 160,
-                          image: portrait,
-                          fit: BoxFit.contain,
-                        ),
+                  builder: (context, _) => BookmarkSeenIndicator(
+                    unseen: true,
+                    selecting: selection.isActive,
+                    child: PostGridItem(
+                      post: TestPost(id: 42, width: 25),
+                      index: 0,
+                      useHero: false,
+                      multiSelectEnabled: selection.isActive,
+                      config: _config.auth,
+                      additions: PostGridItemAdditions.empty,
+                      quickActionButton: const SizedBox.shrink(),
+                      onTap: (_) => taps++,
+                      imageBuilder: (_) => RawImage(
+                        key: const ValueKey('portrait-image'),
+                        width: 160,
+                        height: 160,
+                        image: portrait,
+                        fit: BoxFit.contain,
                       ),
                     ),
                   ),
@@ -1059,7 +1057,7 @@ void main() {
                   deviceInfoProvider.overrideWithValue(DeviceInfo.empty()),
                 ],
                 child: entry != null
-                    ? BooruLocalization(child: GroupMediaTimeline(entry: entry))
+                    ? GroupMediaTimeline(entry: entry)
                     : Center(
                         child: SizedBox.square(
                           dimension: 160,
@@ -1656,7 +1654,7 @@ class _TestApp extends StatelessWidget {
           ).withBoorusamaColors(),
           builder: (context, child) => KurumiTheme(
             data: KurumiThemeData.fromMaterial(Theme.of(context)),
-            child: child!,
+            child: BooruLocalization(child: child!),
           ),
           home: Scaffold(
             body: Builder(

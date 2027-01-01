@@ -12,6 +12,8 @@ import 'package:boorusama/boorus/danbooru/posts/details/providers.dart';
 import 'package:boorusama/boorus/danbooru/posts/details/widgets.dart';
 import 'package:boorusama/boorus/danbooru/posts/favorites/src/data/providers.dart';
 import 'package:boorusama/boorus/danbooru/posts/votes/providers.dart';
+import 'package:boorusama/boorus/danbooru/users/user/providers.dart';
+import 'package:boorusama/boorus/danbooru/users/user/types.dart';
 import 'package:boorusama/core/bookmarks/server_favorites.dart';
 import 'package:boorusama/core/bookmarks/src/data/bookmark_convert.dart';
 import 'package:boorusama/core/bookmarks/src/providers/bookmark_provider.dart';
@@ -105,6 +107,14 @@ void main() {
                       baseUrl: profile.url,
                       dio: Dio(BaseOptions(baseUrl: profile.url))
                         ..httpClientAdapter = server,
+                    ),
+                  ),
+                  danbooruCurrentUserProvider(profile.auth).overrideWith(
+                    (_) => UserSelf(
+                      id: 7,
+                      name: profile.login!,
+                      level: UserLevel.member,
+                      blacklistedTags: const {},
                     ),
                   ),
                   favoriteRepoProvider(profile.auth).overrideWith(
@@ -271,6 +281,26 @@ void main() {
             scoped.read(serverFavoriteFetchProvider.notifier),
             same(container.read(serverFavoriteFetchProvider.notifier)),
           );
+          // A check resolves membership without projecting a local Bookmark.
+          expect(tester.widget<FavoritePostButton>(favorite).isFaved, isNull);
+          expect(server.requests, isEmpty);
+          await tester.runAsync(() async {
+            await tester.tap(favorite);
+            await container
+                .read(favoritesProvider(h.profile.auth).notifier)
+                .pendingLookup(1);
+          });
+          await tester.pumpAndSettle();
+          expect(server.requests, ['GET /favorites.json']);
+          expect(tester.widget<FavoritePostButton>(favorite).isFaved, isFalse);
+          expect(server.postStarted.isCompleted, isFalse);
+          expect(
+            container
+                .read(bookmarkProvider)
+                .requireValue
+                .storedBookmarkForPost(post),
+            isNull,
+          );
           final initialViewer = tester.state(
             find.byType(PostDetailsPageScaffold<Post>),
           );
@@ -372,12 +402,13 @@ void main() {
 
 // Keep actual viewer scopes, controls, and gesture handlers; omit unrelated
 // metadata services while preserving a scrollable expanded detail body.
+final _registered = createDanbooru().createBuilder().postDetailsUIBuilder;
 final _toolbar = PostDetailsUIBuilder(
   preview: {
-    DetailsPart.toolbar: (_) => const DanbooruInheritedPostActionToolbar(),
+    DetailsPart.toolbar: _registered.preview[DetailsPart.toolbar]!,
   },
   full: {
-    DetailsPart.toolbar: (_) => const DanbooruInheritedPostActionToolbar(),
+    DetailsPart.toolbar: _registered.full[DetailsPart.toolbar]!,
     DetailsPart.tags: (_) =>
         const SliverToBoxAdapter(child: SizedBox(height: 600)),
   },
@@ -422,6 +453,17 @@ class _Server implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add('${options.method} ${options.path}');
+    if (options.method == 'GET' && options.path == '/favorites.json') {
+      expect(options.queryParameters['search[user_id]'], 7);
+      expect(options.queryParameters['search[post_id]'], '1');
+      return ResponseBody.fromString(
+        '[]',
+        200,
+        headers: {
+          'content-type': ['application/json'],
+        },
+      );
+    }
     if (options.method == 'POST' && options.path == '/favorites.json') {
       postStarted.complete();
       await releasePost.future;

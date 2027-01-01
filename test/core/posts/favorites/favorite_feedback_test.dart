@@ -1,5 +1,10 @@
 import 'dart:async';
 
+import 'package:boorusama/boorus/gelbooru/client_provider.dart';
+import 'package:boorusama/boorus/gelbooru/favorites/providers.dart';
+import 'package:boorusama/core/posts/details_parts/src/toolbars/viewer_toolbar_profile_actions.dart';
+import 'package:boorusama/core/debug/src/logging/app_logger.dart';
+import 'package:boorusama/foundation/loggers/providers.dart';
 import 'package:boorusama/core/boorus/booru/types.dart';
 import 'package:boorusama/core/boorus/engine/providers.dart';
 import 'package:boorusama/core/boorus/engine/types.dart';
@@ -12,6 +17,9 @@ import 'package:boorusama/core/configs/config/providers.dart';
 import 'package:boorusama/core/configs/config/types.dart';
 import 'package:boorusama/core/configs/manage/providers.dart';
 import 'package:boorusama/core/haptics/types.dart';
+import 'package:boorusama/core/navigation/destination_id.dart';
+import 'package:boorusama/core/navigation/destination_activity.dart';
+import 'package:boorusama/core/navigation/destination_profile_scope.dart';
 import 'package:boorusama/core/posts/favorites/providers.dart';
 import 'package:boorusama/core/posts/favorites/src/data/providers.dart';
 import 'package:boorusama/core/posts/favorites/types.dart';
@@ -28,8 +36,212 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:oktoast/oktoast.dart';
 
 import '../../../support/fakes/test_post.dart';
+import '../../../support/gelbooru_pagination_backend.dart';
 
 void main() {
+  for (final (leave, covered) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
+    testWidgets(
+      'Retained favorite popup uses the active owner after dismissal '
+      '(switch: $leave, covered: $covered)',
+      (tester) async {
+        final active = ValueNotifier(true);
+        final visible = ValueNotifier(true);
+        final foreground = ValueNotifier(true);
+        addTearDown(foreground.dispose);
+        addTearDown(active.dispose);
+        addTearDown(visible.dispose);
+        final reply = Completer<AddFavoriteStatus>();
+        var writes = 0;
+        final container = await _mount(
+          tester,
+          _repo(
+            add: (_) {
+              writes++;
+              return reply.future;
+            },
+          ),
+          body: ValueListenableBuilder<bool>(
+            valueListenable: active,
+            builder: (_, selected, child) => DestinationScope(
+              id: DestinationId.favorites(_profile.id),
+              active: selected,
+              child: child!,
+            ),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: foreground,
+              builder: (_, current, child) =>
+                  NavigationActivity(active: current, child: child!),
+              child: Builder(
+                builder: (owner) => ValueListenableBuilder<bool>(
+                  valueListenable: visible,
+                  builder: (_, open, _) => open
+                      ? FavoriteContextMenuTile(
+                          post: TestPost(id: 7),
+                          popup: true,
+                          feedbackContext: owner,
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Favorite'));
+        await tester.pump();
+        expect(writes, 1);
+        visible.value = false;
+        await tester.pumpAndSettle();
+        expect(find.byType(FavoriteContextMenuTile), findsNothing);
+        active.value = !leave;
+        foreground.value = !covered;
+        await tester.pump();
+        reply.complete(AddFavoriteStatus.failure);
+        await tester.pumpAndSettle();
+        expect(
+          container.read(favoriteStatusProvider((_profile.auth, 7))),
+          isNull,
+        );
+        expect(
+          find.text('Failed to update favorites. Try again.'),
+          leave || covered ? findsNothing : findsOneWidget,
+        );
+        await tester.pump(KurumiDurations.longToast);
+      },
+    );
+  }
+
+  testWidgets('Retained favorite controls ignore queued inactive taps', (
+    tester,
+  ) async {
+    final active = ValueNotifier(true);
+    addTearDown(active.dispose);
+    final writes = <int>[];
+    await _mount(
+      tester,
+      _repo(
+        add: (id) async {
+          writes.add(id);
+          return AddFavoriteStatus.failure;
+        },
+      ),
+      body: ValueListenableBuilder<bool>(
+        valueListenable: active,
+        builder: (_, selected, child) => DestinationScope(
+          id: DestinationId.favorites(_profile.id),
+          active: selected,
+          child: child!,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DefaultQuickFavoriteButton(post: TestPost(id: 7)),
+            Consumer(
+              builder: (_, ref, _) =>
+                  FavoritePostButton.forPost(ref, 8, isAuthorized: true),
+            ),
+            FavoriteContextMenuTile(post: TestPost(id: 9), popup: true),
+            Consumer(
+              builder: (_, ref, _) => TextButton(
+                onPressed: () => ref.toggleFavorite(10),
+                child: const Text('Toggle'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    final viewer = find.byType(FavoritePostButton);
+    final press = tester
+        .widget<FavoritePostButton>(viewer)
+        .action(tester.element(viewer))!;
+    final tap = tester
+        .widget<KurumiLikeButton>(find.byType(KurumiLikeButton))
+        .onTap!;
+    final popup = tester
+        .widget<KurumiPopupMenuItem>(find.byType(KurumiPopupMenuItem))
+        .onTap!;
+    final gesture = tester
+        .widget<TextButton>(find.byType(TextButton))
+        .onPressed!;
+    active.value = false;
+    await tester.pump();
+    press();
+    popup();
+    gesture();
+    await tap(false);
+    await tester.pumpAndSettle();
+    expect(writes, isEmpty);
+    expect(find.text('Failed to update favorites. Try again.'), findsNothing);
+  });
+
+  testWidgets(
+    'Unverified list rows block stale menu, quick, Viewer and gesture commands',
+    (tester) async {
+      final post = TestPost(id: 7);
+      var writes = 0;
+      var lookups = 0;
+      final container = await _mount(
+        tester,
+        _repo(
+          add: (_) {
+            writes++;
+            return Future.value(AddFavoriteStatus.success);
+          },
+          filter: (_) {
+            lookups++;
+            return Future.value([]);
+          },
+        ),
+        body: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DefaultQuickFavoriteButton(post: post),
+            Consumer(
+              builder: (_, ref, _) =>
+                  FavoritePostButton.forPost(ref, 7, isAuthorized: true),
+            ),
+            Consumer(
+              builder: (_, ref, _) => TextButton(
+                onPressed: () => ref.toggleFavorite(7),
+                child: const Text('Toggle'),
+              ),
+            ),
+          ],
+        ),
+      );
+      final quick = find.byType(QuickFavoriteButton);
+      final viewer = find.byType(FavoritePostButton);
+      final oldViewer = tester
+          .widget<FavoritePostButton>(viewer)
+          .action(tester.element(viewer))!;
+      final oldQuick = tester.widget<QuickFavoriteButton>(quick);
+      final auth = _profile.auth;
+      final checks = container.read(favoriteListChecksProvider(auth).notifier);
+      final owner = Object();
+      checks.state = {
+        owner: {7: FavoriteVerification.failed},
+      };
+      oldViewer();
+      expect(oldQuick.isCurrent!(), isFalse);
+      await tester.pump();
+      expect(tester.widget<QuickFavoriteButton>(quick).enabled, isFalse);
+      expect(tester.widget<FavoritePostButton>(viewer).enabled, isFalse);
+      expect(container.read(favoriteLookupPendingProvider((auth, 7))), isTrue);
+      await tester.tap(find.text('Toggle'));
+      await tester.pumpAndSettle();
+      expect(find.text('Couldn’t verify favorites'), findsOneWidget);
+      expect(writes, 0);
+      expect(lookups, 0);
+      checks.state = {};
+      await tester.pump();
+      expect(tester.widget<QuickFavoriteButton>(quick).enabled, isTrue);
+      await tester.pump(const Duration(seconds: 4));
+    },
+  );
   for (final supported in [false, true]) {
     testWidgets(
       'unknown status leaves Add usable (lookup supported: $supported)',
@@ -179,17 +391,84 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(_heartFill(tester), 1);
-      expect(find.text('Failed to update favorites'), findsOneWidget);
-      await tester.pump(KurumiDurations.shortToast);
+      expect(
+        find.text('Failed to update favorites. Try again.'),
+        findsOneWidget,
+      );
+      await tester.pump(KurumiDurations.longToast);
 
       await tester.tap(find.text('Toggle'));
       await tester.pumpAndSettle();
       expect(removals, 2);
       expect(adds, 0);
-      await tester.pump(KurumiDurations.shortToast);
+      await tester.pump(KurumiDurations.longToast);
     },
   );
 
+  for (final outcome in ['accepted', 'rejected', 'typed', 'unexpected']) {
+    for (final covered in [false, true]) {
+      testWidgets('Gesture $outcome settles once (covered $covered)', (
+        tester,
+      ) async {
+        final gate = Completer<void>();
+        var calls = 0;
+        final repo = _repo(
+          add: (_) async {
+            calls++;
+            await gate.future;
+            return switch (outcome) {
+              'accepted' => AddFavoriteStatus.success,
+              'rejected' => AddFavoriteStatus.failure,
+              'typed' => throw FavoriteActionFailure.unconfirmed,
+              _ => throw StateError('private detail'),
+            };
+          },
+        );
+        final container = await _mount(tester, repo, quick: false);
+        final nav = Navigator.of(tester.element(find.text('Toggle')));
+        await tester.tap(find.text('Toggle'));
+        await tester.pumpAndSettle();
+        expect(calls, 1);
+        expect(container.read(favoriteProvider((_profile.auth, 7))), isTrue);
+        if (covered) {
+          nav.push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('Cover')),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Cover'), findsOneWidget);
+        }
+        gate.complete();
+        await tester.pumpAndSettle();
+        final success = outcome == 'accepted';
+        expect(container.read(favoriteProvider((_profile.auth, 7))), success);
+        final added = find.text('Added to favorites');
+        final failed = find.text('Failed to update favorites. Try again.');
+        expect(added, !covered && success ? findsOneWidget : findsNothing);
+        expect(failed, !covered && !success ? findsOneWidget : findsNothing);
+        if (covered) {
+          nav.pop();
+          await tester.pumpAndSettle();
+          expect(added, findsNothing);
+          expect(failed, findsNothing);
+        }
+        expect(calls, 1);
+        final logs = (container.read(loggerProvider) as AppLogger).logs.where(
+          (e) => e.serviceName == 'Favorites',
+        );
+        expect(logs, hasLength(success ? 0 : 1));
+        if (!success) {
+          expect(
+            logs.single.safeMessage,
+            'Favorite update not confirmed. Retry the action.',
+          );
+          expect(logs.single.sensitiveMessage, isNull);
+        }
+        await tester.pump(KurumiDurations.longToast);
+      });
+    }
+  }
   for (final status in AddFavoriteStatus.values) {
     testWidgets('gesture feedback follows ${status.name}', (tester) async {
       final repo = _repo(add: (_) async => status);
@@ -202,17 +481,80 @@ void main() {
         status.confirmed ? findsOneWidget : findsNothing,
       );
       expect(
-        find.text('Failed to update favorites'),
+        find.text('Failed to update favorites. Try again.'),
         status.confirmed ? findsNothing : findsOneWidget,
       );
       expect(
         container.read(favoriteProvider((_profile.auth, 7))),
         status.confirmed,
       );
-      await tester.pump(KurumiDurations.shortToast);
+      await tester.pump(KurumiDurations.longToast);
     });
   }
 
+  testWidgets(
+    'Gelbooru API-only gesture and Viewer explain browser login without a write',
+    (tester) async {
+      final backend = GelbooruPaginationBackend();
+      addTearDown(() => backend.dio.close(force: true));
+      final engine = ProviderContainer(
+        overrides: [gelbooruDioProvider.overrideWith((_, _) => backend.dio)],
+      );
+      addTearDown(engine.dispose);
+      final guest = BooruConfig.defaultConfig(
+        booruType: BooruType.gelbooru,
+        url: 'https://gelbooru.example/',
+        customDownloadFileNameFormat: null,
+      );
+      final api = BooruConfig.fromJson({
+        ...guest.toJson(),
+        'id': _apiOnly.id,
+        'login': '42',
+        'apiKey': 'fixture',
+      });
+      final session = BooruConfig.fromJson({
+        ...api.toJson(),
+        'passHash': 'fixture',
+      });
+      FavoriteRepository repo(BooruConfig config) =>
+          engine.read(gelbooruFavoriteRepoProvider(config.auth));
+      expect(repo(guest).needsWebsiteLogin, isFalse);
+      expect(repo(session).needsWebsiteLogin, isFalse);
+      expect(repo(session).canFavorite(), isTrue);
+      expect(repo(api).canFavorite(), isFalse);
+      final container = await _mount(
+        tester,
+        repo(api),
+        profile: api,
+        body: Consumer(
+          builder: (_, ref, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextButton(
+                onPressed: () => ref.toggleFavorite(7),
+                child: const Text('Toggle'),
+              ),
+              if (ref.watch(standardViewerFavoriteAvailableProvider(api.auth)))
+                FavoritePostButton.forPost(ref, 7, isAuthorized: true),
+            ],
+          ),
+        ),
+      );
+      for (final control in [
+        find.text('Toggle'),
+        find.byType(FavoritePostButton),
+      ]) {
+        await tester.tap(control);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Use Login with Browser'), findsOneWidget);
+        expect(container.read(favoritesProvider(api.auth)), isEmpty);
+        expect(backend.requests, isEmpty);
+        expect((container.read(loggerProvider) as AppLogger).logs, isEmpty);
+        await tester.pump(KurumiDurations.longToast);
+        await tester.pumpAndSettle();
+      }
+    },
+  );
   testWidgets('API-only gesture explains browser login without a mutation', (
     tester,
   ) async {
@@ -286,8 +628,8 @@ void main() {
     expect(_heartFill(tester), 0);
     expect(impacts, 0);
     expect(container.read(favoriteProvider((_profile.auth, 7))), false);
-    expect(find.text('Failed to update favorites'), findsOneWidget);
-    await tester.pump(KurumiDurations.shortToast);
+    expect(find.text('Failed to update favorites. Try again.'), findsOneWidget);
+    await tester.pump(KurumiDurations.longToast);
   });
 
   testWidgets('quick remove holds the heart until the server confirms', (
@@ -309,8 +651,8 @@ void main() {
 
     expect(_heartFill(tester), 1);
     expect(container.read(favoriteProvider((_profile.auth, 7))), true);
-    expect(find.text('Failed to update favorites'), findsOneWidget);
-    await tester.pump(KurumiDurations.shortToast);
+    expect(find.text('Failed to update favorites. Try again.'), findsOneWidget);
+    await tester.pump(KurumiDurations.longToast);
   });
 
   testWidgets('quick add updates the heart only after confirmation', (
@@ -326,7 +668,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(_heartFill(tester), 1);
-    expect(find.text('Failed to update favorites'), findsNothing);
+    expect(find.text('Failed to update favorites. Try again.'), findsNothing);
   });
 
   testWidgets(
@@ -407,6 +749,11 @@ Future<ProviderContainer> _mount(
   final config = StateProvider((ref) => profile ?? _profile);
   final container = ProviderContainer(
     overrides: [
+      loggerProvider.overrideWith((ref) {
+        final logger = AppLogger();
+        ref.onDispose(logger.dispose);
+        return logger;
+      }),
       currentReadOnlyBooruConfigProvider.overrideWith(
         (ref) => ref.watch(config),
       ),

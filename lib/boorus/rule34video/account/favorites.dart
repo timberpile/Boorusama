@@ -15,6 +15,7 @@ import '../../../core/http/client/coordination.dart';
 import '../../../core/navigation/destination_activity.dart';
 import '../../../core/navigation/navigation_profile_picker.dart';
 import '../../../core/posts/favorites/widgets.dart';
+import '../../../core/posts/favorites/src/widgets/native_favorite_selection.dart';
 import '../../../core/posts/post/types.dart';
 import '../posts.dart';
 import '../rule34video_repository.dart';
@@ -24,8 +25,31 @@ import 'automatic_sign_in.dart';
 
 typedef Rule34VideoAccountOwner = ({String profileId, Object generation});
 
-final rule34VideoFavoritesRevisionProvider = StateProvider.autoDispose
-    .family<int, Rule34VideoAccountOwner>((ref, owner) => 0);
+final rule34VideoFavoritesStateProvider = NotifierProvider.autoDispose
+    .family<
+      Rule34VideoFavoritesState,
+      ({int revision, Map<int, bool> confirmed}),
+      Rule34VideoAccountOwner
+    >(Rule34VideoFavoritesState.new);
+
+class Rule34VideoFavoritesState
+    extends
+        AutoDisposeFamilyNotifier<
+          ({int revision, Map<int, bool> confirmed}),
+          Rule34VideoAccountOwner
+        > {
+  @override
+  ({int revision, Map<int, bool> confirmed}) build(
+    Rule34VideoAccountOwner owner,
+  ) => (revision: 0, confirmed: const {});
+
+  void confirm(int id, bool favorited, {required bool refreshList}) {
+    state = (
+      revision: state.revision + (refreshList ? 1 : 0),
+      confirmed: Map.unmodifiable({...state.confirmed, id: favorited}),
+    );
+  }
+}
 
 class Rule34VideoFavoritesPage extends ConsumerStatefulWidget {
   const Rule34VideoFavoritesPage({super.key});
@@ -112,15 +136,22 @@ class _Rule34VideoFavoritesPageState
       );
     }
     final owner = (profileId: profile.id, generation: signedIn!.generation);
-    final revision = ref.watch(rule34VideoFavoritesRevisionProvider(owner));
-    if (_active || owner != _gridOwner) {
+    final revision = ref.watch(
+      rule34VideoFavoritesStateProvider(owner)
+          .select((state) => state.revision),
+    );
+    if (owner != _gridOwner ||
+        (_active && !nativeFavoriteBatchActive(ref, profile.id))) {
       _gridOwner = owner;
       _gridRevision = revision;
     }
-    return FavoritesPageScaffold(
-      key: ValueKey((profile, owner.generation, _gridRevision)),
-      fetcher: (page) => _fetchPage(client, profile, signedIn, page),
-      favQueryBuilder: null,
+    return NativeFavoriteOwnList(
+      profileId: profile.id,
+      child: FavoritesPageScaffold(
+        key: ValueKey((profile, owner.generation, _gridRevision)),
+        fetcher: (page) => _fetchPage(client, profile, signedIn, page),
+        favQueryBuilder: null,
+      ),
     );
   }
 

@@ -35,6 +35,7 @@ void main() {
     registry.register(
       BooruType.danbooru,
       BooruComponents(
+        favorites: _noFavorites,
         parser: parser,
         createBuilder: _Builder.new,
         createRepository: (_) => repository,
@@ -378,6 +379,7 @@ BooruEngineRegistry _registry(
   );
   final parser = DefaultBooruParser(config: config);
   final components = BooruComponents(
+    favorites: _noFavorites,
     parser: parser,
     createBuilder: _Builder.new,
     createRepository: (ref) => _Repo(ref, onPostAccess: onPostAccess),
@@ -534,3 +536,7 @@ class _Configs extends BooruConfigNotifier {
   _Configs(List<BooruConfig> profiles) : super(initialConfigs: profiles);
   void replace(List<BooruConfig> profiles) => state = profiles;
 }
+
+final _noFavorites = BooruFavoritesRegistration(
+  engine: BooruFavoritesCapability.unsupported('Group-source fixture only.'),
+);

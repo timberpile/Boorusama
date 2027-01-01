@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kurumi/material.dart';
 
 // Project imports:
+import '../../../../../boorus/registry.dart';
 import '../../../../boorus/engine/providers.dart';
 import '../../../../configs/config/providers.dart';
 import '../../../filter/src/widgets/media_filter_view.dart';
@@ -17,8 +18,9 @@ class FavoritesPage extends ConsumerWidget {
     final auth = ref.watchConfigAuth;
     final booruBuilder = ref.watch(booruBuilderProvider(auth));
     final builder = booruBuilder?.favoritesPageBuilder;
+    final capability = ref.watch(booruFavoritesCapabilityProvider(auth));
 
-    return builder != null
+    return builder != null && capability.read.adapter != null
         ? MediaFilterView(
             key: MediaFilterViewKey((config.id, auth)),
             collectionControls: true,

@@ -24,6 +24,21 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'work_bookmark_widget_fixture.dart';
 
 void main() {
+  testWidgets('an unregistered site still allows a local Work bookmark', (
+    tester,
+  ) async {
+    final fixture = await mountWorkBookmarks(
+      tester,
+      site: 'https://www.pixiv.net.invalid',
+    );
+    await tester.tap(find.byTooltip('Entire Work'));
+    await tester.pumpAndSettle();
+    await saveBookmark(tester, fixture);
+    final state = fixture.container.read(bookmarkProvider).requireValue;
+    expect(state.records.single, isA<ContentGroupBookmark>());
+    expect(state.items, isEmpty);
+  });
+
   testWidgets('Page choice and marker both ignore excluded Favorites groups', (
     tester,
   ) async {

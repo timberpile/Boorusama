@@ -21,6 +21,7 @@ final class Rule34VideoActionTarget {
     this.viewer,
     this.viewerRequest,
     this.canStart,
+    this.cancellation,
     this.hasUserDemand,
   });
 
@@ -31,6 +32,7 @@ final class Rule34VideoActionTarget {
   final Object? viewer;
   final Rule34VideoViewerRequest? viewerRequest;
   final bool Function()? canStart;
+  final CancelToken? cancellation;
   final bool Function()? hasUserDemand;
 
   @override
@@ -42,6 +44,7 @@ final class Rule34VideoActionTarget {
       identical(other.viewer, viewer) &&
       other.viewerRequest == viewerRequest &&
       other.canStart == canStart &&
+      identical(other.cancellation, cancellation) &&
       other.hasUserDemand == hasUserDemand;
 
   @override
@@ -52,6 +55,7 @@ final class Rule34VideoActionTarget {
     viewer,
     viewerRequest,
     canStart,
+    cancellation,
     hasUserDemand,
   );
 }
@@ -132,7 +136,7 @@ class Rule34VideoActions
   Future<Rule34VideoActionState> build(Rule34VideoActionTarget arg) async {
     _target = arg;
     _suspended = false;
-    final route = _route = CancelToken();
+    final route = _route = arg.cancellation ?? CancelToken();
     ref.onDispose(() => _route.cancel());
     final session = ref
         .watch(rule34VideoSessionProvider(arg.profile.id))
@@ -318,8 +322,10 @@ class Rule34VideoActions
     return _result(outcome);
   }
 
-  Future<Rule34VideoActionResult> setFavorite(bool selected) =>
-      _write(favorite: selected);
+  Future<Rule34VideoActionResult> setFavorite(
+    bool selected, {
+    bool Function()? canStart,
+  }) => _write(favorite: selected, canStart: canStart);
 
   Future<Rule34VideoActionResult> setVote(Rule34VideoVote selected) =>
       _write(vote: selected);
@@ -327,7 +333,9 @@ class Rule34VideoActions
   Future<Rule34VideoActionResult> _write({
     bool? favorite,
     Rule34VideoVote? vote,
+    bool Function()? canStart,
   }) async {
+    bool admitted() => canMutate && (canStart?.call() ?? true);
     final last = state.asData?.value;
     final before = last?.confirmed;
     final isFavorite = favorite != null;
@@ -336,7 +344,7 @@ class Rule34VideoActions
             ? last.favoriteBusy || last.pendingFavorite != null
             : last.voteBusy || last.pendingVote != null) ||
         before == null ||
-        !canMutate) {
+        !admitted()) {
       return _result(Rule34VideoActionOutcome.ignored);
     }
     final mayWrite = isFavorite
@@ -411,7 +419,7 @@ class Rule34VideoActions
       ApiRequestContext(
         replaySafety: ApiReplaySafety.mutation,
         cancelToken: route,
-        canStart: () => _isCurrent(route) && canMutate,
+        canStart: () => _isCurrent(route) && admitted(),
         allowCooldownRetry: false,
       ),
       () => isFavorite
@@ -437,7 +445,8 @@ class Rule34VideoActions
         attemptedRecovery = error.beforeMutation;
         if (!error.beforeMutation ||
             !await _expire(session, route) ||
-            !_isCurrent(route)) {
+            !_isCurrent(route) ||
+            !admitted()) {
           rethrow;
         }
         await write();
@@ -520,15 +529,22 @@ class Rule34VideoActions
     final before = state.valueOrNull?.confirmed;
     final after = updated.confirmed;
     state = AsyncData(updated);
-    if (before != null &&
-        after?.favorite != null &&
-        after?.favorite != before.favorite) {
+    final favorite = after?.favorite;
+    if (before != null && favorite != null && favorite != before.favorite) {
       final owner = (
         profileId: _target.profile.id,
         generation: _target.generation,
       );
-      final revision = rule34VideoFavoritesRevisionProvider(owner);
-      if (ref.exists(revision)) ref.read(revision.notifier).state++;
+      final favorites = rule34VideoFavoritesStateProvider(owner);
+      if (ref.exists(favorites)) {
+        ref
+            .read(favorites.notifier)
+            .confirm(
+              _target.postId,
+              favorite,
+              refreshList: true,
+            );
+      }
     }
   }
 

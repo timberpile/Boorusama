@@ -14,6 +14,8 @@ import 'package:boorusama/core/posts/favorites/providers.dart';
 import 'package:boorusama/core/posts/favorites/src/data/providers.dart';
 import 'package:boorusama/core/posts/favorites/types.dart';
 import 'package:boorusama/core/posts/votes/types.dart';
+import 'package:boorusama/core/debug/src/logging/app_logger.dart';
+import 'package:boorusama/foundation/loggers/providers.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -37,6 +39,7 @@ void main() {
       ..httpClientAdapter = server;
     final container = ProviderContainer(
       overrides: [
+        loggerProvider.overrideWithValue(AppLogger()),
         danbooruClientProvider(config)
             .overrideWithValue(DanbooruClient(baseUrl: config.url, dio: dio)),
         danbooruCurrentUserProvider(config)

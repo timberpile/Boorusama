@@ -20,6 +20,36 @@ verification; issue and integration guidance is loaded only when needed.
   patterns. Run `fvm dart format` after creating or editing Dart files;
   batch formatting where practical.
 
+## Registering Favorites support
+
+Declare Favorites in the engine's existing `BooruComponents` registration.
+Give every URL in the site catalog an explicit decision, including hosts
+that share a client. Unknown public origins are unverified. For installable
+engines, use the self-hosted declaration only with the engine's existing
+authenticated protocol or feature discovery.
+
+Declare account browsing and its credential, platform or extension gate,
+add/remove actions, the identity being saved, and the sync adapter separately.
+Use a concrete reason for unsupported or unverified operations. Preserve the
+site's authentication and transport rules in its existing adapter. An additive
+listing can be useful while completeness remains unverified. Filtering, a
+missing cursor, or an empty page alone cannot establish that an entire account
+was read. Exact reconciliation also requires completion evidence from the
+specific authenticated run.
+
+Enumerate real registrations in contract tests. Render the registered actions
+for supported hosts and native targets. Test actual own-list observations,
+thumbnail and Viewer controls, context menus, single and multi-selection,
+saved and received Bookmark views, and sync where applicable. A missing
+supported control must fail a test even when the adapter still exists.
+
+Verify confirmed updates across views for the same actor and isolation on
+profile changes. Include missing flags, partial pages, stale responses,
+rejection, cancellation and retry. Preserve Work privacy, Gallery identity
+and native video IDs. Document exceptions with their evidence and name
+outstanding live or platform checks. Keep unsupported, unverified and
+signed-out cases distinct. Include lookalike and unknown hosts.
+
 ## Scope-appropriate verification
 
 During implementation, run relevant tests, format changed Dart files with

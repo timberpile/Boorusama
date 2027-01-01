@@ -171,14 +171,23 @@ void main() {
   ) async {
     final fixture = _Fixture(verifiedName: 'other');
     addTearDown(fixture.dispose);
-    await fixture.lookup(tester, [_bookmarkedId]);
+    final notifier = fixture.notifier;
+    notifier.observeFavorites({_bookmarkedId: false}, notifier.beginRead());
+    await fixture.lookup(tester, [502]);
+    expect(fixture.status(502), isNull);
+    expect(fixture.favoriteLookups, isEmpty);
     await fixture.open(tester);
 
-    fixture.pages.single.complete([_bookmarkedId]);
+    fixture.pages.single.complete([_bookmarkedId, 502]);
     await settle(tester);
 
-    expect(fixture.controller(tester).items.single.id, _bookmarkedId);
+    expect(fixture.controller(tester).items.map((post) => post.id), [
+      _bookmarkedId,
+      502,
+    ]);
     expect(fixture.status(_bookmarkedId), isFalse);
+    expect(fixture.status(502), isNull);
+    expect(fixture.favoriteLookups, isEmpty);
   });
 
   testWidgets('a late own page preserves a newer unfavorite and lookup', (

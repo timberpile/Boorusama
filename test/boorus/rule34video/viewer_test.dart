@@ -17,6 +17,8 @@ import 'package:boorusama/boorus/rule34video/account/member_avatars.dart';
 import 'package:boorusama/boorus/rule34video/account/session.dart';
 import 'package:boorusama/boorus/rule34video/account/sign_in.dart';
 import 'package:boorusama/boorus/rule34video/account/toolbar.dart';
+import 'package:boorusama/boorus/rule34video/rule34video.dart';
+import 'package:boorusama/core/posts/details_parts/types.dart';
 import 'package:boorusama/boorus/rule34video/client_provider.dart';
 import 'package:boorusama/boorus/rule34video/rule34video_builder.dart';
 import 'package:boorusama/boorus/rule34video/posts.dart';
@@ -921,6 +923,8 @@ void main() {
     (
       tester,
     ) async {
+      final registered = createRule34video().createBuilder();
+      final ui = registered.postDetailsUIBuilder;
       final sessionReply = Completer<Rule34VideoSession?>();
       final account = _Adapter();
       final dio = Dio()..httpClientAdapter = account;
@@ -931,7 +935,7 @@ void main() {
           bookmarkButtonStateProvider.overrideWith(
             (_, _) => const BookmarkButtonState(isLoading: false),
           ),
-          booruBuilderProvider.overrideWith((_, _) => Rule34VideoBuilder()),
+          booruBuilderProvider.overrideWith((_, _) => registered),
           booruRepoProvider.overrideWith((_, _) => null),
           rule34VideoSessionStoreProvider.overrideWithValue(
             _ViewerSessionStore(),
@@ -979,18 +983,18 @@ void main() {
                         presentationContext: PostPresentationContext.generic(
                           post,
                         ),
-                        child: const Column(
+                        child: Column(
                           children: [
-                            Expanded(
-                              child: CustomScrollView(
-                                slivers: [Rule34VideoActionToolbar()],
+                            for (final parts in [ui.preview, ui.full])
+                              Expanded(
+                                child: CustomScrollView(
+                                  slivers: [
+                                    Builder(
+                                      builder: parts[DetailsPart.toolbar]!,
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            Expanded(
-                              child: CustomScrollView(
-                                slivers: [Rule34VideoActionToolbar()],
-                              ),
-                            ),
                           ],
                         ),
                       ),

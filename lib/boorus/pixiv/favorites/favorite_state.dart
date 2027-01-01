@@ -3,10 +3,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/boorus/booru/types.dart';
+import '../../../core/boorus/engine/types.dart';
 import '../../../core/configs/config/types.dart';
 import '../../../core/content/content_access_provider.dart';
 import '../../../core/http/client/coordination.dart';
 import '../../../core/posts/favorites/types.dart';
+import '../../registry.dart';
 import '../client_provider.dart';
 import '../configs/extra_data.dart';
 
@@ -16,11 +18,16 @@ typedef PixivFavoriteActor = ({
   int userId,
 });
 
-PixivFavoriteActor? _actor(ContentProfileScope? scope) {
+PixivFavoriteActor? _actor(ContentProfileScope? scope, BooruRegistry registry) {
   if (scope == null || scope.config.auth.booruType != BooruType.pixiv) {
     return null;
   }
   final auth = scope.config.auth;
+  final registration = registry.getFavorites(BooruType.pixiv);
+  if (registration?.forUrl(auth.url).actions.adapter !=
+      FavoritesActionAdapter.engine) {
+    return null;
+  }
   final userId = pixivAuthenticatedUserId(auth);
   if (userId == null || auth.anonymousReadScope != null) return null;
   return (authEpoch: scope.authEpoch, auth: auth, userId: userId);
@@ -34,6 +41,8 @@ typedef PixivFavoriteEntry = ({
   bool checkingStatus,
   bool lookupFailed,
   bool visibilityChecked,
+  // Retain a selection add's intent across dialogs, scoped to this actor.
+  PixivBookmarkVisibility? requestedVisibility,
 });
 
 extension PixivFavoriteEntryState on PixivFavoriteEntry {
@@ -47,6 +56,7 @@ const unknownPixivFavorite = (
   checkingStatus: false,
   lookupFailed: false,
   visibilityChecked: false,
+  requestedVisibility: null,
 );
 
 final class PixivFavoritesState {
@@ -78,11 +88,26 @@ final class PixivFavoriteNotifier
   final _requests = <int, CancelToken>{};
   final _settledAt = <int, int>{};
   var _sequence = 0;
+  KeepAliveLink? _warningLease;
+
+  void _updateWarningLease() {
+    if (state.entries.values.any(
+      (entry) => entry.requestedVisibility != null,
+    )) {
+      _warningLease ??= ref.keepAlive();
+    } else {
+      _warningLease?.close();
+      _warningLease = null;
+    }
+  }
 
   @override
   PixivFavoritesState build(String arg) {
+    final registry = ref.watch(booruRegistryProvider);
     final actor = ref.watch(
-      contentAccessScopesProvider.select((scopes) => _actor(scopes[arg])),
+      contentAccessScopesProvider.select(
+        (scopes) => _actor(scopes[arg], registry),
+      ),
     );
     final lifetime = _lifetime = CancelToken();
     ref.onDispose(() {
@@ -91,6 +116,7 @@ final class PixivFavoriteNotifier
         request.cancel('Pixiv Favorite session ended');
       }
       _requests.clear();
+      _warningLease = null;
     });
     _settledAt.clear();
     return PixivFavoritesState(actor);
@@ -138,6 +164,10 @@ final class PixivFavoriteNotifier
         checkingStatus: false,
         lookupFailed: false,
         visibilityChecked: isBookmarked && existing.visibilityChecked,
+        requestedVisibility:
+            !isBookmarked || ownList == existing.requestedVisibility
+            ? null
+            : existing.requestedVisibility,
       );
       if (next == existing) continue;
       entries[id] = next;
@@ -149,31 +179,49 @@ final class PixivFavoriteNotifier
         entries: entries,
         listRevisions: state.listRevisions,
       );
+      _updateWarningLease();
     }
   }
 
   bool _isCurrent(CancelToken lifetime, PixivFavoriteActor actor) =>
       !lifetime.isCancelled &&
-      _actor(ref.read(contentAccessScopesProvider)[arg]) == actor;
+      _actor(
+            ref.read(contentAccessScopesProvider)[arg],
+            ref.read(booruRegistryProvider),
+          ) ==
+          actor;
 
   Future<void> lookup(
     PixivFavoriteActor actor,
     int illustId, {
     required bool Function() isCurrent,
     bool retry = false,
-  }) => _operate(actor, illustId, isCurrent: isCurrent, retry: retry);
+    CancelToken? cancellation,
+  }) => _operate(
+    actor,
+    illustId,
+    isCurrent: isCurrent,
+    retry: retry,
+    cancellation: cancellation,
+  );
 
   Future<void> setFavorite(
     PixivFavoriteActor actor,
     int illustId, {
     required PixivBookmarkVisibility? addVisibility,
+    bool retry = false,
     required bool Function() isCurrent,
+    CancelToken? cancellation,
+    void Function()? onWriteAttempted,
   }) => _operate(
     actor,
     illustId,
     isCurrent: isCurrent,
     write: true,
+    retry: retry,
     addVisibility: addVisibility,
+    cancellation: cancellation,
+    onWriteAttempted: onWriteAttempted,
   );
 
   Future<void> _operate(
@@ -183,6 +231,8 @@ final class PixivFavoriteNotifier
     bool retry = false,
     bool write = false,
     PixivBookmarkVisibility? addVisibility,
+    CancelToken? cancellation,
+    void Function()? onWriteAttempted,
   }) async {
     final lifetime = _lifetime;
     if (illustId <= 0 || !_isCurrent(lifetime, actor) || !isCurrent()) return;
@@ -191,7 +241,9 @@ final class PixivFavoriteNotifier
     final before = entry.detail;
     if (write) {
       final wasFavorited = before?.isBookmarked ?? false;
-      if (entry.lookupFailed || wasFavorited == (addVisibility != null)) {
+      if (entry.lookupFailed
+          ? !retry
+          : wasFavorited == (addVisibility != null)) {
         return;
       }
     } else if (!retry &&
@@ -206,7 +258,7 @@ final class PixivFavoriteNotifier
     final client = ref.read(pixivClientProvider(actor.auth));
     // An explicit action can supersede a passive lookup for this artwork.
     _requests[illustId]?.cancel('Pixiv Favorite status lookup superseded');
-    final request = _requests[illustId] = CancelToken();
+    final request = _requests[illustId] = cancellation ?? CancelToken();
     _store(
       illustId,
       before,
@@ -214,17 +266,18 @@ final class PixivFavoriteNotifier
       lastKnownFavorite: entry.lastKnownFavorite,
       checkingStatus: !write,
       visibilityChecked: entry.visibilityChecked,
+      requestedVisibility: entry.requestedVisibility,
     );
+    var requestedVisibility = entry.requestedVisibility;
     var observed = before;
     var lastKnownFavorite = before?.isBookmarked ?? entry.lastKnownFavorite;
     var attemptedWrite = false;
     var lookupFailed = false;
     var visibilityChecked = entry.visibilityChecked;
     var refresh = <PixivBookmarkVisibility>{};
-    bool requestCurrent() =>
-        !request.isCancelled &&
-        identical(_requests[illustId], request) &&
-        _isCurrent(lifetime, actor);
+    bool ownsRequest() =>
+        identical(_requests[illustId], request) && _isCurrent(lifetime, actor);
+    bool requestCurrent() => !request.isCancelled && ownsRequest();
     bool canStart() => requestCurrent() && isCurrent();
     Future<PixivBookmarkDetail> readDetail(bool Function() current) =>
         runWithApiRequestContext(
@@ -274,16 +327,21 @@ final class PixivFavoriteNotifier
           canAdmit: canStart,
           allowCooldownRetry: false,
         ),
-        () => adding
-            ? client.addIllustBookmark(
-                illustId: illustId,
-                visibility: addVisibility,
-                cancelToken: request,
-              )
-            : client.deleteIllustBookmark(
-                illustId: illustId,
-                cancelToken: request,
-              ),
+        () {
+          onWriteAttempted?.call();
+          if (addVisibility == null) {
+            return client.deleteIllustBookmark(
+              illustId: illustId,
+              cancelToken: request,
+            );
+          }
+          if (onWriteAttempted != null) requestedVisibility = addVisibility;
+          return client.addIllustBookmark(
+            illustId: illustId,
+            visibility: addVisibility,
+            cancelToken: request,
+          );
+        },
       );
       if (!requestCurrent()) return;
       observed = await readDetail(requestCurrent);
@@ -310,7 +368,11 @@ final class PixivFavoriteNotifier
       lookupFailed = true;
       throw FavoriteActionFailure.unconfirmed;
     } finally {
-      if (requestCurrent()) {
+      if (ownsRequest()) {
+        if (request.isCancelled && attemptedWrite) {
+          observed = null;
+          lookupFailed = true;
+        }
         _requests.remove(illustId);
         _settledAt[illustId] = ++_sequence;
         _store(
@@ -321,8 +383,24 @@ final class PixivFavoriteNotifier
               : null,
           lookupFailed: lookupFailed,
           visibilityChecked: visibilityChecked,
-          refresh: refresh,
+          requestedVisibility:
+              observed != null &&
+                  (!observed.isBookmarked ||
+                      observed.visibility == requestedVisibility)
+              ? null
+              : requestedVisibility,
+          // A single retry preflight can resolve an uncertain mutation and
+          // perform the outstanding intent. Refresh both scopes together.
+          refresh:
+              write &&
+                  retry &&
+                  entry.lookupFailed &&
+                  before == null &&
+                  visibilityChecked
+              ? PixivBookmarkVisibility.values.toSet()
+              : refresh,
         );
+        if (requestedVisibility != null) _updateWarningLease();
       }
     }
   }
@@ -335,6 +413,7 @@ final class PixivFavoriteNotifier
     bool checkingStatus = false,
     bool lookupFailed = false,
     bool visibilityChecked = false,
+    required PixivBookmarkVisibility? requestedVisibility,
     Set<PixivBookmarkVisibility> refresh = const {},
   }) {
     final revisions = state.listRevisions;
@@ -349,6 +428,7 @@ final class PixivFavoriteNotifier
           checkingStatus: checkingStatus,
           lookupFailed: lookupFailed,
           visibilityChecked: visibilityChecked,
+          requestedVisibility: requestedVisibility,
         ),
       },
       listRevisions: refresh.isEmpty

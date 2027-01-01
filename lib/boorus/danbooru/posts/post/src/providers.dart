@@ -48,11 +48,14 @@ final class DanbooruOwnFavoritesFetchOptions extends PostFetchOptions {
     required this.owner,
     required this.isCurrent,
     this.retrySelfProof = false,
+    this.onVerification,
   });
 
   final String owner;
   final bool Function() isCurrent;
   final bool retrySelfProof;
+  final void Function(List<int> ids, FavoriteVerification? status)?
+  onVerification;
 }
 
 final danbooruPostRepoProvider =
@@ -178,12 +181,17 @@ final danbooruPostRepoProvider =
                   browseIsCurrent: options is DanbooruBrowseFetchOptions
                       ? () => !disposed && options.isCurrent()
                       : null,
+                  retryIdentity:
+                      observeOwnFavorites != null &&
+                      options is DanbooruOwnFavoritesFetchOptions &&
+                      options.retrySelfProof &&
+                      options.isCurrent(),
                   observeOwnFavorites: observeOwnFavorites == null
                       ? null
                       : (posts) {
-                          if (fetched.verified) {
-                            unawaited(observeOwnFavorites(posts));
-                          }
+                          unawaited(
+                            observeOwnFavorites(posts, fetched.verified),
+                          );
                         },
                 )
               : result;
@@ -199,7 +207,7 @@ bool _hasExactFavoritesOwner(List<String> tags, String owner) {
       buildFavoriteQuery(owner).toLowerCase();
 }
 
-Future<void> Function(List<Post>) _beginOwnFavoritesRead(
+Future<void> Function(List<Post>, bool) _beginOwnFavoritesRead(
   Ref ref,
   BooruConfigAuth auth,
   DanbooruOwnFavoritesFetchOptions options,
@@ -207,21 +215,30 @@ Future<void> Function(List<Post>) _beginOwnFavoritesRead(
   final request = ApiRequestContext.current();
   final favorites = ref.read(favoritesProvider(auth).notifier);
   final read = favorites.beginRead();
-  bool isCurrent() =>
+  bool admitted() =>
       !(request.cancelToken?.isCancelled ?? false) &&
       (request.canStart?.call() ?? true) &&
-      (request.canAdmit?.call() ?? true) &&
-      options.isCurrent();
+      (request.canAdmit?.call() ?? true);
 
-  return (posts) async {
-    final ids = posts.map((post) => post.id).where((id) => id > 0);
-    if (!isCurrent() || ids.isEmpty) return;
+  return (posts, listingVerified) async {
+    if (!admitted()) return;
+    final ids = posts.map((post) => post.id).where((id) => id > 0).toList();
+    // A retained destination can display an old response after A → B → A.
+    // Explain why it is untrusted without granting it any cache authority.
+    if (ids.isEmpty || !listingVerified || !options.isCurrent()) {
+      options.onVerification?.call(ids, FavoriteVerification.failed);
+      return;
+    }
+    options.onVerification?.call(ids, FavoriteVerification.checking);
     final verified = await ref
         .read(danbooruFavoritesSelfProvider(auth))
         .verify(retryUnverified: options.retrySelfProof);
-    if (!verified || !isCurrent()) return;
-
+    if (!admitted() || !verified || !options.isCurrent()) {
+      options.onVerification?.call(ids, FavoriteVerification.failed);
+      return;
+    }
     favorites.observeOwnFavorites(ids, read, owner: options.owner);
+    options.onVerification?.call(ids, null);
   };
 }
 
@@ -234,6 +251,7 @@ Future<PostResult<Post>> transformPosts(
   PostResult<Post> r,
   BooruConfigSearch config, {
   void Function(List<Post>)? observeOwnFavorites,
+  bool retryIdentity = false,
   bool Function()? browseIsCurrent,
 }) async {
   final posts = filterDanbooruPosts(
@@ -260,7 +278,9 @@ Future<PostResult<Post>> transformPosts(
   final userProvider = danbooruCurrentUserProvider(config.auth).future;
   // The account future is shared across queries. A replaced page revokes its
   // own enrichment without cancelling an account read other consumers need.
-  final currentUser = browseIsCurrent == null
+  final currentUser = retryIdentity
+      ? ref.read(danbooruRetryCurrentUserProvider(config.auth))()
+      : browseIsCurrent == null
       ? ref.read(userProvider)
       : runWithApiRequestContext(
           ApiRequestContext(

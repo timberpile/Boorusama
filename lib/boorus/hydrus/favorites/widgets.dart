@@ -5,7 +5,6 @@ import 'package:kurumi/material.dart';
 // Project imports:
 import '../../../core/configs/config/providers.dart';
 import '../../../core/configs/config/types.dart';
-import '../../../core/posts/favorites/providers.dart';
 import '../../../core/posts/favorites/widgets.dart';
 import '../../../core/posts/post/providers.dart';
 import '../../../core/posts/post/types.dart';
@@ -69,15 +68,10 @@ class HydrusFavoritePostButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final config = ref.watchConfigAuth;
-    final isFaved = ref.watch(favoriteProvider((config, post.id)));
-    final favNotifier = ref.watch(favoritesProvider(config).notifier);
-
-    return FavoritePostButton(
-      isFaved: isFaved,
+    return FavoritePostButton.forPost(
+      ref,
+      post.id,
       isAuthorized: config.apiKey?.isNotEmpty ?? false,
-      addFavorite: () => favNotifier.add(post.id, profileId: ref.readConfig.id),
-      removeFavorite: () =>
-          favNotifier.remove(post.id, profileId: ref.readConfig.id),
     );
   }
 }
@@ -93,25 +87,12 @@ class HydrusQuickFavoriteButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final config = ref.watchConfigAuth;
-    final notifier = ref.watch(favoritesProvider(config).notifier);
 
     return ref
         .watch(hydrusCanFavoriteProvider(config))
         .when(
           data: (canFavorite) => canFavorite
-              ? QuickFavoriteButton(
-                  isFaved: ref.watch(favoriteProvider((config, post.id))),
-                  onFavToggle: (isFaved) async {
-                    if (isFaved) {
-                      await notifier.add(post.id, profileId: ref.readConfig.id);
-                    } else {
-                      await notifier.remove(
-                        post.id,
-                        profileId: ref.readConfig.id,
-                      );
-                    }
-                  },
-                )
+              ? DefaultQuickFavoriteButton(post: post)
               : const SizedBox.shrink(),
           loading: () => const SizedBox.shrink(),
           error: (error, _) => const SizedBox.shrink(),

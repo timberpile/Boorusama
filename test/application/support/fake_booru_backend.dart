@@ -204,6 +204,14 @@ final class FakeBooruBackend {
     registry.register(
       BooruType.danbooru,
       BooruComponents(
+        favorites: BooruFavoritesRegistration(
+          engine: _testFavorites,
+          sites: {
+            'headless.booru.test': _testFavorites,
+            'headless-b.booru.test': _testFavorites,
+            'second.booru.test': _testFavorites,
+          },
+        ),
         parser: DefaultBooruParser(config: _testDanbooruYaml),
         createBuilder: _FakeBooruBuilder.new,
         createRepository: (ref) => _FakeBooruRepository(
@@ -808,3 +816,8 @@ class _FakeArtistPage extends ConsumerWidget {
     );
   }
 }
+
+final _testFavorites = BooruFavoritesCapability.additivePosts(
+  adapter: FavoritesSyncAdapter.danbooruPosts,
+  completenessReason: 'The test backend models an additive source.',
+);

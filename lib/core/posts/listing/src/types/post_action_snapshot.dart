@@ -1,5 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../navigation/destination_activity.dart';
+import '../../../../navigation/destination_profile_scope.dart';
 import '../../../../configs/manage/providers.dart';
 import '../../../../content/content_access.dart';
 import '../../../../content/content_access_provider.dart';
@@ -15,17 +17,15 @@ class PostActionSnapshot {
     Iterable<BooruConfig> profiles, {
     this.accessRequired = false,
     this.access,
-  }) : posts = List.unmodifiable(uniquePosts(posts)) {
+    this.isDestinationActive,
+    this.isOwnerForeground,
+  }) : _profiles = List.unmodifiable(profiles),
+       posts = List.unmodifiable(uniquePosts(posts)) {
     targets = List.unmodifiable([
       for (final post in this.posts)
         (
           post: post,
-          config: _configsByOrigin.putIfAbsent(
-            post.origin,
-            () => accessRequired
-                ? _boundConfig(post, access)
-                : _resolveConfig(post.origin, profiles),
-          ),
+          config: configFor(post),
         ),
     ]);
   }
@@ -40,6 +40,8 @@ class PostActionSnapshot {
       posts,
       ref.watch(booruConfigProvider),
       accessRequired: required,
+      isDestinationActive: DestinationScope.captureActivity(ref.context),
+      isOwnerForeground: NavigationActivity.captureForeground(ref.context),
       access: access,
     );
   }
@@ -69,6 +71,8 @@ class PostActionSnapshot {
   }
 
   final bool accessRequired;
+  final bool Function()? isDestinationActive;
+  final bool Function()? isOwnerForeground;
   final ContentAccessContext? access;
 
   /// Bulk actions target content once even when several memberships are selected.
@@ -86,7 +90,16 @@ class PostActionSnapshot {
 
   final List<Post> posts;
   late final List<({Post post, BooruConfig? config})> targets;
+  final List<BooruConfig> _profiles;
   final _configsByOrigin = <PostOrigin, BooruConfig?>{};
+
+  BooruConfig? configFor(Post post) => _configsByOrigin.putIfAbsent(
+    post.origin,
+    () => accessRequired
+        ? _boundConfig(post, access)
+        : _resolveConfig(post.origin, _profiles),
+  );
+
   bool get isSingle => posts.length == 1;
   bool get hasTargets => posts.isNotEmpty;
   bool get allResolved => hasTargets && targets.every((t) => t.config != null);
